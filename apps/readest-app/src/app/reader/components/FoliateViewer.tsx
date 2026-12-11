@@ -51,8 +51,9 @@ import {
 } from '../utils/iframeEventHandlers';
 import { getMaxInlineSize } from '@/utils/config';
 import { getDirFromUILanguage } from '@/utils/rtl';
-import { isTauriAppPlatform } from '@/services/environment';
+import { canRunEmbeddedBookScripts, isTauriAppPlatform } from '@/services/environment';
 import { TransformContext } from '@/services/transformers/types';
+import { sanitizerTransformer } from '@/services/transformers/sanitizer';
 import { transformContent } from '@/services/transformService';
 import { lockScreenOrientation } from '@/utils/bridge';
 import { useTextTranslation } from '../hooks/useTextTranslation';
@@ -138,38 +139,41 @@ const FoliateViewer: React.FC<{
     return (event: Event) => {
       const { detail } = event as CustomEvent;
       detail.data = Promise.resolve(detail.data)
-        .then((data) => {
+        .then(async (data) => {
           const viewSettings = getViewSettings(bookKey);
           const bookData = getBookData(bookKey);
           if (viewSettings && detail.type === 'text/css')
             return transformStylesheet(data, width, height, viewSettings.vertical);
           const isHtml = detail.type === 'application/xhtml+xml' || detail.type === 'text/html';
-          if (viewSettings && bookData && isHtml) {
-            const ctx: TransformContext = {
-              bookKey,
-              viewSettings,
-              width,
-              height,
-              isFixedLayout: bookData.isFixedLayout,
-              primaryLanguage: bookData.book?.primaryLanguage,
-              userLocale: getLocale(),
-              content: data,
-              sectionHref: detail.name,
-              transformers: [
-                'style',
-                'punctuation',
-                'footnote',
-                'whitespace',
-                'language',
-                'sanitizer',
-                'simplecc',
-                'proofread',
-                'warichu',
-              ],
-            };
-            return Promise.resolve(transformContent(ctx));
-          }
-          return data;
+          if (!isHtml) return data;
+          const native = isTauriAppPlatform();
+          if (!viewSettings || !bookData) return native ? data : '';
+
+          const ctx: TransformContext = {
+            bookKey,
+            viewSettings,
+            width,
+            height,
+            isFixedLayout: bookData.isFixedLayout,
+            primaryLanguage: bookData.book?.primaryLanguage,
+            userLocale: getLocale(),
+            content: data,
+            sectionHref: detail.name,
+            transformers: [
+              'style',
+              'punctuation',
+              'footnote',
+              'whitespace',
+              'language',
+              ...(native ? ['sanitizer'] : []),
+              'simplecc',
+              'proofread',
+              'warichu',
+            ],
+          };
+          const content = await transformContent(ctx);
+          // Browser markup must pass sanitization before Foliate can mount it.
+          return native ? content : sanitizerTransformer.transform({ ...ctx, content });
         })
         .catch((e) => {
           console.error(new Error(`Failed to load ${detail.name}`, { cause: e }));
@@ -253,7 +257,7 @@ const FoliateViewer: React.FC<{
       });
 
       // Inline scripts in tauri platforms are not executed by default
-      if (viewSettings.allowScript && isTauriAppPlatform()) {
+      if (canRunEmbeddedBookScripts(viewSettings.allowScript)) {
         evalInlineScripts(detail.doc);
       }
 
@@ -509,7 +513,7 @@ const FoliateViewer: React.FC<{
           allow?: boolean;
         }>;
         if (detail.isScript) {
-          detail.allow = viewSettings.allowScript ?? false;
+          detail.allow = canRunEmbeddedBookScripts(viewSettings.allowScript);
         }
         if (isFontType(detail.type) && detail.href?.startsWith('fonts/')) {
           const fontFileName = detail.href.split('/').pop()?.toLowerCase();
