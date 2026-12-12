@@ -306,8 +306,13 @@ export function LearningBoredReviewPresentation({
           <h2 className={styles['title']}>
             {screen.remainingCount === 1
               ? translate('1 question is due now.')
-              : translate(`${screen.remainingCount} questions are due now.`)}
+              : translate('{{count}} questions are due now.', { count: screen.remainingCount })}
           </h2>
+          <p className={styles['description']}>
+            {translate(
+              'Try to answer from memory. Then reveal the answer, check the passage and decide how well you remembered it.',
+            )}
+          </p>
           <div className={styles['metrics']}>
             <div className={styles['metric']}>
               <strong className={styles['metricValue']}>{screen.reviewedToday}</strong>
@@ -318,9 +323,6 @@ export function LearningBoredReviewPresentation({
               <span className={styles['metricLabel']}>{translate('Daily target')}</span>
             </div>
           </div>
-          <p className={styles['description']}>
-            {translate('Take one question at a time. Reveal the answer before choosing a grade.')}
-          </p>
           {screen.continuationExhausted && !screen.hasItems ? (
             <p className={styles['description']}>
               {translate(
@@ -390,14 +392,14 @@ export function LearningBoredReviewPresentation({
             {screen.documentId && screen.canOpenProgress && actions.onOpenProgress ? (
               <button
                 type='button'
-                className={styles['primaryButton']}
+                className={styles['secondaryButton']}
                 onClick={() => actions.onOpenProgress?.(screen.documentId!)}
               >
                 <BarChart3 className={styles['buttonIcon']} aria-hidden='true' />
                 {translate('View progress')}
               </button>
             ) : null}
-            <button type='button' className={styles['secondaryButton']} onClick={actions.onClose}>
+            <button type='button' className={styles['primaryButton']} onClick={actions.onClose}>
               {translate('Return to reading')}
             </button>
           </div>
@@ -472,6 +474,21 @@ export function LearningBoredReviewPresentation({
                 <p className={styles['answerExplanation']}>{answer.explanation}</p>
               </section>
 
+              <section className={styles['sourceAnchor']}>
+                <h3 className={styles['sourceHeading']}>
+                  <BookOpenText className={styles['sourceIcon']} aria-hidden='true' />
+                  {translate('Source anchor')}
+                </h3>
+                <p className={styles['sourceMeta']}>
+                  {[answer.anchor.title, answer.anchor.chapter, answer.anchor.pageLabel]
+                    .filter((part): part is string => Boolean(part?.trim()))
+                    .join(' · ')}
+                </p>
+                <blockquote className={styles['sourceQuote']}>
+                  {answer.anchor.sourceText}
+                </blockquote>
+              </section>
+
               {answer.optionRationales.length > 0 ? (
                 <section aria-labelledby='review-rationales-heading'>
                   <h3 id='review-rationales-heading' className={styles['sectionHeading']}>
@@ -508,21 +525,6 @@ export function LearningBoredReviewPresentation({
                   </ul>
                 </section>
               ) : null}
-
-              <section className={styles['sourceAnchor']}>
-                <h3 className={styles['sourceHeading']}>
-                  <BookOpenText className={styles['sourceIcon']} aria-hidden='true' />
-                  {translate('Source anchor')}
-                </h3>
-                <p className={styles['sourceMeta']}>
-                  {[answer.anchor.title, answer.anchor.chapter, answer.anchor.pageLabel]
-                    .filter((part): part is string => Boolean(part?.trim()))
-                    .join(' · ')}
-                </p>
-                <blockquote className={styles['sourceQuote']}>
-                  {answer.anchor.sourceText}
-                </blockquote>
-              </section>
             </div>
           )}
 
@@ -1256,7 +1258,7 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
   }
 
   const viewState: LearningBoredReviewViewState = {
-    subtitle: documentId ? 'From this Board' : 'Your due questions',
+    subtitle: conceptId ? 'This concept' : documentId ? 'From this book' : 'Your due questions',
     visualState,
     statusMessage,
     screen,

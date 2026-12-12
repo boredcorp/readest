@@ -223,7 +223,49 @@ function createClient(input?: {
 afterEach(() => cleanup());
 
 describe('LearningBored progress panel', () => {
-  it('inherits the selected Reader theme through a scoped Miura study shell', async () => {
+  it('keeps the full anchored outline available without a mounted source or working figure', async () => {
+    const client = createClient();
+    const board = await client.getBoard('board-lapsed', { includeScaffold: false });
+    vi.mocked(client.getBoard).mockResolvedValue({
+      ...board,
+      outline: [
+        {
+          ...board.outline[0]!,
+          kind: 'figure',
+          undefined: true,
+          figureFailed: true,
+          caption: 'An illustrative signal path',
+          labels: [
+            {
+              id: 'label',
+              text: 'Entry',
+              description: 'Start of the signal path.',
+              at: { x: 0.3, y: 0.5 },
+              provenance: 'anchored',
+              sourceSpan: { sourceStart: 0, sourceEnd: 5 },
+            },
+          ],
+        },
+      ],
+    });
+    render(
+      <LearningBoredProgressPanel
+        client={client}
+        documentId={DOCUMENT.id}
+        initialBoardId='board-lapsed'
+        onClose={vi.fn()}
+        onStartReview={vi.fn()}
+      />,
+    );
+    const outline = await screen.findByRole('list', { name: 'Board text outline' });
+    expect(outline.textContent).toContain('Named but not defined in the passage');
+    expect(outline.textContent).toContain('An illustrative signal path');
+    expect(outline.textContent).toContain('Illustration unavailable');
+    expect(outline.textContent).toContain('Start of the signal path.');
+    expect(within(outline).queryByRole('button')).toBeNull();
+  });
+
+  it('inherits the selected Reader theme through a scoped study shell', async () => {
     const client = createClient({ document: { ...DOCUMENT, blueprintId: null } });
     const rendered = render(
       <LearningBoredPresentationThemeProvider value='eink'>

@@ -1,7 +1,7 @@
 'use client';
 
 import { BarChart3, BookOpenText, Clock3, Flag } from 'lucide-react';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import DOMPurify from 'dompurify';
 import {
@@ -72,6 +72,7 @@ function sourceSpanFromTarget(target: EventTarget | null): LearningBoredSourceSp
 
 export interface LearningBoredBoardSurfaceProps {
   board: LearningBoredBoardResult;
+  passageText?: string;
   selectedKind: LearningBoredBoardKind;
   showScaffold: boolean;
   rerendering?: boolean;
@@ -86,7 +87,7 @@ export interface LearningBoredBoardSurfaceProps {
   reportOpen?: boolean;
   reportControlsId?: string;
   figureReplacement?: ReactNode;
-  comprehension?: ReactNode;
+  comprehension?: (onChooseShape?: () => void) => ReactNode;
   reportForm?: ReactNode;
   showActions?: boolean;
   onSourceSpanEnter?: (span: LearningBoredSourceSpan) => void;
@@ -96,6 +97,7 @@ export interface LearningBoredBoardSurfaceProps {
 
 export default function LearningBoredBoardSurface({
   board,
+  passageText,
   selectedKind,
   showScaffold,
   rerendering = false,
@@ -118,6 +120,7 @@ export default function LearningBoredBoardSurface({
   translate = formatLearningBoredCopy,
 }: LearningBoredBoardSurfaceProps) {
   const desktopBoardVisual = useDesktopBoardVisual();
+  const shapeRef = useRef<HTMLSelectElement>(null);
   const visibleOutline = showScaffold
     ? board.outline
     : board.outline.filter((item) => item.provenance !== 'scaffold');
@@ -129,57 +132,57 @@ export default function LearningBoredBoardSurface({
 
   return (
     <>
-      <section className={styles['toolbar']}>
-        <div className={styles['toolbarRow']}>
-          <label className={styles['field']} htmlFor='learningbored-kind'>
-            <span className={styles['fieldLabel']}>{translate('Board shape')}</span>
-            <select
-              id='learningbored-kind'
-              className={styles['select']}
-              value={selectedKind}
-              disabled={rerendering || !onKindChange}
-              onChange={(event) => onKindChange?.(event.target.value as LearningBoredBoardKind)}
-            >
-              {LEARNINGBORED_BOARD_KINDS.map((kind) => (
-                <option key={kind} value={kind}>
-                  {translate(LEARNINGBORED_BOARD_KIND_LABELS[kind])}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className={styles['toggleLabel']}>
-            <input
-              type='checkbox'
-              checked={showScaffold}
-              disabled={!onScaffoldChange}
-              onChange={(event) => onScaffoldChange?.(event.target.checked)}
-            />
-            {translate('Added help')}
-          </label>
-        </div>
-        <p className={styles['freeCopy']}>
-          <span>{translate('Changing Board shape is free.')}</span>{' '}
-          <span>{translate('No Chalk is charged.')}</span>
-        </p>
-        {rerendering ? (
-          <p className={`${styles['muted']} ${styles['inlineStatus']}`} role='status'>
-            <Clock3 aria-hidden='true' />
-            {translate('Changing the Board shape…')}
+      <section className={styles['boardSection']}>
+        <LearningBoredSourceInteraction
+          heading
+          span={board.titleSourceSpan}
+          passageText={passageText}
+          onEnter={onSourceSpanEnter}
+          onLeave={onSourceSpanLeave}
+          translate={translate}
+        >
+          {board.title}
+        </LearningBoredSourceInteraction>
+        <div className={styles['toolbar']}>
+          <div className={styles['toolbarRow']}>
+            <label className={styles['field']} htmlFor='learningbored-kind'>
+              <span className={styles['fieldLabel']}>{translate('Board shape')}</span>
+              <select
+                ref={shapeRef}
+                id='learningbored-kind'
+                className={styles['select']}
+                value={selectedKind}
+                disabled={rerendering || !onKindChange}
+                onChange={(event) => onKindChange?.(event.target.value as LearningBoredBoardKind)}
+              >
+                {LEARNINGBORED_BOARD_KINDS.map((kind) => (
+                  <option key={kind} value={kind}>
+                    {translate(LEARNINGBORED_BOARD_KIND_LABELS[kind])}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className={styles['toggleLabel']}>
+              <input
+                type='checkbox'
+                checked={showScaffold}
+                disabled={!onScaffoldChange}
+                onChange={(event) => onScaffoldChange?.(event.target.checked)}
+              />
+              {translate('Added help')}
+            </label>
+          </div>
+          <p className={styles['freeCopy']}>
+            <span>{translate('Changing Board shape is free.')}</span>{' '}
+            <span>{translate('No Chalk is charged.')}</span>
           </p>
-        ) : null}
-      </section>
-
-      <section className={styles['section']}>
-        <h3 className={styles['boardTitle']}>
-          <LearningBoredSourceInteraction
-            span={board.titleSourceSpan}
-            onEnter={onSourceSpanEnter}
-            onLeave={onSourceSpanLeave}
-          >
-            {board.title}
-          </LearningBoredSourceInteraction>
-        </h3>
-        <DroppedClaimsNotice count={droppedClaimCount} translate={translate} />
+          {rerendering ? (
+            <p className={`${styles['muted']} ${styles['inlineStatus']}`} role='status'>
+              <Clock3 aria-hidden='true' />
+              {translate('Changing the Board shape…')}
+            </p>
+          ) : null}
+        </div>
         {desktopBoardVisual && sanitizedSvg ? (
           <div
             className={`learningbored-svg ${styles['boardSvg']}`}
@@ -202,8 +205,16 @@ export default function LearningBoredBoardSurface({
             dangerouslySetInnerHTML={{ __html: sanitizedSvg }}
           />
         ) : null}
+        <DroppedClaimsNotice count={droppedClaimCount} translate={translate} />
+        {passageText ? (
+          <p className={styles['traceHint']}>
+            <BookOpenText aria-hidden='true' />
+            {translate('Open an idea to see the words it comes from.')}
+          </p>
+        ) : null}
         <LearningBoredBoardOutline
           items={visibleOutline}
+          passageText={passageText}
           onSourceSpanEnter={onSourceSpanEnter}
           onSourceSpanLeave={onSourceSpanLeave}
           translate={translate}
@@ -253,14 +264,17 @@ export default function LearningBoredBoardSurface({
       ) : null}
 
       {figureReplacement}
+      {comprehension?.(onKindChange && !rerendering ? () => shapeRef.current?.focus() : undefined)}
 
       <section className={styles['section']}>
         <h3 className={styles['sectionHeading']}>{translate('Recall preview')}</h3>
-        <p className={styles['sectionCopy']}>
-          {translate('These questions will be ready for review. Answers are not shown here.')}
-        </p>
         {board.recallQuestions.length > 0 ? (
           <>
+            <p className={styles['sectionCopy']}>
+              {translate(
+                'These questions come from this passage. Review includes questions from across this book.',
+              )}
+            </p>
             <ol className={styles['recallList']}>
               {board.recallQuestions.map((item, index) => (
                 <li key={item.id} className={styles['recallItem']}>
@@ -286,8 +300,6 @@ export default function LearningBoredBoardSurface({
           <p className={styles['sectionCopy']}>{translate('No recall questions were created.')}</p>
         )}
       </section>
-
-      {comprehension}
 
       {showActions && (onOpenProgress || onReport) ? (
         <section className={styles['section']}>

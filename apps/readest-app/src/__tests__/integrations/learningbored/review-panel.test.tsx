@@ -262,7 +262,26 @@ describe('LearningBored review panel', () => {
     expect(panel.querySelector('[aria-hidden="true"] > .h-1.w-10.rounded-full')).toBeNull();
   });
 
-  it('owns a theme-aware Miura presentation scope and explicit start state', async () => {
+  it.each([
+    ['document-1', undefined, 'From this book'],
+    ['document-1', 'concept-1', 'This concept'],
+    [undefined, undefined, 'Your due questions'],
+  ] as const)('names the actual review scope %s %s', async (documentId, conceptId, label) => {
+    const client = createClient([dueItem('recall-one', 'Which fictional component moves?')]);
+    render(
+      <LearningBoredReviewPanel
+        client={client}
+        onClose={vi.fn()}
+        documentId={documentId}
+        conceptId={conceptId}
+      />,
+    );
+    await screen.findByText('1 question is due now.');
+    expect(screen.getByText(label)).toBeTruthy();
+    expect(client.revealReviewItem).not.toHaveBeenCalled();
+  });
+
+  it('owns a theme-aware presentation scope and explicit start state', async () => {
     const client = createClient([dueItem('recall-one', 'Which fictional component moves?')]);
     render(
       <LearningBoredPresentationThemeProvider value='dark'>
@@ -276,8 +295,8 @@ describe('LearningBored review panel', () => {
     expect(panel.getAttribute('data-lb-theme')).toBe('dark');
     expect(panel.getAttribute('data-lb-presentation')).toBe('review-work-surface');
     expect(panel.getAttribute('data-lb-review-state')).toBe('start');
-    expect(panel.getAttribute('data-design-version')).toBe('miura-study-grid-v1');
-    expect(panel.getAttribute('data-impeccable-seed')).toBe('c0d5a557');
+    expect(panel.getAttribute('data-design-version')).toBe('facing-pages-v1');
+    expect(panel.hasAttribute('data-impeccable-seed')).toBe(false);
     expect(panel.querySelector('style')).toBeNull();
   });
 

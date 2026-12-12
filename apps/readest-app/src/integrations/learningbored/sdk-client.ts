@@ -45,8 +45,7 @@ export type LearningBoredSdkPort = Pick<
   | 'getStudyGeneration'
   | 'cancelStudyGeneration'
   | 'retryStudyGeneration'
-  | 'getBoard'
-  | 'rerenderBoard'
+  | 'getRenderedBoard'
   | 'requestFigureRegeneration'
   | 'getFigureRegeneration'
   | 'getNextReviewItems'
@@ -57,8 +56,12 @@ export type LearningBoredSdkPort = Pick<
   | 'submitFeedback'
 >;
 
-type SdkBoard = Awaited<ReturnType<LearningBoredSdkPort['getBoard']>>;
-type SdkRenderedBoard = Awaited<ReturnType<LearningBoredSdkPort['rerenderBoard']>>;
+type SdkBoardView = Awaited<ReturnType<LearningBoredSdkPort['getRenderedBoard']>>;
+type SdkBoard = SdkBoardView['board'];
+type SdkRenderedBoard = SdkBoardView['rendered'];
+
+// Use the narrow study panel layout, independently of the width of the book behind it.
+const STUDY_PANEL_WIDTH_PX = 360;
 
 export interface CreateLearningBoredSdkClientOptions {
   /** Fully configured SDK instance, primarily for an application shell or a test. */
@@ -451,13 +454,13 @@ export function createLearningBoredSdkClient(
     requestOptions?: LearningBoredClientOptions,
   ): Promise<LearningBoredBoardResult> => {
     const sdk = createSdk(options, requestOptions?.signal);
-    const board = await withAbort(() => sdk.getBoard(boardId), requestOptions);
     // Retain one full authorized projection in memory. Reader display choices are
     // derived from it synchronously, so Added help remains reversible offline.
-    const rendered = await withAbort(
+    const { board, rendered } = await withAbort(
       () =>
-        sdk.rerenderBoard(boardId, {
-          kind: input.kind ?? board.kind,
+        sdk.getRenderedBoard(boardId, {
+          ...(input.kind ? { kind: input.kind } : {}),
+          widthPx: STUDY_PANEL_WIDTH_PX,
           includeScaffold: true,
           ...(options.getLocalRenderThemeId ? { themeId: options.getLocalRenderThemeId() } : {}),
         }),

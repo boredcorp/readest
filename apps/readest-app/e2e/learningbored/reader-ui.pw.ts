@@ -723,6 +723,14 @@ test.describe('Reader LearningBored deterministic matrix', () => {
 
       const panRegion = page.getByRole('region', { name: 'Board visual — scroll to explore' });
       await expect(panRegion).toHaveAttribute('tabindex', '0');
+      const shape = page.getByRole('combobox', { name: 'Board shape' });
+      await shape.selectOption('process_flow');
+      await expect(panRegion.locator('svg')).toHaveAttribute('width', '360');
+      expect(await panRegion.evaluate((pan) => pan.scrollWidth <= pan.clientWidth)).toBe(true);
+
+      // Wide graphs must remain pannable without forcing the book or the page to scroll.
+      await shape.selectOption('system_architecture');
+      await expect(panRegion.locator('svg')).toHaveAttribute('width', '920');
       await panRegion.focus();
       await page.keyboard.press('Shift+Tab');
       await page.keyboard.press('Tab');

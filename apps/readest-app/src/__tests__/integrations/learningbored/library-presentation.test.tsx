@@ -7,6 +7,7 @@ import type { LearningBoredDocumentSummary } from '@/integrations/learningbored/
 import { orderBookshelfItemsForPresentation } from '@/app/library/components/bookshelfPresentation';
 import { LearningBoredClientProvider } from '@/integrations/learningbored/LearningBoredClientContext';
 import LearningBoredLibraryPresentation, {
+  LearningBoredLibraryEmptyState,
   LearningBoredLibrarySurface,
 } from '@/integrations/learningbored/presentation/LearningBoredLibraryPresentation';
 import LearningBoredRuntimePresentationProviders from '@/integrations/learningbored/presentation/LearningBoredRuntimePresentationProviders';
@@ -59,6 +60,15 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe('LearningBored library presentation isolation', () => {
+  it('walks first-time readers from one passage to a Board before practice', () => {
+    const importBook = vi.fn();
+    render(<LearningBoredLibraryEmptyState onImport={importBook} />);
+    const steps = screen.getByRole('list', { name: 'Make your first Board' });
+    expect(steps.textContent).toMatch(/passage.*Board it.*review/u);
+    fireEvent.click(screen.getByRole('button', { name: 'Import Books' }));
+    expect(importBook).toHaveBeenCalledOnce();
+  });
+
   it('leaves the default Readest ordering and collection identity untouched', () => {
     const canonicalShelf = [
       { hash: 'book-one', title: 'First book', format: 'EPUB' } as Book,

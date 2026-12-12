@@ -13,11 +13,13 @@ import LearningBoredComprehensionState from './work-surface/LearningBoredCompreh
 export interface LearningBoredComprehensionPromptProps {
   boardId: string;
   client: LearningBoredClient;
+  onChooseShape?: () => void;
 }
 
 const LearningBoredComprehensionPrompt: React.FC<LearningBoredComprehensionPromptProps> = ({
   boardId,
   client,
+  onChooseShape,
 }) => {
   const _ = useLearningBoredTranslation();
   const translateRef = useRef(_);
@@ -130,6 +132,7 @@ const LearningBoredComprehensionPrompt: React.FC<LearningBoredComprehensionPromp
           kind: 'answered',
           outcome: currentResponse.outcome ?? 'still_unclear',
         }}
+        onChooseShape={onChooseShape}
         translate={_}
       />
     );

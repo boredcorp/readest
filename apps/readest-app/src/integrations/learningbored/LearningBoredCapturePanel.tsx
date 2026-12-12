@@ -953,7 +953,9 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
       {status === 'completed' && machine.board ? (
         <>
           <LearningBoredBoardSurface
+            key={machine.board.id}
             board={machine.board}
+            passageText={session.passage?.selectedText}
             selectedKind={selectedKind ?? machine.board.kind}
             showScaffold={showScaffold}
             rerendering={kindRerendering}
@@ -981,9 +983,13 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
                 translate={_}
               />
             }
-            comprehension={
-              client ? (
-                <LearningBoredComprehensionPrompt boardId={machine.board.id} client={client} />
+            comprehension={(onChooseShape) =>
+              client && machine.board ? (
+                <LearningBoredComprehensionPrompt
+                  boardId={machine.board.id}
+                  client={client}
+                  onChooseShape={onChooseShape}
+                />
               ) : null
             }
             reportForm={

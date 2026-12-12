@@ -349,7 +349,7 @@ export default function LearningBoredAccountPresentation({
                 <div className={styles['sectionHeading']}>
                   <div>
                     <h2 id='settings-heading'>{_('Account settings')}</h2>
-                    <p>{_('Use the canonical account recovery and session controls.')}</p>
+                    <p>{_('Change how you sign in or end this session.')}</p>
                   </div>
                 </div>
 

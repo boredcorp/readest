@@ -21,6 +21,7 @@ export type LearningBoredComprehensionViewState =
 export interface LearningBoredComprehensionStateProps {
   state: LearningBoredComprehensionViewState;
   onRetry?: () => void;
+  onChooseShape?: () => void;
   onSubmit?: (outcome: LearningBoredComprehensionOutcome) => void;
   translate?: LearningBoredTranslationFunc;
 }
@@ -28,6 +29,7 @@ export interface LearningBoredComprehensionStateProps {
 export default function LearningBoredComprehensionState({
   state,
   onRetry,
+  onChooseShape,
   onSubmit,
   translate = formatLearningBoredCopy,
 }: LearningBoredComprehensionStateProps) {
@@ -68,10 +70,17 @@ export default function LearningBoredComprehensionState({
             {state.outcome === 'breakthrough'
               ? translate('Thanks — your answer was recorded.')
               : translate(
-                  'Noted. Try a different Board kind, or select a wider passage — this one may depend on something earlier in the chapter.',
+                  'Try a different Board kind for free, or select a little more of the passage for context.',
                 )}
           </span>
         </p>
+        {state.outcome === 'still_unclear' && onChooseShape ? (
+          <div className={styles['buttonStack']}>
+            <button type='button' className={styles['secondaryButton']} onClick={onChooseShape}>
+              {translate('Change Board shape')}
+            </button>
+          </div>
+        ) : null}
       </section>
     );
   }
@@ -85,7 +94,7 @@ export default function LearningBoredComprehensionState({
             {translate('Did this Board make the passage click?')}
           </h3>
           <p className={styles['stateCopy']}>
-            {translate('Your answer helps us learn whether the explanation worked.')}
+            {translate('This is optional. Your answer won’t change your review schedule.')}
           </p>
         </div>
       </div>

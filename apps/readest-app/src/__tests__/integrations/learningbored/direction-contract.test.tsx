@@ -127,8 +127,7 @@ describe('LearningBored production direction contract', () => {
       'LearningBoredLibraryPresentation.tsx',
     ]);
     expect(learningBoredDirectionContractAttributes).toEqual({
-      'data-design-version': 'miura-study-grid-v1',
-      'data-impeccable-seed': 'c0d5a557',
+      'data-design-version': 'facing-pages-v1',
     });
   });
 

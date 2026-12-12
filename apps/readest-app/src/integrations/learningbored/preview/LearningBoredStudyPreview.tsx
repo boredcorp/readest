@@ -1,7 +1,7 @@
 'use client';
 
 import { BookOpenText } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 
 import type {
   LearningBoredBoardKind,
@@ -11,6 +11,7 @@ import type {
   LearningBoredSourceSpan,
 } from '../client';
 import { LearningBoredClearActionMenu } from '../LearningBoredCapturePanel';
+import { getLearningBoredSourceQuote } from '../source-span';
 import LearningBoredBoardSurface from '../work-surface/LearningBoredBoardSurface';
 import LearningBoredProgressPanel from '../LearningBoredProgressPanel';
 import LearningBoredReviewPanel, {
@@ -132,6 +133,10 @@ function ReaderBook({
   panelOpen: boolean;
   onReopen: () => void;
 }) {
+  const quote =
+    highlightedSpan &&
+    getLearningBoredSourceQuote(LEARNINGBORED_PREVIEW_PASSAGE_TEXT, highlightedSpan);
+  const active = quote !== null ? highlightedSpan : null;
   return (
     <article
       aria-label='Fictional Reader book'
@@ -158,15 +163,33 @@ function ReaderBook({
         <div className={styles['readerPage']}>
           <h3>Flow through a settling chamber</h3>
           <p>
-            This fictional note introduces a generic piece of teaching apparatus.{' '}
+            A settling chamber separates suspended material from water. Follow a drop from the inlet
+            to the outlet.
+          </p>
+          <p>
+            {active ? LEARNINGBORED_PREVIEW_PASSAGE_TEXT.slice(0, active.sourceStart) : null}
             <mark
-              data-lb-source-active={highlightedSpan ? 'true' : 'false'}
-              data-lb-source-end={highlightedSpan?.sourceEnd}
-              data-lb-source-start={highlightedSpan?.sourceStart}
+              data-lb-source-active={active ? 'true' : 'false'}
+              data-lb-source-end={active?.sourceEnd}
+              data-lb-source-start={active?.sourceStart}
             >
-              {LEARNINGBORED_PREVIEW_PASSAGE_TEXT}
-            </mark>{' '}
-            The next section compares the outlet with a different unbranded example.
+              {quote ?? LEARNINGBORED_PREVIEW_PASSAGE_TEXT}
+            </mark>
+            {active ? LEARNINGBORED_PREVIEW_PASSAGE_TEXT.slice(active.sourceEnd) : null}
+          </p>
+          <p>
+            Imagine two grains entering side by side at the same depth. One sinks quickly enough to
+            reach the floor halfway along the chamber. The other is still drifting downward when the
+            water reaches the outlet.
+          </p>
+          <p>
+            Each grain is moving in two directions at once. The current carries it across the
+            chamber while it settles toward the floor. Slowing the current gives the grain more time
+            to fall before it reaches the far wall.
+          </p>
+          <p>
+            Now picture the same chamber after a heavy rain. If the water travels across it in half
+            the time, where would the first grain reach the floor?
           </p>
         </div>
       </div>
@@ -177,9 +200,11 @@ function ReaderBook({
 function GenerationFixture({
   state,
   onAction,
+  onStart,
 }: {
   state: LearningBoredGenerationViewState;
   onAction: PreviewAction;
+  onStart: () => void;
 }) {
   const [viewState, setViewState] = useState(state);
   const [retryFailureShown, setRetryFailureShown] = useState(false);
@@ -202,7 +227,7 @@ function GenerationFixture({
     <LearningBoredGenerationState
       onCancel={() => onAction('Cancelled the deterministic fixture generation.')}
       onRetry={retry}
-      onStart={() => onAction('Started one deterministic fixture generation request.')}
+      onStart={onStart}
       state={viewState}
     />
   );
@@ -211,19 +236,21 @@ function GenerationFixture({
 function BoardFixture({
   showSvg,
   onAction,
+  onOpenExample,
   onSourceSpanEnter,
   onSourceSpanLeave,
   theme,
 }: {
   showSvg: boolean;
   onAction: PreviewAction;
+  onOpenExample: (id: LearningBoredPreviewStateId) => void;
   onSourceSpanEnter: (span: LearningBoredSourceSpan) => void;
   onSourceSpanLeave: () => void;
   theme: LearningBoredPreviewTheme;
 }) {
   const [selectedKind, setSelectedKind] = useState<LearningBoredBoardKind>('process_flow');
   const [showScaffold, setShowScaffold] = useState(true);
-  const themedBoard = getLearningBoredPreviewBoard(theme);
+  const themedBoard = getLearningBoredPreviewBoard(theme, selectedKind);
   const board = showSvg
     ? themedBoard
     : {
@@ -242,12 +269,20 @@ function BoardFixture({
       ) : null}
       <LearningBoredBoardSurface
         board={board}
+        passageText={LEARNINGBORED_PREVIEW_PASSAGE_TEXT}
+        comprehension={(onChooseShape) => (
+          <ComprehensionFixture
+            stateId='comprehension-unanswered'
+            onAction={onAction}
+            onChooseShape={onChooseShape}
+          />
+        )}
         droppedClaimCount={2}
         onKindChange={(kind) => {
           setSelectedKind(kind);
           onAction(`Changed the deterministic Board shape to ${kind} without a request.`);
         }}
-        onOpenProgress={() => onAction('Opened deterministic progress.')}
+        onOpenProgress={() => onOpenExample('progress-overview')}
         onReport={() => onAction('Opened the deterministic report task.')}
         onReplaceFigure={() => onAction('Opened deterministic Figure replacement.')}
         onScaffoldChange={(visible) => {
@@ -256,7 +291,7 @@ function BoardFixture({
         }}
         onSourceSpanEnter={onSourceSpanEnter}
         onSourceSpanLeave={onSourceSpanLeave}
-        onStartReview={() => onAction('Opened deterministic review.')}
+        onStartReview={() => onOpenExample('review-start')}
         selectedKind={selectedKind}
         showScaffold={showScaffold}
       />
@@ -308,7 +343,15 @@ function FigureFixture({ stateId, onAction }: { stateId: string; onAction: Previ
   );
 }
 
-function ComprehensionFixture({ stateId, onAction }: { stateId: string; onAction: PreviewAction }) {
+function ComprehensionFixture({
+  stateId,
+  onAction,
+  onChooseShape,
+}: {
+  stateId: string;
+  onAction: PreviewAction;
+  onChooseShape?: () => void;
+}) {
   const initialState: LearningBoredComprehensionViewState =
     stateId === 'comprehension-breakthrough'
       ? { kind: 'answered', outcome: 'breakthrough' }
@@ -322,7 +365,13 @@ function ComprehensionFixture({ stateId, onAction }: { stateId: string; onAction
     onAction(`Recorded the deterministic ${outcome} comprehension response.`);
   };
 
-  return <LearningBoredComprehensionState onSubmit={onSubmit} state={state} />;
+  return (
+    <LearningBoredComprehensionState
+      onSubmit={onSubmit}
+      state={state}
+      onChooseShape={onChooseShape}
+    />
+  );
 }
 
 function ReviewFixture({
@@ -339,6 +388,7 @@ function ReviewFixture({
     [stateId],
   );
   const outboxStore = useMemo(() => createLearningBoredReviewPreviewOutboxStore(), []);
+  const answerRef = useRef<HTMLElement>(null);
   const [viewState, setViewState] = useState<LearningBoredReviewViewState>(() =>
     createLearningBoredReviewPreviewViewState(stateId),
   );
@@ -360,7 +410,13 @@ function ReviewFixture({
     onTryAgain: () => onAction('Retried the deterministic Review read.'),
     onContinue: () => onAction('Continued the deterministic Review page.'),
     onReveal: () => {
-      setViewState(createLearningBoredReviewPreviewViewState('review-revealed'));
+      const revealed = createLearningBoredReviewPreviewViewState('review-revealed');
+      if (viewState.screen.kind !== 'question' || revealed.screen.kind !== 'revealed') return;
+      setViewState({
+        ...revealed,
+        screen: { ...revealed.screen, selectedOptionId: viewState.screen.selectedOptionId },
+      });
+      requestAnimationFrame(() => answerRef.current?.focus());
       onAction('Revealed the deterministic answer through the production presentation seam.');
     },
     onSelectOption: (optionId) => {
@@ -385,16 +441,24 @@ function ReviewFixture({
     onOpenProgress: () => onAction('Opened deterministic progress from Review.'),
   };
 
-  return <LearningBoredReviewPresentation actions={actions} viewState={viewState} />;
+  return (
+    <LearningBoredReviewPresentation
+      actions={actions}
+      answerRef={answerRef}
+      viewState={viewState}
+    />
+  );
 }
 
 export default function LearningBoredStudyPreview({
   stateId,
   onAction,
+  onOpenExample,
   theme,
 }: {
   stateId: LearningBoredPreviewStateId;
   onAction: PreviewAction;
+  onOpenExample: (id: LearningBoredPreviewStateId) => void;
   theme: LearningBoredPreviewTheme;
 }) {
   const translate = useLearningBoredTranslation();
@@ -509,11 +573,16 @@ export default function LearningBoredStudyPreview({
           }
         >
           {generationState ? (
-            <GenerationFixture onAction={onAction} state={generationState} />
+            <GenerationFixture
+              onAction={onAction}
+              onStart={() => onOpenExample('board-complete')}
+              state={generationState}
+            />
           ) : null}
           {stateId === 'board-complete' || stateId === 'board-svg-unavailable' ? (
             <BoardFixture
               onAction={onAction}
+              onOpenExample={onOpenExample}
               onSourceSpanEnter={setHighlightedSpan}
               onSourceSpanLeave={() => setHighlightedSpan(null)}
               showSvg={stateId === 'board-complete'}

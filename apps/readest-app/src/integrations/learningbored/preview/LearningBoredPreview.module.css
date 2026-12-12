@@ -116,12 +116,18 @@
 
 .workbench {
   display: grid;
-  grid-template-columns: minmax(17rem, 21rem) minmax(0, 1fr);
+  grid-template-columns: clamp(14.5rem, 20vw, 17rem) minmax(0, 1fr);
+  align-items: start;
   min-height: calc(100dvh - 5.5rem);
 }
 
 .stateRail {
+  position: sticky;
+  inset-block-start: 0;
   min-width: 0;
+  max-height: calc(100dvh - 5.5rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border-inline-end: var(--lb-seam) solid var(--lb-color-seam-strong);
   background: var(--lb-color-plane-recessed);
 }
@@ -133,7 +139,7 @@
 .stateGroup {
   min-width: 0;
   border-block-end: var(--lb-seam) solid var(--lb-color-seam);
-  padding: var(--lb-space-5) var(--lb-space-4);
+  padding: var(--lb-space-4) var(--lb-space-3);
 }
 
 .stateGroup header {
@@ -203,14 +209,14 @@
 
 .statePlane {
   min-width: 0;
-  padding: clamp(1.5rem, 4vw, 4rem) var(--lb-gutter);
+  padding: var(--lb-space-4);
   background: var(--lb-color-canvas);
 }
 
 .stateHeader,
 .renderStage,
 .stateFooter {
-  width: min(100%, 68rem);
+  width: min(100%, var(--lb-content-wide));
   margin-inline: auto;
 }
 
@@ -218,9 +224,9 @@
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: var(--lb-space-5);
+  gap: var(--lb-space-3);
   border-block-end: var(--lb-seam) solid var(--lb-color-seam-strong);
-  padding-block-end: var(--lb-space-5);
+  padding-block-end: var(--lb-space-3);
 }
 
 .stateHeader h2,
@@ -230,41 +236,38 @@
 
 .stateHeader h2 {
   color: var(--lb-color-ink);
-  font-size: clamp(1.75rem, 4vw, 3.25rem);
+  font-size: var(--lb-study-title);
   font-weight: 680;
   letter-spacing: -0.035em;
-  line-height: 1;
+  line-height: 1.2;
   text-wrap: balance;
 }
 
 .stateHeader p {
-  max-width: 56ch;
-  margin-block-start: var(--lb-space-3);
+  margin-block-start: var(--lb-space-1);
   color: var(--lb-color-ink-muted);
-  font-size: 0.9375rem;
-  line-height: 1.55;
+  font-size: 0.875rem;
+  line-height: 1.4;
 }
 
-.stateHeader code {
+.workbench[data-navigation-open='false'] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.stateHeader button {
   flex: 0 0 auto;
-  padding: var(--lb-space-2) var(--lb-space-3);
-  border: var(--lb-seam) solid var(--lb-color-seam);
-  border-radius: var(--lb-radius-control);
-  background: var(--lb-color-plane-recessed);
-  color: var(--lb-color-ink-muted);
-  font: 600 0.75rem/1.25 var(--lb-font-mono);
 }
 
 .renderStage {
   min-height: 30rem;
-  padding-block: clamp(2rem, 6vw, 5rem);
+  padding-block: var(--lb-space-4);
 }
 
 .studyScene {
   display: flex;
   width: 100%;
-  height: min(100dvh, 56rem);
-  min-height: 42rem;
+  height: min(100dvh - 13rem, 56rem);
+  min-height: 32rem;
   flex-direction: column;
   overflow: hidden;
   border: var(--lb-seam) solid var(--lb-color-seam-strong);
@@ -305,26 +308,24 @@
 .readerViewport {
   min-height: 0;
   overflow: auto;
-  padding: clamp(1.25rem, 4vw, 3.5rem);
+  background: var(--lb-color-plane-raised);
 }
 
 .readerPage {
   width: min(100%, 43rem);
   min-height: 100%;
   margin-inline: auto;
-  padding: clamp(1.5rem, 4vw, 3.5rem);
-  border: var(--lb-seam) solid var(--lb-color-seam);
-  background: var(--lb-color-plane-raised);
+  padding: clamp(var(--lb-space-4), 3vw, var(--lb-space-6));
 }
 
 .readerPage h3 {
-  max-width: 18ch;
   margin: 0;
   color: var(--lb-color-ink);
-  font-size: clamp(1.45rem, 4vw, 2.4rem);
+  font-family: var(--lb-font-reading);
+  font-size: clamp(1.35rem, 2vw, 1.8rem);
   font-weight: 680;
   letter-spacing: -0.03em;
-  line-height: 1.05;
+  line-height: 1.28;
   text-wrap: balance;
 }
 
@@ -333,7 +334,7 @@
   margin: var(--lb-space-5) 0 0;
   color: var(--lb-color-ink);
   font-family: var(--lb-font-reading);
-  font-size: clamp(1rem, 1.7vw, 1.16rem);
+  font-size: var(--lb-reading-size);
   line-height: 1.8;
 }
 
@@ -342,6 +343,11 @@
   background: var(--lb-color-anchor-soft);
   color: var(--lb-color-ink);
   box-decoration-break: clone;
+}
+
+.readerPage mark[data-lb-source-active='true'] {
+  text-decoration: underline var(--lb-color-anchor-strong);
+  text-underline-offset: 0.15em;
 }
 
 .readerLocation {
@@ -643,16 +649,10 @@
   font-size: 0.75rem;
 }
 
-.toolbarActions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--lb-space-2);
-}
-
 .bookList {
   width: 100%;
   margin: 0;
-  padding: 0;
+  padding: 0 clamp(var(--lb-space-2), 3vw, var(--lb-space-5));
   list-style: none;
 }
 
@@ -968,6 +968,46 @@
   }
 }
 
+@media (max-width: 66rem) {
+  .workbench {
+    display: block;
+  }
+
+  .stateRail {
+    position: static;
+    max-height: none;
+    overflow-y: visible;
+    border-inline-end: 0;
+    border-block-end: var(--lb-seam) solid var(--lb-color-seam-strong);
+  }
+
+  .stateRail nav {
+    display: flex;
+    overflow-x: auto;
+  }
+
+  .stateGroup {
+    flex: 0 0 auto;
+    padding: var(--lb-space-2);
+    border-block-end: 0;
+    border-inline-end: var(--lb-seam) solid var(--lb-color-seam);
+  }
+
+  .stateGroup header,
+  .stateLinks button svg {
+    display: none;
+  }
+
+  .stateLinks {
+    display: flex;
+  }
+
+  .stateLinks button {
+    display: block;
+    white-space: nowrap;
+  }
+}
+
 @media (max-width: 760px) {
   .masthead {
     align-items: stretch;
@@ -982,31 +1022,8 @@
     flex: 1 1 0;
   }
 
-  .workbench {
-    display: block;
-  }
-
-  .stateRail {
-    border-inline-end: 0;
-    border-block-end: var(--lb-seam) solid var(--lb-color-seam-strong);
-  }
-
-  .stateRail nav {
-    display: flex;
-    overflow-x: auto;
-    scroll-snap-type: inline proximity;
-  }
-
-  .stateGroup {
-    width: min(85vw, 22rem);
-    flex: 0 0 auto;
-    border-block-end: 0;
-    border-inline-end: var(--lb-seam) solid var(--lb-color-seam);
-    scroll-snap-align: start;
-  }
-
   .statePlane {
-    padding-block: var(--lb-space-6);
+    padding: var(--lb-space-3);
   }
 
   .stateHeader,
@@ -1021,7 +1038,7 @@
     display: flex;
   }
 
-  .stateHeader code {
+  .stateHeader button {
     align-self: flex-start;
   }
 
@@ -1078,6 +1095,13 @@
 @media (min-width: 640px) {
   .studyScene {
     flex-direction: row;
+  }
+}
+
+@media (max-width: 639px) {
+  .studyScene {
+    height: 100dvh;
+    min-height: 0;
   }
 }
 

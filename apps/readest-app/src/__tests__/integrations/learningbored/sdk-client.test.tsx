@@ -1,3 +1,4 @@
+import { createHash, webcrypto } from 'node:crypto';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LearningBoredFetch, MiuraBoardThemeId } from '@learningbored/sdk';
@@ -124,7 +125,7 @@ const FIGURE = {
   mimeType: 'image/png',
   widthPx: 640,
   heightPx: 360,
-  contentHash: '0'.repeat(64),
+  contentHash: createHash('sha256').update(FIGURE_BYTES).digest('hex'),
   description: 'A depictive view of the fictional rotor inside its housing.',
   caption: 'The rotor sits inside the housing.',
   contentPath: '/v1/boards/board_123/figures/node_figure/content',
@@ -160,13 +161,6 @@ const BOARD = {
       sourceSpan: SOURCE_SPAN,
     },
   ],
-} as const;
-
-const PROJECTION = {
-  boardId: BOARD.id,
-  options: { kind: 'concept_map', includeScaffold: true },
-  spec: SPEC,
-  figures: [FIGURE],
 } as const;
 
 function jsonResponse(value: unknown, status = 200): Response {
@@ -222,12 +216,15 @@ function TranslationProbe() {
 
 describe('LearningBored SDK Reader adapter', () => {
   beforeEach(() => {
+    // jsdom has no SubtleCrypto. Exercise the real digest implementation used in a secure context.
+    vi.stubGlobal('crypto', webcrypto);
     localStorage.clear();
     readerTranslation.translate = (message: string) => message;
   });
 
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
     localStorage.clear();
   });
 
@@ -263,8 +260,7 @@ describe('LearningBored SDK Reader adapter', () => {
       getStudyGeneration: vi.fn(),
       cancelStudyGeneration: vi.fn(),
       retryStudyGeneration: vi.fn(),
-      getBoard: vi.fn(),
-      rerenderBoard: vi.fn(),
+      getRenderedBoard: vi.fn(),
       requestFigureRegeneration: vi.fn(),
       getFigureRegeneration: vi.fn(),
       submitFeedback: vi.fn(),
@@ -288,11 +284,7 @@ describe('LearningBored SDK Reader adapter', () => {
   });
 
   it('loads a Board through the real SDK, hydrates private bytes, and preserves the full outline', async () => {
-    const transport = recordingTransport([
-      jsonResponse(BOARD),
-      jsonResponse(PROJECTION),
-      figureResponse(),
-    ]);
+    const transport = recordingTransport([jsonResponse(BOARD), figureResponse()]);
     const controller = new AbortController();
     const getAccessToken = vi.fn(async () => 'supabase-reader-token');
     const client = createLearningBoredSdkClient({
@@ -358,7 +350,6 @@ describe('LearningBored SDK Reader adapter', () => {
     );
     expect(transport.requests.map((request) => request.url)).toEqual([
       'https://api.example.test/v1/boards/board_123',
-      'https://api.example.test/v1/boards/board_123/rerender',
       'https://api.example.test/v1/boards/board_123/figures/node_figure/content',
     ]);
     for (const request of transport.requests) {
@@ -410,7 +401,7 @@ describe('LearningBored SDK Reader adapter', () => {
     let themeId: MiuraBoardThemeId = 'miura-deployment-light-v1';
     const renderedBoard = {
       boardId: BOARD.id,
-      rendererVersion: '1.3.0',
+      rendererVersion: '1.4.0',
       effectiveKind: 'concept_map' as const,
       svg: '<svg xmlns="http://www.w3.org/2000/svg"/>',
       widthPx: 960,
@@ -425,36 +416,32 @@ describe('LearningBored SDK Reader adapter', () => {
       figureProjections: {},
       missingFigureIds: [],
     };
-    const rerenderBoard = vi.fn(async () => renderedBoard);
-    const sdk = {
-      getBoard: vi.fn(async () => BOARD),
-      rerenderBoard,
-    } as unknown as LearningBoredSdkPort;
+    const getRenderedBoard = vi.fn(async () => ({ board: BOARD, rendered: renderedBoard }));
+    const sdk = { getRenderedBoard } as unknown as LearningBoredSdkPort;
     const client = createLearningBoredSdkClient({
       sdkClient: sdk,
       getLocalRenderThemeId: () => themeId,
     });
 
     await client.getBoard(BOARD.id, { includeScaffold: true });
-    expect(rerenderBoard).toHaveBeenLastCalledWith(
-      BOARD.id,
-      expect.objectContaining({ themeId: 'miura-deployment-light-v1' }),
-    );
+    expect(getRenderedBoard).toHaveBeenLastCalledWith(BOARD.id, {
+      themeId: 'miura-deployment-light-v1',
+      widthPx: 360,
+      includeScaffold: true,
+    });
 
     themeId = 'miura-deployment-dark-v1';
     await client.rerenderBoard(BOARD.id, { kind: 'concept_map', includeScaffold: true });
-    expect(rerenderBoard).toHaveBeenLastCalledWith(
-      BOARD.id,
-      expect.objectContaining({ themeId: 'miura-deployment-dark-v1' }),
-    );
+    expect(getRenderedBoard).toHaveBeenLastCalledWith(BOARD.id, {
+      themeId: 'miura-deployment-dark-v1',
+      kind: 'concept_map',
+      widthPx: 360,
+      includeScaffold: true,
+    });
   });
 
   it('retains one full authorized projection so scaffold toggles stay local and reversible', async () => {
-    const transport = recordingTransport([
-      jsonResponse(BOARD),
-      jsonResponse(PROJECTION),
-      figureResponse(),
-    ]);
+    const transport = recordingTransport([jsonResponse(BOARD), figureResponse()]);
     const client = createLearningBoredSdkClient({
       apiBaseUrl: 'https://api.example.test',
       transport: transport.transport,
@@ -470,16 +457,12 @@ describe('LearningBored SDK Reader adapter', () => {
     expect(board.svg).toContain('data-node-id="node_scaffold"');
     expect(board.svgWithoutScaffold).not.toContain('data-node-id="node_scaffold"');
     expect(board.svgWithoutScaffold).not.toContain('data-scaffold-connector="node_scaffold"');
-    expect(JSON.parse(String(transport.requests[1]?.init.body))).toEqual({
-      kind: 'concept_map',
-      includeScaffold: true,
-    });
+    expect(transport.requests.map(({ init }) => init.method)).toEqual(['GET', 'GET']);
   });
 
   it('keeps figure labels and structural meaning when private hydration fails', async () => {
     const transport = recordingTransport([
       jsonResponse(BOARD),
-      jsonResponse(PROJECTION),
       jsonResponse({ error: 'figure_not_found', message: 'Figure not found.' }, 404),
     ]);
     const client = createLearningBoredSdkClient({

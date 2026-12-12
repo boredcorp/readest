@@ -233,10 +233,10 @@ export default function LearningBoredAuthPresentation({
         </div>
 
         <div className={styles['contextCopy']}>
-          <h2>{_('Your reading work stays together.')}</h2>
+          <h2>{_('Start with the passage that stopped you.')}</h2>
           <p>
             {_(
-              'Return to the books you imported, the Boards you made, and the questions ready for review.',
+              'Choose Board it to see how the ideas fit together. Open any idea in the outline to check the original words.',
             )}
           </p>
         </div>

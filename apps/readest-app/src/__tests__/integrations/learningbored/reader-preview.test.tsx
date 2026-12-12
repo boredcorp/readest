@@ -16,6 +16,11 @@ import {
   LEARNINGBORED_PREVIEW_PATH,
 } from '@/integrations/learningbored/preview/gate';
 import { getReaderLearningBoredBoardThemeId } from '@/integrations/learningbored/presentation/theme';
+import { createLearningBoredReviewPreviewClient } from '@/integrations/learningbored/preview/review-fixtures';
+import {
+  LEARNINGBORED_PREVIEW_BOARD,
+  LEARNINGBORED_PREVIEW_PASSAGE_TEXT,
+} from '@/integrations/learningbored/preview/study-fixtures';
 
 vi.mock('@/hooks/useTranslation', () => ({
   useTranslation: () => (message: string, values?: Record<string, string | number>) => {
@@ -167,6 +172,42 @@ describe('LearningBored Reader preview gate', () => {
 });
 
 describe('LearningBored Reader preview inventory', () => {
+  it('uses whole source phrases for every Figure label', () => {
+    const labels = LEARNINGBORED_PREVIEW_BOARD.outline.find(
+      (item) => item.kind === 'figure',
+    )!.labels!;
+    expect(
+      labels.map(({ sourceSpan }) =>
+        LEARNINGBORED_PREVIEW_PASSAGE_TEXT.slice(sourceSpan!.sourceStart, sourceSpan!.sourceEnd),
+      ),
+    ).toEqual([
+      'Water enters a fictional settling chamber.',
+      'denser particles sink',
+      'clarified water leaves through an upper outlet.',
+    ]);
+  });
+
+  it('reveals only the corresponding preview answer as review advances', async () => {
+    const client = createLearningBoredReviewPreviewClient();
+    const result = await client.getNextReviewItems({});
+    const second = result.items[1]!.recallItem;
+    expect(second.stem).toMatch(/Where does clarified water/u);
+    expect(second.options).toBeUndefined();
+    const { answer } = await client.revealReviewItem(second.id);
+    expect(answer.answer).toBe('Through an upper outlet.');
+    expect(answer.optionRationales).toEqual([]);
+    expect(answer.anchor.sourceText).toBe('clarified water leaves through an upper outlet.');
+
+    const grade = await client.submitReviewGrade({
+      clientRequestId: 'preview-question-two',
+      recallItemId: second.id,
+      reviewOccurrence: result.items[1]!.reviewState,
+      grade: 'easy',
+    });
+    expect(grade.answer).toEqual(answer);
+    expect(grade.reviewState).toMatchObject(result.items[1]!.intervalPreviews.easy);
+  });
+
   it('maps each Reader presentation theme to its exact renderer theme ID', () => {
     expect(
       Object.fromEntries(
@@ -277,6 +318,45 @@ describe('LearningBored Reader preview inventory', () => {
     );
   });
 
+  it('lets the learner try the Board and book review in one fictional session', async () => {
+    render(<LearningBoredPreview />);
+    fireEvent.click(screen.getByRole('button', { name: 'Show Selection ready' }));
+    fireEvent.click(screen.getByRole('button', { name: /Board it/u }));
+    expect(screen.getByRole('region', { name: 'Complete Board' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Start review' }));
+    expect(await screen.findByRole('button', { name: /Begin review/u })).toBeTruthy();
+  });
+
+  it('preserves the demo choice and focuses the revealed answer', async () => {
+    render(<LearningBoredPreview />);
+    fireEvent.click(screen.getByRole('button', { name: 'Show Answer-free question' }));
+    const choice = screen.getByRole('radio', { name: 'Denser particles rise to the outlet.' });
+    fireEvent.click(choice);
+    fireEvent.click(screen.getByRole('button', { name: /Reveal answer/u }));
+    expect((choice as HTMLInputElement).checked).toBe(true);
+    await vi.waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByText('Answer').closest('section')),
+    );
+  });
+
+  it('opens a known fixture from a preview link and ignores arbitrary fragments', () => {
+    const original = window.location.href;
+    try {
+      window.history.replaceState(null, '', '#board-complete');
+      render(<LearningBoredPreview />);
+      const preview = screen.getByRole('region', { name: 'LearningBored Reader state preview' });
+      expect(preview.getAttribute('data-lb-preview-state')).toBe('board-complete');
+      expect(screen.queryByRole('navigation', { name: 'Preview states' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Browse examples' }));
+      expect(screen.getByRole('navigation', { name: 'Preview states' })).toBeTruthy();
+      window.history.replaceState(null, '', '#unknown');
+      fireEvent(window, new Event('hashchange'));
+      expect(preview.getAttribute('data-lb-preview-state')).toBe('board-complete');
+    } finally {
+      window.history.replaceState(null, '', original);
+    }
+  });
+
   it('provides an accessible state and theme navigator backed by deterministic fixtures', () => {
     render(<LearningBoredPreview />);
 
@@ -305,11 +385,31 @@ describe('LearningBored Reader preview inventory', () => {
     expect(preview.getAttribute('data-lb-preview-state')).toBe('library-imported');
     expect(document.querySelector('[data-lb-presentation="library"]')).toBeTruthy();
     expect(screen.getByText('5 due')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Import' })).toBeTruthy();
     expect(screen.getByText(/Maps of the Imaginary Waterworks/u)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Show Loading account' }));
     expect(document.querySelector('[data-lb-presentation="account"]')).toBeTruthy();
     expect(screen.getByText('Loading profile...')).toBeTruthy();
+  });
+
+  it('moves focus into the preview when a state is chosen from the narrow navigator', () => {
+    const media = window.matchMedia('(max-width: 66rem)');
+    const matchMedia = vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+      ...media,
+      media: query,
+      matches: query === '(max-width: 66rem)',
+    }));
+    try {
+      render(<LearningBoredPreview />);
+      const statePlane = screen.getByRole('region', { name: 'Invitation check' });
+      statePlane.scrollIntoView = vi.fn();
+      fireEvent.click(screen.getByRole('button', { name: 'Show Complete Board' }));
+      expect(document.activeElement).toBe(statePlane);
+      expect(statePlane.scrollIntoView).toHaveBeenCalledWith({ block: 'start' });
+    } finally {
+      matchMedia.mockRestore();
+    }
   });
 
   it('exposes every fixture state and selects each family without route or persisted state', () => {

@@ -981,6 +981,40 @@ describe('LearningBored reader result panel', () => {
     expect(screen.getByRole('heading', { name: board.title })).toBeTruthy();
   });
 
+  it('shows the exact source in place on activation, without making scaffold traceable', async () => {
+    vi.useFakeTimers();
+    const board = createBoard();
+    const client = createClient({
+      getGeneration: vi.fn(async () => ({
+        id: 'generation-1',
+        status: 'completed' as const,
+        boardId: board.id,
+        board,
+      })),
+    });
+    const onSessionPatch = vi.fn();
+    renderPanel({ client, onSessionPatch });
+    await advancePoll();
+    onSessionPatch.mockClear();
+
+    const trigger = screen.getByRole('button', { name: /Core signal/u });
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('button', { name: /Helpful bridge/u })).toBeNull();
+    expect(screen.queryByText(/Anchored at context offsets/u)).toBeNull();
+    fireEvent.focus(trigger);
+    expect(screen.queryByText('generic signal')).toBeNull();
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(document.getElementById(trigger.getAttribute('aria-controls')!)?.textContent).toBe(
+      'generic signal',
+    );
+    fireEvent.click(trigger);
+    expect(screen.queryByText('generic signal')).toBeNull();
+    expect(client.rerenderBoard).not.toHaveBeenCalled();
+    expect(client.revealReviewItem).not.toHaveBeenCalled();
+    expect(onSessionPatch).not.toHaveBeenCalled();
+  });
+
   it('filters Added help immediately without a request and keeps it hidden across kind changes', async () => {
     vi.useFakeTimers();
     const board = createBoard();
@@ -1362,14 +1396,15 @@ describe('LearningBored reader result panel', () => {
     const reportButton = screen.getByRole('button', { name: 'Report' });
     expect(document.activeElement).toBe(replacementHeading);
     expect(
-      replacementHeading.compareDocumentPosition(recallHeading) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(
-      recallHeading.compareDocumentPosition(comprehensionHeading) &
+      replacementHeading.compareDocumentPosition(comprehensionHeading) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(
-      comprehensionHeading.compareDocumentPosition(reportButton) & Node.DOCUMENT_POSITION_FOLLOWING,
+      comprehensionHeading.compareDocumentPosition(recallHeading) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      recallHeading.compareDocumentPosition(reportButton) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(reportButton.getAttribute('aria-expanded')).toBe('false');
     expect(reportButton.getAttribute('aria-controls')).toBe('learningbored-report-form');
@@ -2242,6 +2277,10 @@ describe('LearningBored reader result panel', () => {
       { signal: expect.any(AbortSignal) },
     );
     expect(screen.getByText(/Try a different Board kind/u)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Change Board shape' }));
+    expect(document.activeElement).toBe(screen.getByLabelText('Board shape'));
+    expect(completedClient.rerenderBoard).not.toHaveBeenCalled();
+    expect(completedClient.createGeneration).not.toHaveBeenCalled();
   });
 
   it.each(['failed', 'cancelled'] as const)(

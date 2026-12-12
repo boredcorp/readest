@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createLearningBoredSourceSpanRange,
   createLearningBoredTemporaryHighlightCallbacks,
+  getLearningBoredSourceQuote,
 } from '@/integrations/learningbored/source-span';
 
 function createSelectedRange(): Range {
@@ -50,6 +51,23 @@ describe('LearningBored source-span mapping', () => {
         sourceEnd: 4,
       })?.toString(),
     ).toBe('beta');
+  });
+
+  it('slices exact UTF-16 quotes and refuses to approximate invalid or split spans', () => {
+    const text = 'X😀  two\nlines.';
+    expect(getLearningBoredSourceQuote(text, { sourceStart: 1, sourceEnd: text.length - 1 })).toBe(
+      '😀  two\nlines',
+    );
+    for (const [sourceStart, sourceEnd] of [
+      [-1, 2],
+      [0, text.length + 1],
+      [1, 2],
+      [2, 4],
+      [3, 3],
+      [4.5, 6],
+    ] as const) {
+      expect(getLearningBoredSourceQuote(text, { sourceStart, sourceEnd })).toBeNull();
+    }
   });
 
   it('rejects empty, negative, reversed, or out-of-bounds spans', () => {
