@@ -103,6 +103,21 @@ describe('validateAndNormalizeDate', () => {
       expect(result.value).toContain('2024');
     });
 
+    it.each(['1900-02-29', '2023-02-29', '2024-02-30', '2024-04-31'])(
+      'rejects a date that would roll into the next month: %s',
+      (input) => {
+        expect(validateAndNormalizeDate(input)).toEqual({
+          isValid: false,
+          value: null,
+          error: 'Invalid date',
+        });
+      },
+    );
+
+    it('accepts a leap day in a year divisible by 400', () => {
+      expect(validateAndNormalizeDate('2000-02-29').value).toBe('2000-02-29T00:00:00.000Z');
+    });
+
     it('should reject day 00', () => {
       const result = validateAndNormalizeDate('2024-06-00');
       expect(result.isValid).toBe(false);

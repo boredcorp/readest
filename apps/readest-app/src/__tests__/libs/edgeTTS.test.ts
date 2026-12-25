@@ -194,6 +194,34 @@ describe('EdgeSpeechTTS on Cloudflare Workers', () => {
     expect(mockSocket.close).toHaveBeenCalled();
   });
 
+  test('caches audio URLs without retaining a second cache of blobs', async () => {
+    const { EdgeSpeechTTS } = await import('@/libs/edgeTTS');
+    const { LRUCache } = await import('@/utils/lru');
+    const writes = vi.spyOn(LRUCache.prototype, 'set');
+    const tts = new EdgeSpeechTTS();
+    const create = vi.spyOn(tts, 'create').mockImplementation(async () => new Response('audio'));
+    const revoke = vi.fn();
+    let nextId = 0;
+    class TestURL extends URL {
+      static override createObjectURL = () => 'blob:' + nextId++;
+      static override revokeObjectURL = revoke;
+    }
+    vi.stubGlobal('URL', TestURL);
+    try {
+      const payload = { lang: 'en', text: 'first', voice: 'test', rate: 1, pitch: 1 };
+      expect(await tts.createAudioUrl(payload)).toBe('blob:0');
+      expect(await tts.createAudioUrl(payload)).toBe('blob:0');
+      expect(create).toHaveBeenCalledTimes(1);
+      for (let i = 0; i < 200; i++) {
+        await tts.createAudioUrl({ ...payload, text: String(i) });
+      }
+      expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:0');
+      expect(writes.mock.calls.some(([, value]) => value instanceof Blob)).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   test('rejects when fetch upgrade returns non-101 status', async () => {
     const fetchSpy = vi.fn().mockResolvedValue({
       status: 403,
