@@ -555,9 +555,12 @@ test.describe('Reader LearningBored deterministic matrix', () => {
     expect(renderedStateButtons).toEqual(previewStates.map((state) => `Show ${state.label}`));
 
     const skip = page.getByRole('button', { name: 'Skip to state preview' });
+    await expect(skip).not.toBeInViewport();
     await skip.focus();
+    await expect(skip).toBeInViewport();
     await skip.press('Enter');
     await expect(page.locator('#preview-state-plane')).toBeFocused();
+    await expect(skip).not.toBeInViewport();
 
     await selectTheme(page, 'eink');
     await expect(
@@ -1887,7 +1890,15 @@ test.describe('Reader LearningBored deterministic matrix', () => {
       await expectProductPlaneWidth(page, screenshotCase.width);
       await page.evaluate(async () => {
         await document.fonts.ready;
+        // Selecting a fixture scrolls the rail. Start tall captures at the top so
+        // fixed preview controls above the viewport cannot overlap the product.
+        window.scrollTo({ top: 0, behavior: 'instant' });
       });
+      await expect(
+        page.getByRole('button', { name: 'Skip to state preview' }),
+      ).not.toBeInViewport();
+      await expectNoHorizontalOverflow(page, screenshotCase.width, screenshotCase.stateId);
+      await expectRenderedContent(page, screenshotCase.stateId);
 
       const statePlane = page.locator('#preview-state-plane');
       await expect(statePlane).toHaveScreenshot(
