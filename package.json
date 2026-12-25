@@ -58,6 +58,7 @@
       "zod@>=4.0.0 <4.6.7": "4.6.7"
     },
     "patchedDependencies": {
+      "@zip.js/zip.js@2.8.15": "patches/@zip.js__zip.js@2.8.15.patch",
       "mdast-util-gfm-autolink-literal@2.0.1": "patches/mdast-util-gfm-autolink-literal@2.0.1.patch",
       "@ai-sdk/provider-utils@4.0.8": "patches/@ai-sdk__provider-utils@4.0.8.patch"
     }

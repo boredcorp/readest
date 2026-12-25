@@ -36,6 +36,9 @@ patchedDependencies:
   '@ai-sdk/provider-utils@4.0.8':
     hash: c3995b156b800cc8c981771d26b6d62a5dd870939257c6c1bf3b593bc9d5eb9e
     path: patches/@ai-sdk__provider-utils@4.0.8.patch
+  '@zip.js/zip.js@2.8.15':
+    hash: 81e5344299593752c17eb005bf3c097ed363100a1052f7cd98216d03a34c8907
+    path: patches/@zip.js__zip.js@2.8.15.patch
   mdast-util-gfm-autolink-literal@2.0.1:
     hash: a119b196bac546b8f07e1a9600ced6f526b0676e2b959914868e393ecffbaff8
     path: patches/mdast-util-gfm-autolink-literal@2.0.1.patch
@@ -573,7 +576,7 @@ importers:
         version: 0.4.4(rollup@4.59.0)
       '@zip.js/zip.js':
         specifier: ^2.7.52
-        version: 2.8.15
+        version: 2.8.15(patch_hash=81e5344299593752c17eb005bf3c097ed363100a1052f7cd98216d03a34c8907)
       fflate:
         specifier: ^0.8.2
         version: 0.8.2
@@ -13311,7 +13314,7 @@ snapshots:
 
   '@xtuc/long@4.2.2': {}
 
-  '@zip.js/zip.js@2.8.15': {}
+  '@zip.js/zip.js@2.8.15(patch_hash=81e5344299593752c17eb005bf3c097ed363100a1052f7cd98216d03a34c8907)': {}
 
   '@zip.js/zip.js@2.8.16': {}
 
