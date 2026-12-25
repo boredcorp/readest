@@ -19,6 +19,7 @@ import { isLearningBoredPrivateBetaProfile } from '@/integrations/learningbored/
 import LearningBoredBrandMark from './LearningBoredBrandMark';
 import { useLearningBoredPresentationTheme, useLearningBoredTranslation } from './context';
 import { learningBoredDirectionContractAttributes } from './direction-contract';
+import { getLearningBoredImportNotice } from './import-privacy';
 import styles from './LearningBoredLibraryPresentation.module.css';
 
 export interface LearningBoredLibraryPresentationContext {
@@ -106,7 +107,13 @@ export function LearningBoredLibraryEmptyState({ onImport }: LearningBoredLibrar
       </button>
       <p className={styles['emptyPrivacy']}>
         <LockKeyhole aria-hidden='true' />
-        <span>{_('Your books, Boards and questions stay private to your account.')}</span>
+        <span>
+          {privateBeta
+            ? _(
+                'Use a separate browser profile on shared devices. Local books can remain after sign-out.',
+              )
+            : _('Your books, Boards and questions stay private to your account.')}
+        </span>
       </p>
     </div>
   );
@@ -160,6 +167,7 @@ export function LearningBoredLibrarySurface({
   onNavigate,
 }: LearningBoredLibrarySurfaceProps) {
   const _ = useLearningBoredTranslation();
+  const importNotice = getLearningBoredImportNotice(_);
   const statusMessage = getStatusMessage(_, {
     syncing,
     syncProgress,
@@ -223,7 +231,11 @@ export function LearningBoredLibrarySurface({
         </nav>
         <p className={styles['privacyNote']}>
           <LockKeyhole aria-hidden='true' />
-          <span>{_('Private to your account')}</span>
+          <span>
+            {importNotice
+              ? _('Cloud files are private to your account')
+              : _('Private to your account')}
+          </span>
         </p>
       </aside>
 
@@ -241,6 +253,11 @@ export function LearningBoredLibrarySurface({
           </div>
           <div className={styles['controlBar']}>{controlBar}</div>
         </div>
+        {importNotice && (
+          <p className={styles['importNotice']} role='note' aria-label={_('Before you import')}>
+            {importNotice}
+          </p>
+        )}
         {(breadcrumbs || groupHeading) && (
           <div className={styles['contextRail']}>
             {breadcrumbs}

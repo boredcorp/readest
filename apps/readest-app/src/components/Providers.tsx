@@ -21,6 +21,7 @@ import { CommandPaletteProvider, CommandPalette } from '@/components/command-pal
 import AtmosphereOverlay from '@/components/AtmosphereOverlay';
 import LearningBoredSdkClientProvider from '@/integrations/learningbored/LearningBoredSdkClientProvider';
 import { getAccessToken } from '@/utils/access';
+import { supabase } from '@/utils/supabase';
 
 const Providers = ({ children }: { children: React.ReactNode }) => {
   const { envConfig, appService } = useEnv();
@@ -73,7 +74,7 @@ const Providers = ({ children }: { children: React.ReactNode }) => {
       <AuthProvider>
         <IconContext.Provider value={{ size: `${iconSize}px` }}>
           <SyncProvider>
-            <LearningBoredSdkClientProvider getAccessToken={getAccessToken}>
+            <LearningBoredSdkClientProvider auth={supabase.auth} getAccessToken={getAccessToken}>
               <DropdownProvider>
                 <CommandPaletteProvider>
                   {children}

@@ -1,9 +1,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.hoisted(() => vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta'));
+
 const mocks = vi.hoisted(() => ({
   dispatch: vi.fn(),
   getCfi: vi.fn(() => 'epubcfi(/6/2!/4/2/1:0)'),
+  quickAction: null as string | null,
+  onLoad: vi.fn<(event: Event) => void>(),
 }));
 
 let setSelectionForTest: ((selection: unknown) => void) | undefined;
@@ -24,7 +28,11 @@ vi.mock('@/hooks/useShortcuts', () => ({ default: () => undefined }));
 vi.mock('@/app/reader/hooks/useNotesSync', () => ({ useNotesSync: () => undefined }));
 vi.mock('@/app/reader/hooks/useReadwiseSync', () => ({ useReadwiseSync: () => undefined }));
 vi.mock('@/app/reader/hooks/useHardcoverSync', () => ({ useHardcoverSync: () => undefined }));
-vi.mock('@/app/reader/hooks/useFoliateEvents', () => ({ useFoliateEvents: () => undefined }));
+vi.mock('@/app/reader/hooks/useFoliateEvents', () => ({
+  useFoliateEvents: (_view: unknown, handlers: { onLoad: (event: Event) => void }) => {
+    mocks.onLoad.mockImplementation(handlers.onLoad);
+  },
+}));
 
 vi.mock('@/app/reader/hooks/useTextSelector', () => ({
   useTextSelector: (_bookKey: string, setSelection: (selection: unknown) => void) => {
@@ -77,7 +85,7 @@ vi.mock('@/store/bookDataStore', () => ({
         format: 'PDF',
         primaryLanguage: 'en',
       },
-      bookDoc: { toc: [] },
+      bookDoc: { toc: [], metadata: { language: 'en' } },
       isFixedLayout: true,
     }),
     updateBooknotes: vi.fn(),
@@ -106,8 +114,8 @@ vi.mock('@/store/readerStore', () => ({
       rtl: false,
       scrolled: false,
       copyToNotebook: false,
-      enableAnnotationQuickActions: false,
-      annotationQuickAction: null,
+      enableAnnotationQuickActions: !!mocks.quickAction,
+      annotationQuickAction: mocks.quickAction,
       defaultFontSize: 16,
       lineHeight: 1.5,
       isEink: false,
@@ -185,6 +193,8 @@ import Annotator from '@/app/reader/components/annotator/Annotator';
 describe('LearningBored PDF action in the annotator', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    mocks.quickAction = null;
     localStorage.clear();
     setSelectionForTest = undefined;
 
@@ -194,9 +204,51 @@ describe('LearningBored PDF action in the annotator', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     cleanup();
     document.body.innerHTML = '';
   });
+
+  it('does not open translation from a PDF context menu in the private beta', () => {
+    render(<Annotator bookKey='pdf-book' />);
+    const doc = Object.assign(new EventTarget(), {
+      getSelection: vi.fn(() => ({
+        isCollapsed: false,
+        getRangeAt: () => document.createRange(),
+        toString: () => 'A fictional line',
+      })),
+    });
+    mocks.onLoad(new CustomEvent('load', { detail: { doc, index: 0 } }));
+    act(() => {
+      doc.dispatchEvent(new Event('contextmenu'));
+    });
+    expect(doc.getSelection).not.toHaveBeenCalled();
+    expect(mocks.getCfi).not.toHaveBeenCalled();
+  });
+
+  it.each(['dictionary', 'wikipedia', 'translate'])(
+    'restores the local selection menu instead of a saved %s action',
+    async (action) => {
+      mocks.quickAction = action;
+      render(<Annotator bookKey='pdf-book' />);
+      const paragraph = document.createElement('p');
+      paragraph.textContent = 'A fictional process.';
+      document.body.append(paragraph);
+      const range = document.createRange();
+      range.selectNodeContents(paragraph);
+      act(() => {
+        setSelectionForTest?.({
+          key: 'pdf-book',
+          text: range.toString(),
+          range,
+          index: 0,
+          page: 1,
+        });
+      });
+      expect(await screen.findByRole('button', { name: 'Copy' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /Dictionary|Wikipedia|Translate/u })).toBeNull();
+    },
+  );
 
   it('shows the learner-visible unavailable warning when Board it is chosen for a PDF', async () => {
     render(<Annotator bookKey='pdf-book' />);

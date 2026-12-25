@@ -3,6 +3,7 @@ import {
   type LearningBoredDueReviewItem,
   type LearningBoredSubmitReviewGradeInput,
 } from './client';
+import type { StudyStorage } from './study-storage';
 
 const STORAGE_KEY = 'learningbored.review-grade-outbox.v1';
 const OUTBOX_VERSION = 1;
@@ -240,7 +241,7 @@ function getStorage(): Storage | null {
   }
 }
 
-function removeAndVerify(storage: Storage): boolean {
+function removeAndVerify(storage: StudyStorage): boolean {
   try {
     storage.removeItem(STORAGE_KEY);
     return storage.getItem(STORAGE_KEY) === null;
@@ -274,8 +275,8 @@ export function createLearningBoredReviewGradeOutboxEntry(
 
 export function readLearningBoredReviewGradeOutbox(
   now = Date.now(),
+  storage: StudyStorage | null = getStorage(),
 ): LearningBoredReviewGradeOutboxReadResult {
-  const storage = getStorage();
   if (!storage) return { status: 'unavailable' };
 
   let raw: string | null;
@@ -303,13 +304,14 @@ export function readLearningBoredReviewGradeOutbox(
 export function writeLearningBoredReviewGradeOutbox(
   entry: LearningBoredReviewGradeOutboxEntry,
   now = Date.now(),
+  storage: StudyStorage | null = getStorage(),
 ): LearningBoredReviewGradeOutboxWriteResult {
   const validatedEntry = parseEntry(entry, now);
   if (!validatedEntry || validatedEntry.expiresAt <= now) {
     return { status: 'unavailable' };
   }
 
-  const existing = readLearningBoredReviewGradeOutbox(now);
+  const existing = readLearningBoredReviewGradeOutbox(now, storage);
   if (existing.status === 'unavailable') return existing;
   if (existing.status === 'available') {
     if (existing.entry.request.clientRequestId !== validatedEntry.request.clientRequestId) {
@@ -320,7 +322,6 @@ export function writeLearningBoredReviewGradeOutbox(
       : { status: 'conflict', entry: existing.entry };
   }
 
-  const storage = getStorage();
   if (!storage) return { status: 'unavailable' };
   const serialized = JSON.stringify(validatedEntry);
   try {
@@ -336,14 +337,14 @@ export function writeLearningBoredReviewGradeOutbox(
 export function clearLearningBoredReviewGradeOutbox(
   clientRequestId: string,
   now = Date.now(),
+  storage: StudyStorage | null = getStorage(),
 ): LearningBoredReviewGradeOutboxClearResult {
-  const existing = readLearningBoredReviewGradeOutbox(now);
+  const existing = readLearningBoredReviewGradeOutbox(now, storage);
   if (existing.status === 'unavailable') return existing;
   if (existing.status === 'empty') return { status: 'cleared' };
   if (existing.entry.request.clientRequestId !== clientRequestId) {
     return { status: 'conflict', entry: existing.entry };
   }
 
-  const storage = getStorage();
   return storage && removeAndVerify(storage) ? { status: 'cleared' } : { status: 'unavailable' };
 }

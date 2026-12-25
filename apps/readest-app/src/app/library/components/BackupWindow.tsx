@@ -8,6 +8,7 @@ import {
 } from 'react-icons/ri';
 import { useEnv } from '@/context/EnvContext';
 import { useTranslation } from '@/hooks/useTranslation';
+import { confirmLearningBoredImport } from '@/integrations/learningbored/presentation/import-privacy';
 import { useFileSelector } from '@/hooks/useFileSelector';
 import { restoreFromBackupZip, saveBackupFile } from '@/services/backupService';
 import { useLibraryStore } from '@/store/libraryStore';
@@ -116,6 +117,7 @@ export const BackupWindow: React.FC<BackupWindowProps> = ({ onPullLibrary }) => 
         dialogTitle: _('Select Backup'),
       });
       if (!result.files.length) return;
+      if (!(await confirmLearningBoredImport(appService, _))) return;
 
       setStatus('restoring');
       setErrorMessage('');

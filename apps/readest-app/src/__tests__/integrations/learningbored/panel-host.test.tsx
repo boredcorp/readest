@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SupabaseClient } from '@supabase/supabase-js';
 
 const readerContext = vi.hoisted(() => ({ sideBarBookKey: 'book-key' }));
 
@@ -38,7 +39,10 @@ vi.mock('@/store/readerStore', () => ({
 
 import { publishLearningBoredCapture } from '@/integrations/learningbored/bridge';
 import LearningBoredPanelHost from '@/integrations/learningbored/LearningBoredPanelHost';
+import LearningBoredSdkClientProvider from '@/integrations/learningbored/LearningBoredSdkClientProvider';
+import { createStudyStorage } from '@/integrations/learningbored/study-storage';
 import {
+  getLegacyLearningBoredReaderSessionStorageKey,
   readLearningBoredReaderSession,
   writeLearningBoredReaderSession,
 } from '@/integrations/learningbored/session';
@@ -67,7 +71,133 @@ describe('LearningBored panel host', () => {
 
   afterEach(() => {
     cleanup();
+    vi.unstubAllEnvs();
     localStorage.clear();
+  });
+
+  function privateReader() {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    type Listener = (event: string, session: { user: { id: string } } | null) => void;
+    let listener: Listener = vi.fn();
+    const auth = {
+      onAuthStateChange: (callback: Listener) => {
+        listener = callback;
+        return { data: { subscription: { unsubscribe: vi.fn() } } };
+      },
+    } as unknown as Pick<SupabaseClient['auth'], 'onAuthStateChange'>;
+    const rendered = render(
+      <LearningBoredSdkClientProvider auth={auth}>
+        <LearningBoredPanelHost client={null} />
+      </LearningBoredSdkClientProvider>,
+    );
+    return {
+      ...rendered,
+      setAccount(id: string | null) {
+        act(() => {
+          if (id) localStorage.setItem('user', JSON.stringify({ id }));
+          else localStorage.removeItem('user');
+          listener(id ? 'SIGNED_IN' : 'SIGNED_OUT', id ? { user: { id } } : null);
+        });
+      },
+    };
+  }
+
+  const capture = (text: string) =>
+    act(() => publishLearningBoredCapture({ bookKey: 'book-key', passage: createPassage(text) }));
+
+  it('discards unowned captures and grades and waits for the private beta account', () => {
+    localStorage.setItem('user', JSON.stringify({ id: 'cached' }));
+    localStorage.setItem('learningbored.review-grade-outbox.v1', 'unowned grade');
+    const oldKey = getLegacyLearningBoredReaderSessionStorageKey('other-book');
+    localStorage.setItem(oldKey, 'older unowned capture');
+    writeLearningBoredReaderSession({
+      bookId: 'book-1',
+      panelOpen: true,
+      passage: createPassage('Unowned selection.'),
+      generationId: null,
+      boardId: null,
+      showScaffold: true,
+      kind: null,
+      updatedAt: Date.now(),
+    });
+    const reader = privateReader();
+    expect(screen.queryByText('Unowned selection.')).toBeNull();
+    capture('Pending selection.');
+    expect(screen.queryByText('Pending selection.')).toBeNull();
+    reader.setAccount('learner-a');
+    expect(screen.queryByRole('complementary')).toBeNull();
+    expect(localStorage.getItem(oldKey)).toBeNull();
+    expect(localStorage.getItem('learningbored.review-grade-outbox.v1')).toBeNull();
+    expect(readLearningBoredReaderSession('book-1')).toBeNull();
+  });
+
+  it('resumes only for the same learner and removes all captures on switch and logout', () => {
+    localStorage.setItem('unrelated', 'leave intact');
+    const first = privateReader();
+    first.setAccount('learner-a');
+    capture('Private choice A.');
+    expect(screen.getByText('Private choice A.')).toBeTruthy();
+    expect(readLearningBoredReaderSession('book-1')).toBeNull();
+    first.unmount();
+
+    const next = privateReader();
+    expect(screen.queryByText('Private choice A.')).toBeNull();
+    next.setAccount('learner-a');
+    expect(screen.getByText('Private choice A.')).toBeTruthy();
+    next.setAccount('learner-b');
+    expect(screen.queryByText('Private choice A.')).toBeNull();
+    expect(JSON.stringify(localStorage)).not.toContain('Private choice A.');
+    capture('Private choice B.');
+    expect(screen.getByText('Private choice B.')).toBeTruthy();
+    next.setAccount(null);
+    expect(screen.queryByText('Private choice B.')).toBeNull();
+    expect(JSON.stringify(localStorage)).not.toContain('Private choice B.');
+    expect(localStorage.getItem('unrelated')).toBe('leave intact');
+    next.setAccount('learner-b');
+    expect(screen.queryByRole('complementary')).toBeNull();
+  });
+
+  it('drops the private panel when a different tab clears the account', () => {
+    const reader = privateReader();
+    reader.setAccount('learner-a');
+    capture('Selection before sign-out.');
+    expect(screen.getByText('Selection before sign-out.')).toBeTruthy();
+    act(() => {
+      localStorage.removeItem('user');
+      window.dispatchEvent(new StorageEvent('storage', { key: 'user', newValue: null }));
+    });
+    expect(screen.queryByRole('complementary')).toBeNull();
+    expect(JSON.stringify(localStorage)).not.toContain('Selection before sign-out.');
+    capture('Selection after sign-out.');
+    expect(screen.queryByRole('complementary')).toBeNull();
+  });
+
+  it('lets a newer tab switch owners without losing its new selection or trusting a cached id', () => {
+    const reader = privateReader();
+    reader.setAccount('learner-a');
+    capture('Previous selection.');
+    const newValue = JSON.stringify({ id: 'learner-b' });
+    localStorage.setItem('user', newValue);
+    writeLearningBoredReaderSession(
+      {
+        bookId: 'book-1',
+        panelOpen: true,
+        passage: createPassage('Newer selection.'),
+        generationId: null,
+        boardId: null,
+        showScaffold: true,
+        kind: null,
+        updatedAt: Date.now(),
+      },
+      { storage: createStudyStorage('learner-b', () => true) },
+    );
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'user', newValue }));
+    });
+    expect(screen.queryByRole('complementary')).toBeNull();
+    expect(JSON.stringify(localStorage)).not.toContain('Previous selection.');
+    reader.setAccount('learner-b');
+    expect(screen.getByText('Newer selection.')).toBeTruthy();
   });
 
   it('owns one panel, replaces its capture, and restores it from a persisted close state', () => {

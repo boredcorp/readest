@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { LayoutDashboard } from 'lucide-react';
 
 import { useBookDataStore } from '@/store/bookDataStore';
@@ -13,13 +13,23 @@ import type { LearningBoredClient, LearningBoredReaderDocument } from './client'
 import { useLearningBoredClient } from './LearningBoredClientContext';
 import LearningBoredCapturePanel from './LearningBoredCapturePanel';
 import LearningBoredProgressPanel from './LearningBoredProgressPanel';
-import LearningBoredReviewPanel from './LearningBoredReviewPanel';
+import LearningBoredReviewPanel, {
+  type LearningBoredReviewOutboxStore,
+} from './LearningBoredReviewPanel';
+import { isLearningBoredPrivateBetaProfile } from './private-beta-policy';
+import { StudyAccountContext } from './study-storage';
+import {
+  clearLearningBoredReviewGradeOutbox,
+  readLearningBoredReviewGradeOutbox,
+  writeLearningBoredReviewGradeOutbox,
+} from './review-grade-outbox';
 import { resolveLearningBoredCfiLocation } from './location';
 import {
   clearLearningBoredReaderSession,
   readLearningBoredReaderSession,
   writeLearningBoredReaderSession,
   type LearningBoredReaderSession,
+  type LearningBoredReaderSessionOptions,
 } from './session';
 import { createLearningBoredTemporaryHighlightCallbacks } from './source-span';
 import { useLearningBoredTranslation } from './presentation/context';
@@ -39,14 +49,30 @@ export interface LearningBoredPanelHostProps {
   client?: LearningBoredClient | null;
 }
 
-function persistSession(session: LearningBoredReaderSession): void {
+function persistSession(
+  session: LearningBoredReaderSession,
+  options?: LearningBoredReaderSessionOptions,
+): void {
   const { version: _version, ...value } = session;
-  writeLearningBoredReaderSession(value);
+  writeLearningBoredReaderSession(value, options);
 }
 
-const LearningBoredPanelHost: React.FC<LearningBoredPanelHostProps> = ({
-  client: clientOverride,
-}) => {
+const LearningBoredPanelHost: React.FC<LearningBoredPanelHostProps> = (props) => {
+  const account = useContext(StudyAccountContext);
+  if (isLearningBoredPrivateBetaProfile() && !account) return null;
+  return <StudyPanels key={account?.revision} {...props} />;
+};
+
+const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOverride }) => {
+  const account = useContext(StudyAccountContext) ?? undefined;
+  const outboxStore = useMemo<LearningBoredReviewOutboxStore | undefined>(() => {
+    if (!account) return undefined;
+    return {
+      read: () => readLearningBoredReviewGradeOutbox(Date.now(), account.storage),
+      write: (entry) => writeLearningBoredReviewGradeOutbox(entry, Date.now(), account.storage),
+      clear: (id) => clearLearningBoredReviewGradeOutbox(id, Date.now(), account.storage),
+    };
+  }, [account]);
   const _ = useLearningBoredTranslation();
   const contextClient = useLearningBoredClient();
   const client = clientOverride === undefined ? contextClient : clientOverride;
@@ -59,7 +85,8 @@ const LearningBoredPanelHost: React.FC<LearningBoredPanelHostProps> = ({
 
   useEffect(() => {
     return subscribeToLearningBoredCaptures(({ bookKey, passage }) => {
-      const previous = readLearningBoredReaderSession(passage.bookId);
+      if (account && !account.isCurrent()) return;
+      const previous = readLearningBoredReaderSession(passage.bookId, account);
       const session: LearningBoredReaderSession = {
         version: 2,
         bookId: passage.bookId,
@@ -71,14 +98,14 @@ const LearningBoredPanelHost: React.FC<LearningBoredPanelHostProps> = ({
         kind: previous?.kind ?? null,
         updatedAt: Date.now(),
       };
-      persistSession(session);
+      persistSession(session, account);
       setActive((current) => ({
         bookKey,
         session,
         revision: (current?.revision ?? 0) + 1,
       }));
     });
-  }, []);
+  }, [account]);
 
   useEffect(() => {
     if (!sideBarBookKey || !activeBookData?.book) {
@@ -89,7 +116,7 @@ const LearningBoredPanelHost: React.FC<LearningBoredPanelHostProps> = ({
 
     setActive((current) => {
       if (current?.bookKey === sideBarBookKey) return current;
-      const restored = readLearningBoredReaderSession(bookId);
+      const restored = readLearningBoredReaderSession(bookId, account);
       if (!restored?.passage) return null;
       return {
         bookKey: sideBarBookKey,
@@ -97,7 +124,7 @@ const LearningBoredPanelHost: React.FC<LearningBoredPanelHostProps> = ({
         revision: (current?.revision ?? 0) + 1,
       };
     });
-  }, [activeBookData?.book, sideBarBookKey]);
+  }, [account, activeBookData?.book, sideBarBookKey]);
 
   const panelBookData = active ? getBookData(active.bookKey) : null;
   const document = useMemo<LearningBoredReaderDocument | null>(() => {
@@ -184,34 +211,38 @@ const LearningBoredPanelHost: React.FC<LearningBoredPanelHostProps> = ({
           return current;
         }
         const session = { ...current.session, ...patch, updatedAt: Date.now() };
-        persistSession(session);
+        persistSession(session, account);
         return { ...current, session };
       });
     },
-    [activePassage, activeRevision],
+    [account, activePassage, activeRevision],
   );
 
-  const setPanelOpen = useCallback((panelOpen: boolean) => {
-    setActive((current) => {
-      if (!current) return current;
-      const session = { ...current.session, panelOpen, updatedAt: Date.now() };
-      persistSession(session);
-      return { ...current, session };
-    });
-  }, []);
+  const setPanelOpen = useCallback(
+    (panelOpen: boolean) => {
+      setActive((current) => {
+        if (!current) return current;
+        const session = { ...current.session, panelOpen, updatedAt: Date.now() };
+        persistSession(session, account);
+        return { ...current, session };
+      });
+    },
+    [account],
+  );
 
   const clearPanel = useCallback(() => {
     setActive((current) => {
-      if (current) clearLearningBoredReaderSession(current.session.bookId);
+      if (current) clearLearningBoredReaderSession(current.session.bookId, account);
       return null;
     });
     highlighter?.clear();
-  }, [highlighter]);
+  }, [account, highlighter]);
 
   if (panelView?.kind === 'review' && client) {
     return (
       <LearningBoredReviewPanel
         client={client}
+        outboxStore={outboxStore}
         documentId={panelView.documentId}
         {...(panelView.conceptId ? { conceptId: panelView.conceptId } : {})}
         onClose={() => setPanelView(null)}

@@ -5,10 +5,12 @@ import type {
   LearningBoredSubmitReviewGradeInput,
 } from '@/integrations/learningbored/client';
 import {
+  clearLearningBoredReviewGradeOutbox,
   createLearningBoredReviewGradeOutboxEntry,
   readLearningBoredReviewGradeOutbox,
   writeLearningBoredReviewGradeOutbox,
 } from '@/integrations/learningbored/review-grade-outbox';
+import { createStudyStorage } from '@/integrations/learningbored/study-storage';
 
 const NOW = Date.parse('2026-08-02T12:00:00.000Z');
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1_000;
@@ -63,6 +65,32 @@ describe('LearningBored review grade outbox', () => {
   beforeEach(() => localStorage.clear());
 
   afterEach(() => localStorage.clear());
+
+  it('keeps an uncertain private grade for its owner only and rejects stale operations', () => {
+    let current = 'learner-a';
+    const storageFor = (id: string) => createStudyStorage(id, () => current === id);
+    const a = storageFor('learner-a');
+    const entry = createLearningBoredReviewGradeOutboxEntry(
+      dueItem(),
+      'document-fictional',
+      request(),
+      NOW,
+    );
+    expect(writeLearningBoredReviewGradeOutbox(entry, NOW, a)).toEqual({ status: 'stored' });
+    expect(readLearningBoredReviewGradeOutbox(NOW)).toEqual({ status: 'empty' });
+    current = 'learner-b';
+    const b = storageFor('learner-b');
+    expect(readLearningBoredReviewGradeOutbox(NOW, b)).toEqual({ status: 'empty' });
+    expect(clearLearningBoredReviewGradeOutbox(entry.request.clientRequestId, NOW, a)).toEqual({
+      status: 'unavailable',
+    });
+    expect(writeLearningBoredReviewGradeOutbox(entry, NOW, a)).toEqual({ status: 'unavailable' });
+    current = 'learner-a';
+    expect(readLearningBoredReviewGradeOutbox(NOW, storageFor(current))).toEqual({
+      status: 'available',
+      entry,
+    });
+  });
 
   it('round-trips only the validated request, occurrence fingerprint, and document scope', () => {
     const entry = createLearningBoredReviewGradeOutboxEntry(

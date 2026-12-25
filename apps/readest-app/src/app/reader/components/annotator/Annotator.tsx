@@ -51,6 +51,10 @@ import { getLearningBoredBookId } from '@/integrations/learningbored/book';
 import { publishLearningBoredCapture } from '@/integrations/learningbored/bridge';
 import { getLearningBoredCaptureCfi } from '@/integrations/learningbored/capture-preflight';
 import { isLearningBoredReaderEnabled } from '@/integrations/learningbored/config';
+import {
+  getLearningBoredPrivateBetaPolicy,
+  isLearningBoredAnnotationAllowed,
+} from '@/integrations/learningbored/private-beta-policy';
 import { captureLearningBoredPassage } from '@/integrations/learningbored/passage';
 import { isLearningBoredPdfCaptureUnsupportedError } from '@/integrations/learningbored/pdf-support';
 
@@ -76,6 +80,7 @@ const Annotator: React.FC<{ bookKey: string }> = ({ bookKey }) => {
   const viewSettings = getViewSettings(bookKey)!;
   const primaryLang = bookData.book?.primaryLanguage || 'en';
   const learningBoredReaderEnabled = isLearningBoredReaderEnabled();
+  const { allowExternalLookups } = getLearningBoredPrivateBetaPolicy();
   const learningBoredBookId = getLearningBoredBookId(
     bookKey,
     bookData.book === null ? undefined : bookData.book,
@@ -320,7 +325,7 @@ const Annotator: React.FC<{ bookKey: string }> = ({ bookKey }) => {
     detail.doc?.addEventListener('selectionchange', handleSelectionchange.bind(null, doc, index));
 
     // For PDF selections, enable right-click context menu to directly open translator popup.
-    if (bookData.isFixedLayout) {
+    if (bookData.isFixedLayout && allowExternalLookups) {
       detail.doc?.addEventListener('contextmenu', (e: Event) => {
         try {
           const sel = doc.getSelection?.();
@@ -606,7 +611,12 @@ const Annotator: React.FC<{ bookKey: string }> = ({ bookKey }) => {
       setTrianglePosition(triangPos);
 
       const { enableAnnotationQuickActions, annotationQuickAction } = viewSettings;
-      if (enableAnnotationQuickActions && annotationQuickAction && isTextSelected.current) {
+      if (
+        enableAnnotationQuickActions &&
+        annotationQuickAction &&
+        isLearningBoredAnnotationAllowed(annotationQuickAction) &&
+        isTextSelected.current
+      ) {
         handleQuickAction();
       } else {
         handleShowAnnotPopup();
@@ -791,19 +801,19 @@ const Annotator: React.FC<{ bookKey: string }> = ({ bookKey }) => {
   };
 
   const handleDictionary = () => {
-    if (!selection || !selection.text) return;
+    if (!allowExternalLookups || !selection?.text) return;
     setShowAnnotPopup(false);
     setShowWiktionaryPopup(true);
   };
 
   const handleWikipedia = () => {
-    if (!selection || !selection.text) return;
+    if (!allowExternalLookups || !selection?.text) return;
     setShowAnnotPopup(false);
     setShowWikipediaPopup(true);
   };
 
   const handleTranslation = () => {
-    if (!selection || !selection.text) return;
+    if (!allowExternalLookups || !selection?.text) return;
     setShowAnnotPopup(false);
     setShowDeepLPopup(true);
   };

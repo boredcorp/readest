@@ -13,6 +13,7 @@ import { downloadFile } from '@/libs/storage';
 import { Toast } from '@/components/Toast';
 import { useThemeStore } from '@/store/themeStore';
 import { useTranslation } from '@/hooks/useTranslation';
+import { confirmLearningBoredImport } from '@/integrations/learningbored/presentation/import-privacy';
 import { useLibraryStore } from '@/store/libraryStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { transferManager } from '@/services/transferManager';
@@ -425,6 +426,7 @@ export default function BrowserPage() {
           }
           return;
         } else {
+          if (!(await confirmLearningBoredImport(appService, _))) return;
           const username = usernameRef.current || '';
           const password = passwordRef.current || '';
           const customHeaders = customHeadersRef.current;

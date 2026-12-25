@@ -68,6 +68,17 @@ function createMockOptions(
 }
 
 describe('buildCommandRegistry', () => {
+  it('omits translation settings while retaining interface language in the private beta', () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    try {
+      const entries = buildCommandRegistry(createMockOptions());
+      expect(entries.some(({ section }) => section === 'Translation')).toBe(false);
+      expect(entries.some(({ id }) => id === 'settings.language.interfaceLanguage')).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('should return an array of command items', () => {
     const items = buildCommandRegistry(createMockOptions());
     expect(items.length).toBeGreaterThan(0);

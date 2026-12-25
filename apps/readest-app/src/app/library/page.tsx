@@ -87,6 +87,7 @@ import LearningBoredLibraryPresentation, {
   type LearningBoredLibraryPresentationContext,
 } from '@/integrations/learningbored/presentation/LearningBoredLibraryPresentation';
 import SelectedRoutePresentation from '@/integrations/learningbored/presentation/SelectedRoutePresentation';
+import { confirmLearningBoredImport } from '@/integrations/learningbored/presentation/import-privacy';
 import {
   getLearningBoredRoutePresentation,
   type LearningBoredRoutePresentation,
@@ -354,13 +355,16 @@ const LibraryPageContent = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [appService, envConfig]);
 
-  const handleImportBookFiles = useCallback(async (event: CustomEvent) => {
-    const selectedFiles: SelectedFile[] = event.detail.files;
-    const groupId: string = event.detail.groupId || '';
-    if (selectedFiles.length === 0) return;
-    await importBooks(selectedFiles, groupId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const handleImportBookFiles = useCallback(
+    async (event: CustomEvent) => {
+      const selectedFiles: SelectedFile[] = event.detail.files;
+      const groupId: string = event.detail.groupId || '';
+      if (selectedFiles.length === 0) return;
+      await importBooks(selectedFiles, groupId);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    },
+    [appService, user, settings.autoUpload, _],
+  );
 
   useEffect(() => {
     eventDispatcher.on('import-book-files', handleImportBookFiles);
@@ -378,6 +382,7 @@ const LibraryPageContent = ({
 
   const processOpenWithFiles = useCallback(
     async (appService: AppService, openWithFiles: string[], libraryBooks: Book[]) => {
+      if (!(await confirmLearningBoredImport(appService, _))) return false;
       const settings = await appService.loadSettings();
       const bookIds: string[] = [];
       for (const file of openWithFiles) {
@@ -576,6 +581,7 @@ const LibraryPageContent = ({
   }, [demoBooks, libraryLoaded]);
 
   const importBooks = async (files: SelectedFile[], groupId?: string) => {
+    if (!files.length || !(await confirmLearningBoredImport(appService, _))) return;
     setLoading(true);
     const { library } = useLibraryStore.getState();
     // Build the lookup index ONCE per import batch so each book lookup is

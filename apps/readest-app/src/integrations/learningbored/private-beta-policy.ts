@@ -10,6 +10,7 @@ export interface LearningBoredPrivateBetaEnvironment {
 
 export interface LearningBoredPrivateBetaPolicy {
   active: boolean;
+  allowExternalLookups: boolean;
   allowTelemetry: boolean;
   allowSignUpLinks: boolean;
   allowSocialOAuth: boolean;
@@ -42,10 +43,19 @@ export function getLearningBoredPrivateBetaPolicy(
 
   return {
     active,
+    allowExternalLookups: !active,
     allowTelemetry: !active,
     allowSignUpLinks: !active,
     allowSocialOAuth: !active,
     allowPayments: !active,
     allowSelfServiceAccountDeletion: !active,
   };
+}
+
+// Saved quick actions can outlive the build that offered them.
+export function isLearningBoredAnnotationAllowed(action: string): boolean {
+  return (
+    getLearningBoredPrivateBetaPolicy().allowExternalLookups ||
+    !['translate', 'dictionary', 'wikipedia'].includes(action)
+  );
 }

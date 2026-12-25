@@ -1,5 +1,6 @@
 import { stubTranslation as _ } from '@/utils/misc';
 import { filterPlatformKeys } from '@/utils/shortcutKeys';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 
 export type ShortcutEntry = {
   keys: string[];
@@ -318,8 +319,10 @@ export const getShortcutsForDisplay = (isMac: boolean): ShortcutDisplaySection[]
 
 // Load shortcuts from localStorage or fallback to defaults
 export const loadShortcuts = (): ShortcutConfig => {
-  if (typeof localStorage === 'undefined') return DEFAULT_SHORTCUTS;
-  const customShortcuts = JSON.parse(localStorage.getItem('customShortcuts') || '{}');
+  const customShortcuts =
+    typeof localStorage === 'undefined'
+      ? {}
+      : JSON.parse(localStorage.getItem('customShortcuts') || '{}');
   const result = { ...DEFAULT_SHORTCUTS };
   for (const [key, value] of Object.entries(customShortcuts)) {
     const shortcutKey = key as keyof ShortcutConfig;
@@ -328,6 +331,15 @@ export const loadShortcuts = (): ShortcutConfig => {
       if (Array.isArray(value)) {
         result[shortcutKey] = { ...result[shortcutKey], keys: value };
       }
+    }
+  }
+  if (!getLearningBoredPrivateBetaPolicy().allowExternalLookups) {
+    for (const key of [
+      'onTranslateSelection',
+      'onWikipediaSelection',
+      'onDictionarySelection',
+    ] as const) {
+      result[key] = { ...result[key], keys: [], section: '' };
     }
   }
   return result;

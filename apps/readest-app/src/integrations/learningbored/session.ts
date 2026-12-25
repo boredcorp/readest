@@ -1,5 +1,6 @@
 import { isLearningBoredBoardKind, type LearningBoredBoardKind } from './client';
 import { parseLearningBoredCfiLocation } from './location';
+import type { StudyStorage } from './study-storage';
 import { hasValidLearningBoredContextOffset, type LearningBoredCapturedPassage } from './types';
 
 export const LEARNINGBORED_READER_SESSION_VERSION = 2 as const;
@@ -29,7 +30,7 @@ interface LegacyLearningBoredReaderSession {
 }
 
 export interface LearningBoredReaderSessionOptions {
-  storage?: Storage | null;
+  storage?: StudyStorage | null;
   now?: number;
   maxAgeMs?: number;
 }
@@ -44,7 +45,7 @@ function defaultStorage(): Storage | null {
   }
 }
 
-function storageFrom(options?: LearningBoredReaderSessionOptions): Storage | null {
+function storageFrom(options?: LearningBoredReaderSessionOptions): StudyStorage | null {
   return options && 'storage' in options ? (options.storage ?? null) : defaultStorage();
 }
 

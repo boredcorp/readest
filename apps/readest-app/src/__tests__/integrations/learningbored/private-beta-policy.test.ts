@@ -15,6 +15,7 @@ describe('LearningBored private-beta policy', () => {
       }),
     ).toEqual({
       active: true,
+      allowExternalLookups: false,
       allowTelemetry: false,
       allowSignUpLinks: false,
       allowSocialOAuth: false,
@@ -41,6 +42,7 @@ describe('LearningBored private-beta policy', () => {
     (enabled) => {
       expect(getLearningBoredPrivateBetaPolicy({ deploymentProfile: undefined, enabled })).toEqual({
         active: false,
+        allowExternalLookups: true,
         allowTelemetry: true,
         allowSignUpLinks: true,
         allowSocialOAuth: true,
