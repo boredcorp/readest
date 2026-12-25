@@ -132,6 +132,9 @@ function createClient(overrides: Partial<LearningBoredClient> = {}): LearningBor
       recent: [],
     })),
     listDocuments: vi.fn(async () => ({ documents: [] })),
+    deleteDocument: vi.fn(async () => {
+      throw new Error('Unexpected study document deletion');
+    }),
     getDocument: vi.fn(async () => {
       throw new Error('No document fixture configured.');
     }),

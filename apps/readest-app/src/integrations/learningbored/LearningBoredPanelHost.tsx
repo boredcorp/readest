@@ -17,6 +17,7 @@ import LearningBoredReviewPanel, {
   type LearningBoredReviewOutboxStore,
 } from './LearningBoredReviewPanel';
 import { isLearningBoredPrivateBetaProfile } from './private-beta-policy';
+import { subscribeToStudyDocumentRemoval } from './study-document-removal';
 import { StudyAccountContext } from './study-storage';
 import {
   clearLearningBoredReviewGradeOutbox,
@@ -26,6 +27,7 @@ import {
 import { resolveLearningBoredCfiLocation } from './location';
 import {
   clearLearningBoredReaderSession,
+  getLearningBoredReaderSessionStorageKey,
   readLearningBoredReaderSession,
   writeLearningBoredReaderSession,
   type LearningBoredReaderSession,
@@ -41,8 +43,8 @@ interface ActiveLearningBoredPanel {
 }
 
 type LearningBoredPanelView =
-  | { kind: 'review'; documentId: string; conceptId?: string }
-  | { kind: 'progress'; documentId: string };
+  | { kind: 'review'; bookId: string; documentId: string; conceptId?: string }
+  | { kind: 'progress'; bookId: string; documentId: string };
 
 export interface LearningBoredPanelHostProps {
   /** Overrides the context in tests and in shallow application adapters. */
@@ -52,7 +54,18 @@ export interface LearningBoredPanelHostProps {
 function persistSession(
   session: LearningBoredReaderSession,
   options?: LearningBoredReaderSessionOptions,
+  newCapture = false,
 ): void {
+  // A late response can precede the other tab's storage event. Only an explicit capture
+  // may create a new private recovery after the previous one has been removed.
+  if (!newCapture && options?.storage) {
+    try {
+      if (options.storage.getItem(getLearningBoredReaderSessionStorageKey(session.bookId)) === null)
+        return;
+    } catch {
+      return;
+    }
+  }
   const { version: _version, ...value } = session;
   writeLearningBoredReaderSession(value, options);
 }
@@ -84,6 +97,14 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
   const [panelView, setPanelView] = useState<LearningBoredPanelView | null>(null);
 
   useEffect(() => {
+    if (!account) return;
+    return subscribeToStudyDocumentRemoval(account, (matches) => {
+      setActive((current) => (current && matches(current.session.bookId) ? null : current));
+      setPanelView((view) => (view && matches(view.bookId, view.documentId) ? null : view));
+    });
+  }, [account]);
+
+  useEffect(() => {
     return subscribeToLearningBoredCaptures(({ bookKey, passage }) => {
       if (account && !account.isCurrent()) return;
       const previous = readLearningBoredReaderSession(passage.bookId, account);
@@ -98,7 +119,7 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
         kind: previous?.kind ?? null,
         updatedAt: Date.now(),
       };
-      persistSession(session, account);
+      persistSession(session, account, true);
       setActive((current) => ({
         bookKey,
         session,
@@ -107,12 +128,15 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
     });
   }, [account]);
 
+  const bookId =
+    sideBarBookKey && activeBookData?.book
+      ? getLearningBoredBookId(sideBarBookKey, activeBookData.book)
+      : null;
   useEffect(() => {
-    if (!sideBarBookKey || !activeBookData?.book) {
+    if (!sideBarBookKey || !bookId) {
       setActive(null);
       return;
     }
-    const bookId = getLearningBoredBookId(sideBarBookKey, activeBookData.book);
 
     setActive((current) => {
       if (current?.bookKey === sideBarBookKey) return current;
@@ -124,7 +148,7 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
         revision: (current?.revision ?? 0) + 1,
       };
     });
-  }, [account, activeBookData?.book, sideBarBookKey]);
+  }, [account, bookId, sideBarBookKey]);
 
   const panelBookData = active ? getBookData(active.bookKey) : null;
   const document = useMemo<LearningBoredReaderDocument | null>(() => {
@@ -246,7 +270,9 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
         documentId={panelView.documentId}
         {...(panelView.conceptId ? { conceptId: panelView.conceptId } : {})}
         onClose={() => setPanelView(null)}
-        onOpenProgress={(documentId) => setPanelView({ kind: 'progress', documentId })}
+        onOpenProgress={(documentId) =>
+          setPanelView({ kind: 'progress', bookId: panelView.bookId, documentId })
+        }
       />
     );
   }
@@ -258,7 +284,7 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
         documentId={panelView.documentId}
         onClose={() => setPanelView(null)}
         onStartReview={(documentId, conceptId) =>
-          setPanelView({ kind: 'review', documentId, conceptId })
+          setPanelView({ kind: 'review', bookId: panelView.bookId, documentId, conceptId })
         }
       />
     );
@@ -289,8 +315,12 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
       client={client}
       onClose={() => setPanelOpen(false)}
       onClear={clearPanel}
-      onStartReview={(documentId) => setPanelView({ kind: 'review', documentId })}
-      onOpenProgress={(documentId) => setPanelView({ kind: 'progress', documentId })}
+      onStartReview={(documentId) =>
+        setPanelView({ kind: 'review', bookId: active.session.bookId, documentId })
+      }
+      onOpenProgress={(documentId) =>
+        setPanelView({ kind: 'progress', bookId: active.session.bookId, documentId })
+      }
       onSessionPatch={patchSession}
       onSourceSpanEnter={highlighter?.show}
       onSourceSpanLeave={highlighter?.clear}

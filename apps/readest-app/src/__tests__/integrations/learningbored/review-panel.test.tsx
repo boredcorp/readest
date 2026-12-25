@@ -141,6 +141,9 @@ function createClient(
       recent: [],
     })),
     listDocuments: vi.fn(async () => ({ documents: [] })),
+    deleteDocument: vi.fn(async () => {
+      throw new Error('Unexpected study document deletion');
+    }),
     getDocument: vi.fn(async () => {
       throw new Error('Not used by review tests.');
     }),

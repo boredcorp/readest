@@ -31,6 +31,7 @@ export type LearningBoredSdkPort = Pick<
   SdkLearningBoredClient,
   | 'getCredits'
   | 'listDocuments'
+  | 'deleteDocument'
   | 'getDocument'
   | 'getDocumentMastery'
   | 'getDocumentReadiness'
@@ -483,6 +484,10 @@ export function createLearningBoredSdkClient(
       const sdk = createSdk(options, requestOptions?.signal);
       const result = await withAbort(() => sdk.listDocuments(), requestOptions);
       return { documents: result.documents.map(mapDocument) };
+    },
+
+    deleteDocument(documentId) {
+      return createSdk(options).deleteDocument(documentId);
     },
 
     async getDocument(documentId, requestOptions) {

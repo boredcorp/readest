@@ -11,6 +11,11 @@ import {
   writeLearningBoredReviewGradeOutbox,
 } from '@/integrations/learningbored/review-grade-outbox';
 import { createStudyStorage } from '@/integrations/learningbored/study-storage';
+import { clearDeletedStudyDocument } from '@/integrations/learningbored/study-document-removal';
+import {
+  getLearningBoredReaderSessionStorageKey,
+  getLegacyLearningBoredReaderSessionStorageKey,
+} from '@/integrations/learningbored/session';
 
 const NOW = Date.parse('2026-08-02T12:00:00.000Z');
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1_000;
@@ -65,6 +70,56 @@ describe('LearningBored review grade outbox', () => {
   beforeEach(() => localStorage.clear());
 
   afterEach(() => localStorage.clear());
+
+  it('clears only the deleted document’s recovery and grade for the current account', () => {
+    const isCurrent = () => true;
+    const storage = createStudyStorage('current', isCurrent);
+    const other = createStudyStorage('other', isCurrent);
+    const account = { revision: 1, storage, isCurrent };
+    const document = { id: 'document-fictional', readerBookId: 'book:1' };
+    const key = getLearningBoredReaderSessionStorageKey(document.readerBookId);
+    const legacy = getLegacyLearningBoredReaderSessionStorageKey(document.readerBookId);
+    const unrelated = getLearningBoredReaderSessionStorageKey('book:2');
+    const entry = createLearningBoredReviewGradeOutboxEntry(dueItem(), undefined, request());
+    for (const owner of [storage, other]) {
+      owner.setItem(key, 'capture');
+      owner.setItem(legacy, 'legacy');
+      owner.setItem(unrelated, 'keep');
+      expect(writeLearningBoredReviewGradeOutbox(entry, Date.now(), owner).status).toBe('stored');
+    }
+
+    expect(clearDeletedStudyDocument(account, document)).toBe(true);
+    expect(storage.getItem(key)).toBeNull();
+    expect(storage.getItem(legacy)).toBeNull();
+    expect(storage.getItem(unrelated)).toBe('keep');
+    expect(readLearningBoredReviewGradeOutbox(Date.now(), storage).status).toBe('empty');
+    expect(other.getItem(key)).toBe('capture');
+    expect(other.getItem(legacy)).toBe('legacy');
+    expect(readLearningBoredReviewGradeOutbox(Date.now(), other)).toEqual({
+      status: 'available',
+      entry,
+    });
+  });
+
+  it('keeps an unrelated grade and rejects stale or unverifiable cleanup', () => {
+    const storage = createStudyStorage('current', () => true);
+    const account = { revision: 1, storage, isCurrent: () => true };
+    const entry = createLearningBoredReviewGradeOutboxEntry(dueItem(), undefined, request());
+    expect(writeLearningBoredReviewGradeOutbox(entry, Date.now(), storage).status).toBe('stored');
+    const key = getLearningBoredReaderSessionStorageKey('book-a');
+    storage.setItem(key, 'capture');
+    const document = { id: 'document-other', readerBookId: 'book-a' };
+    expect(clearDeletedStudyDocument({ ...account, isCurrent: () => false }, document)).toBe(false);
+    expect(storage.getItem(key)).toBe('capture');
+    const blocked = { ...account, storage: { ...storage, removeItem: () => {} } };
+    expect(clearDeletedStudyDocument(blocked, document)).toBe(false);
+    expect(clearDeletedStudyDocument(account, { ...document, readerBookId: null })).toBe(true);
+    expect(storage.getItem(key)).toBe('capture');
+    expect(readLearningBoredReviewGradeOutbox(Date.now(), storage)).toEqual({
+      status: 'available',
+      entry,
+    });
+  });
 
   it('keeps an uncertain private grade for its owner only and rejects stale operations', () => {
     let current = 'learner-a';

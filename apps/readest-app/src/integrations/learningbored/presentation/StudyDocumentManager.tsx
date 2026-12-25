@@ -1,0 +1,202 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+
+import type { LearningBoredClient, LearningBoredDocumentSummary } from '../client';
+import { clearDeletedStudyDocument } from '../study-document-removal';
+import type { StudyAccount } from '../study-storage';
+import { useLearningBoredTranslation } from './context';
+import styles from './learningbored-account.module.css';
+
+type Props = { client: LearningBoredClient; account: StudyAccount };
+
+export default function StudyDocumentManager({ client, account }: Props) {
+  const _ = useLearningBoredTranslation();
+  const [documents, setDocuments] = useState<LearningBoredDocumentSummary[] | null>(null);
+  const [selected, setSelected] = useState<LearningBoredDocumentSummary | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const cancel = useRef<HTMLButtonElement>(null);
+  const manage = useRef<HTMLButtonElement>(null);
+  const active = useRef(false);
+
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (selected) cancel.current?.focus();
+    else if (message) manage.current?.focus();
+  }, [selected, message]);
+
+  const current = () => active.current && account.isCurrent();
+
+  async function toggleList() {
+    if (busy || !current()) return;
+    setMessage('');
+    if (documents) {
+      setDocuments(null);
+      setSelected(null);
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await client.listDocuments();
+      if (current()) setDocuments(result.documents);
+    } catch {
+      if (current()) setMessage(_('Could not load study documents. Try again when connected.'));
+    } finally {
+      if (current()) setBusy(false);
+    }
+  }
+
+  async function remove() {
+    if (!selected || busy || !current()) return;
+    setBusy(true);
+    try {
+      const latest = await client.getDocument(selected.id);
+      if (!current()) return;
+      if (
+        latest.id !== selected.id ||
+        latest.readerBookId !== selected.readerBookId ||
+        latest.updatedAt !== selected.updatedAt ||
+        latest.createdAt !== selected.createdAt ||
+        latest.title !== selected.title ||
+        latest.author !== selected.author ||
+        latest.format !== selected.format ||
+        latest.boardCount !== selected.boardCount ||
+        latest.recallItemCount !== selected.recallItemCount
+      ) {
+        setDocuments(null);
+        setMessage(_('The study document changed. Review the list again before deleting.'));
+        return;
+      }
+      await client.deleteDocument(selected.id);
+      if (!account.isCurrent()) return;
+      const cleared = clearDeletedStudyDocument(account, selected);
+      if (!current()) return;
+      setDocuments((rows) => rows?.filter((row) => row.id !== selected.id) ?? null);
+      setMessage(
+        cleared
+          ? _('Study document deleted. Storage cleanup may still be in progress.')
+          : _('Study document deleted. Local recovery data may remain. Contact support.'),
+      );
+    } catch {
+      if (!current()) return;
+      setDocuments(null);
+      setMessage(
+        _(
+          'We could not confirm deletion. Check the list again and contact support before retrying.',
+        ),
+      );
+    } finally {
+      if (current()) {
+        setBusy(false);
+        setSelected(null);
+      }
+    }
+  }
+
+  return (
+    <section className={styles['section']} id='study-documents' aria-labelledby='documents-heading'>
+      <div className={styles['storageHeading']}>
+        <div>
+          <h2 id='documents-heading'>{_('Study documents')}</h2>
+          <p>{_('Remove study material while keeping your Reader files and account.')}</p>
+        </div>
+        <button
+          type='button'
+          ref={manage}
+          className={styles['secondaryButton']}
+          disabled={busy}
+          aria-expanded={documents !== null}
+          onClick={toggleList}
+        >
+          {documents ? _('Close study documents') : _('Manage study documents')}
+        </button>
+      </div>
+      <div role='status'>
+        {busy ? (selected ? _('Checking and deleting…') : _('Loading study documents…')) : message}
+      </div>
+      {documents?.length === 0 && <p>{_('No study documents.')}</p>}
+      {documents?.map((row) => {
+        if (selected && selected.id !== row.id) return null;
+        return (
+          <div className={styles['actionRow']} key={row.id}>
+            <div className={styles['documentInfo']}>
+              <h3>
+                <bdi>{row.title}</bdi>
+              </h3>
+              <p>
+                {row.author && (
+                  <>
+                    <bdi>{row.author}</bdi> ·{' '}
+                  </>
+                )}
+                {row.format} ·{' '}
+                <time dateTime={row.createdAt}>{new Date(row.createdAt).toLocaleString()}</time>
+              </p>
+              <p>
+                {row.boardCount} {row.boardCount === 1 ? _('Board') : _('Boards')} ·{' '}
+                {row.recallItemCount} {row.recallItemCount === 1 ? _('question') : _('questions')}
+              </p>
+              {selected && (
+                <p id='document-warning'>
+                  {_(
+                    'This cannot be undone. Deleting this study document removes its study copy, Boards, questions and practice history. Pending work stops. This browser will try to clear the matching saved passage and unsent grade. Close Reader in other tabs and on other devices first. Other copies may remain.',
+                  )}
+                </p>
+              )}
+            </div>
+            {selected ? (
+              <div className={styles['documentActions']}>
+                <button
+                  type='button'
+                  ref={cancel}
+                  disabled={busy}
+                  className={styles['secondaryButton']}
+                  onClick={() => {
+                    setSelected(null);
+                    manage.current?.focus();
+                  }}
+                >
+                  {_('Cancel')}
+                </button>
+                <button
+                  type='button'
+                  disabled={busy}
+                  aria-describedby='document-warning'
+                  className={styles['deletionLink']}
+                  onClick={remove}
+                >
+                  {_('Delete study document')}
+                </button>
+              </div>
+            ) : (
+              <button
+                type='button'
+                className={styles['secondaryButton']}
+                aria-label={
+                  _('Review deletion') +
+                  ' · ' +
+                  row.title +
+                  ' · ' +
+                  new Date(row.createdAt).toLocaleString()
+                }
+                onClick={() => {
+                  setMessage('');
+                  setSelected(row);
+                }}
+              >
+                {_('Review deletion')}
+              </button>
+            )}
+          </div>
+        );
+      })}
+    </section>
+  );
+}

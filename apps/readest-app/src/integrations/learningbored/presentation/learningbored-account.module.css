@@ -386,6 +386,15 @@
   padding: var(--lb-space-4) 0;
 }
 
+.documentInfo {
+  overflow-wrap: anywhere;
+}
+
+.documentActions {
+  display: grid;
+  gap: var(--lb-space-2);
+}
+
 .actionRow:last-child {
   border-bottom: 0;
 }

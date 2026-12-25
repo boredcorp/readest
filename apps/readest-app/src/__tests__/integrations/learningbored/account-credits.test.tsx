@@ -6,6 +6,7 @@ import type {
   LearningBoredCredits,
 } from '@/integrations/learningbored/client';
 import { LearningBoredClientProvider } from '@/integrations/learningbored/LearningBoredClientContext';
+import { StudyAccountContext } from '@/integrations/learningbored/study-storage';
 import LearningBoredAccountPresentation, {
   type LearningBoredAccountPresentationProps,
 } from '@/integrations/learningbored/presentation/LearningBoredAccountPresentation';
@@ -83,6 +84,129 @@ afterEach(() => {
   useThemeStore.setState({ isDarkMode: false });
 });
 
+function studyAccount() {
+  vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+  const isCurrent = vi.fn(() => true);
+  const account = {
+    revision: 1,
+    isCurrent,
+    storage: { getItem: () => null, setItem: vi.fn(), removeItem: vi.fn() },
+  };
+  const document = {
+    id: 'doc_one',
+    title: 'The orchard',
+    author: 'A. Example',
+    format: 'epub',
+    readerBookId: 'book_one',
+    sourceType: 'upload',
+    blueprintId: null,
+    pageCount: null,
+    boardCount: 2,
+    recallItemCount: 6,
+    dueCount: 1,
+    lastOpenedAt: null,
+    createdAt: '2026-12-01T10:00:00.000Z',
+    updatedAt: '2026-12-01T10:00:00.000Z',
+  };
+  const other = { ...document, id: 'doc_two', readerBookId: 'book_two', boardCount: 4 };
+  const documents = [document, other];
+  const transport = vi.fn(async (input: string | Request | URL, init?: RequestInit) => {
+    if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+    const url = String(input);
+    if (url.endsWith('/documents')) return Response.json({ documents });
+    if (url.endsWith('/documents/doc_two')) return Response.json(other);
+    if (url.endsWith('/me/credits')) return Response.json(CREDITS);
+    throw new Error('Unexpected request');
+  });
+  const client = createLearningBoredSdkClient({
+    apiBaseUrl: 'https://api.example.test',
+    transport,
+  });
+  const tree = (revision: number) => (
+    <LearningBoredRuntimePresentationProviders>
+      <StudyAccountContext.Provider value={{ ...account, revision }}>
+        <LearningBoredClientProvider value={client}>
+          <LearningBoredAccountPresentation {...presentationProps} />
+        </LearningBoredClientProvider>
+      </StudyAccountContext.Provider>
+    </LearningBoredRuntimePresentationProviders>
+  );
+  const view = render(tree(1));
+  const deletes = () => transport.mock.calls.filter(([, init]) => init?.method === 'DELETE');
+  const open = async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Manage study documents' }));
+    const actions = await screen.findAllByRole('button', { name: /Review deletion/ });
+    fireEvent.click(actions[1]!);
+  };
+  const confirm = () =>
+    fireEvent.click(screen.getByRole('button', { name: 'Delete study document' }));
+  return {
+    open,
+    confirm,
+    deletes,
+    isCurrent,
+    other,
+    transport,
+    switchUser: () => view.rerender(tree(2)),
+  };
+}
+
+describe('Private study document deletion', () => {
+  it('requires confirmation, distinguishes identical titles and deletes only the selected study document', async () => {
+    const account = studyAccount();
+    expect(account.transport.mock.calls.some(([url]) => String(url).endsWith('/documents'))).toBe(
+      false,
+    );
+    await account.open();
+    expect(screen.getByText(/4 Boards/)).toBeTruthy();
+    expect(screen.getByText(/cannot be undone/)).toBeTruthy();
+    expect(screen.getByText(/Reader files and account/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(account.deletes()).toHaveLength(0);
+    fireEvent.click(screen.getAllByRole('button', { name: /Review deletion/ })[1]!);
+    const confirm = screen.getByRole('button', { name: 'Delete study document' });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    await screen.findByText(/Study document deleted/);
+    expect(account.deletes()).toHaveLength(1);
+    expect(account.deletes()[0]![0]).toBe('https://api.example.test/v1/documents/doc_two');
+    expect(screen.getAllByRole('button', { name: /Review deletion/ })).toHaveLength(1);
+    expect(screen.getByText('Request account deletion')).toBeTruthy();
+  });
+
+  it('invalidates an open confirmation on account change and blocks stale dispatch', async () => {
+    const account = studyAccount();
+    await account.open();
+    account.isCurrent.mockReturnValue(false);
+    account.confirm();
+    account.switchUser();
+    expect(account.deletes()).toHaveLength(0);
+    expect(screen.queryByText('Delete study document')).toBeNull();
+    expect(screen.queryByText('The orchard')).toBeNull();
+  });
+
+  it('requires a new review if the selected material changed', async () => {
+    const account = studyAccount();
+    await account.open();
+    account.other.boardCount++;
+    account.confirm();
+    await screen.findByText(/Review the list again/);
+    expect(account.deletes()).toHaveLength(0);
+  });
+
+  it('reports an uncertain outcome without retrying, echoing the error or claiming success', async () => {
+    const account = studyAccount();
+    await account.open();
+    account.transport.mockResolvedValueOnce(Response.json(account.other));
+    account.transport.mockRejectedValueOnce(new Error('private trace'));
+    account.confirm();
+    await screen.findByText(/could not confirm deletion/);
+    expect(screen.queryByText(/private trace|Study document deleted/)).toBeNull();
+    expect(account.deletes()).toHaveLength(1);
+    expect(screen.queryByText('Delete study document')).toBeNull();
+  });
+});
+
 describe('LearningBored account Chalk presentation', () => {
   it('explains the one-time private beta grant while displaying the actual ledger balance', async () => {
     vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
@@ -92,6 +216,8 @@ describe('LearningBored account Chalk presentation', () => {
     expect(chalk).toContain('Each approved adult receives 10 Chalk once for personal study.');
     expect(chalk).toContain('questions grounded in your passage');
     expect(chalk).toContain('Review is free.');
+    expect(chalk).toContain('Study access ends after 28 days');
+    expect(chalk).toContain('Unused Chalk does not carry over');
     expect(chalk).toContain('This beta excludes generated illustrations and figure replacement.');
     expect(screen.getByText('12')).toBeTruthy();
   });

@@ -432,6 +432,7 @@ export interface LearningBoredClientOptions {
 export interface LearningBoredClient {
   getCredits(options?: LearningBoredClientOptions): Promise<LearningBoredCredits>;
   listDocuments(options?: LearningBoredClientOptions): Promise<LearningBoredDocumentList>;
+  deleteDocument(documentId: string): Promise<void>;
   getDocument(
     documentId: string,
     options?: LearningBoredClientOptions,

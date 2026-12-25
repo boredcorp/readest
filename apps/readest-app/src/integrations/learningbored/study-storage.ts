@@ -2,7 +2,9 @@ import { createContext, useEffect, useRef, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { isLearningBoredPrivateBetaProfile } from './private-beta-policy';
 
-export type StudyStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+export type StudyStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> & {
+  matchesKey?: (storageKey: string, key: string) => boolean;
+};
 export type StudyAuth = Pick<SupabaseClient['auth'], 'onAuthStateChange'>;
 
 const PREFIX = 'learningbored.private-study.v1:';
@@ -22,6 +24,7 @@ export function createStudyStorage(subject: string, isCurrent: () => boolean): S
     getItem: (key) => localStorage.getItem(scopedKey(key)),
     setItem: (key, value) => localStorage.setItem(scopedKey(key), value),
     removeItem: (key) => localStorage.removeItem(scopedKey(key)),
+    matchesKey: (storageKey, key) => isCurrent() && storageKey === prefix + key,
   };
 }
 
@@ -52,7 +55,7 @@ function clearOtherCaptures(subject: string | null, previous?: string | null) {
   }
 }
 
-interface StudyAccount {
+export interface StudyAccount {
   revision: number;
   storage: StudyStorage;
   isCurrent: () => boolean;

@@ -102,7 +102,15 @@ vi.mock('@/integrations/learningbored/LearningBoredProgressPanel', () => ({
 import { publishLearningBoredCapture } from '@/integrations/learningbored/bridge';
 import type { LearningBoredClient } from '@/integrations/learningbored/client';
 import LearningBoredPanelHost from '@/integrations/learningbored/LearningBoredPanelHost';
-import { readLearningBoredReaderSession } from '@/integrations/learningbored/session';
+import { clearDeletedStudyDocument } from '@/integrations/learningbored/study-document-removal';
+import {
+  getLearningBoredReaderSessionStorageKey,
+  readLearningBoredReaderSession,
+} from '@/integrations/learningbored/session';
+import {
+  createStudyStorage,
+  StudyAccountContext,
+} from '@/integrations/learningbored/study-storage';
 
 let pendingRetry: Promise<{ generationId: string }>;
 
@@ -131,6 +139,89 @@ describe('LearningBored review host', () => {
   afterEach(() => {
     cleanup();
     localStorage.clear();
+  });
+
+  it('unmounts same-tab progress only for the confirmed document without recreating recovery', () => {
+    const storage = createStudyStorage('current', () => true);
+    const account = { revision: 1, storage, isCurrent: () => true };
+    render(
+      <StudyAccountContext.Provider value={account}>
+        <LearningBoredPanelHost client={{} as LearningBoredClient} />
+      </StudyAccountContext.Provider>,
+    );
+    act(() => publishLearningBoredCapture({ bookKey: 'book-key', passage: passage() }));
+    fireEvent.click(screen.getByRole('button', { name: 'Progress' }));
+    act(() => {
+      clearDeletedStudyDocument(account, { id: 'other', readerBookId: 'book-2' });
+    });
+    expect(screen.getByText('document-fictional')).toBeTruthy();
+    act(() => {
+      clearDeletedStudyDocument(account, { id: 'document-fictional', readerBookId: 'book-1' });
+    });
+    expect(screen.queryByRole('complementary')).toBeNull();
+    expect(localStorage.length).toBe(0);
+  });
+
+  it('drops only the removed account and book across tabs and ignores a late retry', async () => {
+    const retry = Promise.withResolvers<{ generationId: string }>();
+    pendingRetry = retry.promise;
+    const storage = createStudyStorage('current', () => true);
+    const account = { revision: 1, storage, isCurrent: () => true };
+    render(
+      <StudyAccountContext.Provider value={account}>
+        <LearningBoredPanelHost client={null} />
+      </StudyAccountContext.Provider>,
+    );
+    act(() => publishLearningBoredCapture({ bookKey: 'book-key', passage: passage() }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    const scopedKey = localStorage.key(0)!;
+    const key = getLearningBoredReaderSessionStorageKey('book-1');
+    const notify = (key: string) =>
+      act(() => {
+        window.dispatchEvent(new StorageEvent('storage', { key, newValue: null }));
+      });
+    notify(scopedKey.replace('current', 'other'));
+    notify(scopedKey.replace('book-1', 'book-2'));
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+
+    storage.removeItem(key);
+    // A previous request may finish after removal but before the storage event arrives.
+    await act(async () => {
+      retry.resolve({ generationId: 'generation-deleted' });
+      await retry.promise;
+    });
+    expect(storage.getItem(key)).toBeNull();
+    notify(scopedKey);
+    expect(screen.queryByRole('complementary')).toBeNull();
+    expect(storage.getItem(key)).toBeNull();
+    // A later explicit capture is independent of the old session, even if a stale
+    // notification from a different tab is delivered out of order.
+    act(() => publishLearningBoredCapture({ bookKey: 'book-key', passage: passage() }));
+    notify(scopedKey);
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+  });
+
+  it('closes a detached review on scoped removal without restoring the captured passage', () => {
+    const storage = createStudyStorage('current', () => true);
+    const account = { revision: 1, storage, isCurrent: () => true };
+    const host = () => (
+      <StudyAccountContext.Provider value={account}>
+        <LearningBoredPanelHost client={{} as LearningBoredClient} />
+      </StudyAccountContext.Provider>
+    );
+    const rendered = render(host());
+    act(() => publishLearningBoredCapture({ bookKey: 'book-key', passage: passage() }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start review' }));
+    readerContext.sideBarBookKey = null;
+    rendered.rerender(host());
+    expect(screen.getByText('document-fictional')).toBeTruthy();
+    const key = localStorage.key(0)!;
+    act(() => {
+      localStorage.removeItem(key);
+      window.dispatchEvent(new StorageEvent('storage', { key, newValue: null }));
+    });
+    expect(screen.queryByRole('complementary')).toBeNull();
+    expect(localStorage.length).toBe(0);
   });
 
   it('ignores a retry result from a replaced passage in the same book', async () => {
