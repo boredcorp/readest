@@ -109,6 +109,7 @@ function panelMachineReducer(
 
 export interface LearningBoredCapturePanelProps {
   isOpen: boolean;
+  freshCapture: boolean;
   session: LearningBoredReaderSession;
   document: LearningBoredReaderDocument | null;
   client: LearningBoredClient | null;
@@ -358,6 +359,7 @@ function createFigureRegenerationRequestId(): string {
 
 const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
   isOpen,
+  freshCapture,
   session,
   document,
   client,
@@ -620,7 +622,15 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
   ]);
 
   useEffect(() => {
-    if (!isOpen || session.generationId || machine.generation || !client || !document) return;
+    if (
+      !freshCapture ||
+      !isOpen ||
+      session.generationId ||
+      machine.generation ||
+      !client ||
+      !document
+    )
+      return;
     const passage = session.passage;
     if (!passage) return;
 
@@ -631,6 +641,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
   }, [
     client,
     document,
+    freshCapture,
     isOpen,
     machine.generation,
     session.generationId,
@@ -751,7 +762,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     const generationId = machine.generation?.id;
     if (!client) return;
     if (!generationId) {
-      createAttemptRef.current = null;
+      // The click retries directly. Re-arming the mount effect would also send a second request.
       dispatch({ type: 'clear_error' });
       await startGeneration();
       return;
@@ -915,7 +926,12 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     >
       {!machine.generation && machine.operation !== 'creating' ? (
         <LearningBoredGenerationState
-          state={{ kind: 'ready', connected: Boolean(client && document), error: machine.error }}
+          state={{
+            kind: 'ready',
+            connected: Boolean(client && document),
+            resubmission: !freshCapture || Boolean(machine.error),
+            error: machine.error,
+          }}
           onStart={() => void handleRetry()}
           translate={_}
         />

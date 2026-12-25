@@ -10,9 +10,12 @@ export async function uploadPrivateReaderFile(
   file: File,
   onProgress?: ProgressHandler,
   bookHash?: string,
+  expectedOwner?: string,
 ) {
   const userId = await getUserID();
-  if (!userId) throw new Error('Not authenticated');
+  if (!userId || (expectedOwner !== undefined && expectedOwner !== userId))
+    throw new Error('Not authenticated');
+  const send = (url: string, options: RequestInit) => fetchWithAuth(url, options, userId);
   const hash = new Sha256();
   // Hash the same bounded slices that are transmitted; a book may be much larger than one chunk.
   for (let offset = 0; offset < file.size; offset += UPLOAD_CHUNK_BYTES) {
@@ -28,7 +31,7 @@ export async function uploadPrivateReaderFile(
   // Retain the caller-chosen id before creation: a lost HTTP response must not create another upload.
   localStorage.setItem(storageKey, uploadId);
   const sessionEndpoint = endpoint.replace(/\/upload$/u, `/upload-session/${uploadId}`);
-  let response = await fetchWithAuth(endpoint, {
+  let response = await send(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -47,7 +50,7 @@ export async function uploadPrivateReaderFile(
   )
     throw new Error('Unexpected upload session identity.');
   if (session.state === 'unknown') {
-    response = await fetchWithAuth(sessionEndpoint, { method: 'GET' });
+    response = await send(sessionEndpoint, { method: 'GET' });
     session = uploadSessionResponseSchema.parse(await response.json());
     if (session.byteSize !== file.size || session.uploadId !== uploadId)
       throw new Error('Unexpected upload session identity.');
@@ -65,7 +68,7 @@ export async function uploadPrivateReaderFile(
       index * UPLOAD_CHUNK_BYTES,
       Math.min((index + 1) * UPLOAD_CHUNK_BYTES, file.size),
     );
-    response = await fetchWithAuth(`${sessionEndpoint}/chunks/${index}`, {
+    response = await send(`${sessionEndpoint}/chunks/${index}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/octet-stream' },
       body: part,
@@ -83,7 +86,7 @@ export async function uploadPrivateReaderFile(
     });
   }
   if (session.state !== 'ready') {
-    response = await fetchWithAuth(`${sessionEndpoint}/finalize`, { method: 'POST' });
+    response = await send(`${sessionEndpoint}/finalize`, { method: 'POST' });
     session = uploadSessionResponseSchema.parse(await response.json());
     if (session.byteSize !== file.size || session.uploadId !== uploadId)
       throw new Error('Unexpected upload session identity.');

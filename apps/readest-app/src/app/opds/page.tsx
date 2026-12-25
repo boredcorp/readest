@@ -478,7 +478,7 @@ export default function BrowserPage() {
             const book = await appService.importBook(dstFilePath, library);
             if (user && book && !book.uploadedAt && settings.autoUpload) {
               setTimeout(() => {
-                transferManager.queueUpload(book);
+                transferManager.queueAutoUpload(book, user.id, _);
               }, 3000);
             }
             setLibrary(library);

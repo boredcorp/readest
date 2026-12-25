@@ -15,6 +15,7 @@ import {
 } from '@/libs/storage';
 import { ClosableFile } from '@/utils/file';
 import { ProgressHandler } from '@/utils/transfer';
+import { requireTransferOwner } from '@/integrations/learningbored/transfer-account';
 import { CLOUD_BOOKS_SUBDIR } from './constants';
 
 export async function deleteBook(
@@ -22,6 +23,7 @@ export async function deleteBook(
   book: Book,
   deleteAction: DeleteAction,
 ): Promise<void> {
+  const owner = deleteAction === 'local' ? undefined : requireTransferOwner();
   if (deleteAction === 'local' || deleteAction === 'both') {
     const localDeleteFps =
       deleteAction === 'local'
@@ -45,8 +47,10 @@ export async function deleteBook(
     for (const fp of fps) {
       const cfp = `${CLOUD_BOOKS_SUBDIR}/${fp}`;
       try {
-        deleteCloudFile(cfp);
+        if (owner) await deleteCloudFile(cfp, owner);
+        else deleteCloudFile(cfp);
       } catch (error) {
+        if (owner) throw error;
         console.log('Failed to delete uploaded file:', error);
       }
     }
@@ -63,16 +67,17 @@ export async function uploadFileToCloud(
   handleProgress: ProgressHandler,
   hash: string,
   temp: boolean = false,
+  owner = requireTransferOwner(),
 ): Promise<string | undefined> {
   console.log('Uploading file:', lfp, 'to', cfp);
   const file = await fs.openFile(lfp, base, cfp);
-  const localFullpath = await resolveFilePath(lfp, base);
-  const downloadUrl = await uploadFile(file, localFullpath, handleProgress, hash, temp);
-  const f = file as ClosableFile;
-  if (f && f.close) {
-    await f.close();
+  try {
+    const localFullpath = await resolveFilePath(lfp, base);
+    return await uploadFile(file, localFullpath, handleProgress, hash, temp, owner);
+  } finally {
+    const f = file as ClosableFile;
+    if (f && f.close) await f.close();
   }
-  return downloadUrl;
 }
 
 export async function uploadBook(
@@ -81,6 +86,7 @@ export async function uploadBook(
   book: Book,
   onProgress?: ProgressHandler,
 ): Promise<void> {
+  const owner = requireTransferOwner();
   let uploaded = false;
   const completedFiles = { count: 0 };
   let toUploadFpCount = 0;
@@ -100,21 +106,24 @@ export async function uploadBook(
 
   const handleProgress = createProgressHandler(toUploadFpCount, completedFiles, onProgress);
 
-  if (coverExist) {
-    const lfp = getCoverFilename(book);
-    const cfp = `${CLOUD_BOOKS_SUBDIR}/${getCoverFilename(book)}`;
-    await uploadFileToCloud(fs, resolveFilePath, lfp, cfp, 'Books', handleProgress, book.hash);
+  const send = async (lfp: string, remote: string) => {
+    requireTransferOwner(owner);
+    await uploadFileToCloud(
+      fs,
+      resolveFilePath,
+      lfp,
+      `${CLOUD_BOOKS_SUBDIR}/${remote}`,
+      'Books',
+      handleProgress,
+      book.hash,
+      false,
+      owner,
+    );
     uploaded = true;
     completedFiles.count++;
-  }
-
-  if (bookFileExist) {
-    const lfp = getLocalBookFilename(book);
-    const cfp = `${CLOUD_BOOKS_SUBDIR}/${getRemoteBookFilename(book)}`;
-    await uploadFileToCloud(fs, resolveFilePath, lfp, cfp, 'Books', handleProgress, book.hash);
-    uploaded = true;
-    completedFiles.count++;
-  }
+  };
+  if (coverExist) await send(getCoverFilename(book), getCoverFilename(book));
+  if (bookFileExist) await send(getLocalBookFilename(book), getRemoteBookFilename(book));
 
   if (uploaded) {
     book.deletedAt = null;
@@ -133,10 +142,11 @@ export async function downloadCloudFile(
   lfp: string,
   cfp: string,
   onProgress: ProgressHandler,
+  owner = requireTransferOwner(),
 ): Promise<void> {
   console.log('Downloading file:', cfp, 'to', lfp);
   const dstPath = `${localBooksDir}/${lfp}`;
-  await downloadFile({ appService, cfp, dst: dstPath, onProgress });
+  await downloadFile({ appService, cfp, dst: dstPath, onProgress, owner });
 }
 
 export async function downloadBookCovers(
@@ -145,6 +155,7 @@ export async function downloadBookCovers(
   localBooksDir: string,
   books: Book[],
 ): Promise<void> {
+  const owner = requireTransferOwner();
   const booksLfps = new Map(
     books.map((book) => {
       const lfp = getCoverFilename(book);
@@ -155,7 +166,7 @@ export async function downloadBookCovers(
     lfp: getCoverFilename(book),
     cfp: `${CLOUD_BOOKS_SUBDIR}/${getCoverFilename(book)}`,
   }));
-  const downloadUrls = await batchGetDownloadUrls(filePaths);
+  const downloadUrls = await batchGetDownloadUrls(filePaths, owner);
   await Promise.all(
     books.map(async (book) => {
       if (!(await fs.exists(getDir(book), 'Books'))) {
@@ -168,7 +179,7 @@ export async function downloadBookCovers(
       try {
         const dst = `${localBooksDir}/${file.lfp}`;
         if (!file.downloadUrl) return;
-        await downloadFile({ appService, dst, cfp: file.cfp, url: file.downloadUrl });
+        await downloadFile({ appService, dst, cfp: file.cfp, url: file.downloadUrl, owner });
         const book = booksLfps.get(file.lfp);
         if (book && !book.coverDownloadedAt) {
           book.coverDownloadedAt = Date.now();
@@ -189,6 +200,7 @@ export async function downloadBook(
   redownload: boolean = false,
   onProgress?: ProgressHandler,
 ): Promise<void> {
+  const owner = requireTransferOwner();
   let bookDownloaded = false;
   let bookCoverDownloaded = false;
   const completedFiles = { count: 0 };
@@ -213,7 +225,7 @@ export async function downloadBook(
     if (needDownCover) {
       const lfp = getCoverFilename(book);
       const cfp = `${CLOUD_BOOKS_SUBDIR}/${lfp}`;
-      await downloadCloudFile(appService, localBooksDir, lfp, cfp, handleProgress);
+      await downloadCloudFile(appService, localBooksDir, lfp, cfp, handleProgress, owner);
       bookCoverDownloaded = true;
     }
   } catch (error) {
@@ -228,11 +240,12 @@ export async function downloadBook(
   if (needDownBook) {
     const lfp = getLocalBookFilename(book);
     const cfp = `${CLOUD_BOOKS_SUBDIR}/${getRemoteBookFilename(book)}`;
-    await downloadCloudFile(appService, localBooksDir, lfp, cfp, handleProgress);
+    await downloadCloudFile(appService, localBooksDir, lfp, cfp, handleProgress, owner);
     const localFullpath = `${localBooksDir}/${lfp}`;
     bookDownloaded = await fs.exists(localFullpath, 'None');
     completedFiles.count++;
   }
+  requireTransferOwner(owner);
   // some books may not have cover image, so we need to check if the book is downloaded
   if (bookDownloaded || (!onlyCover && !needDownBook)) {
     book.downloadedAt = Date.now();

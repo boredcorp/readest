@@ -1,4 +1,5 @@
 import { getUserLocale } from '@/utils/misc';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import { TTSClient, TTSMessageEvent } from './TTSClient';
 import { parseSSMLMarks } from '@/utils/ssml';
 import { TTSGranularity, TTSMark, TTSVoice, TTSVoicesGroup } from './types';
@@ -94,7 +95,7 @@ export class WebSpeechClient implements TTSClient {
   }
 
   async init() {
-    if (!this.#synth) {
+    if (!getLearningBoredPrivateBetaPolicy().allowReadAloud || !this.#synth) {
       this.initialized = false;
       return this.initialized;
     }
@@ -142,7 +143,7 @@ export class WebSpeechClient implements TTSClient {
     preload = false,
   ): AsyncGenerator<TTSMessageEvent> {
     // no need to preload for web speech
-    if (preload) return;
+    if (preload || !getLearningBoredPrivateBetaPolicy().allowReadAloud) return;
 
     for await (const ev of speakWithMarks(
       ssml,

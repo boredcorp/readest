@@ -13,17 +13,10 @@ import type { LearningBoredClient, LearningBoredReaderDocument } from './client'
 import { useLearningBoredClient } from './LearningBoredClientContext';
 import LearningBoredCapturePanel from './LearningBoredCapturePanel';
 import LearningBoredProgressPanel from './LearningBoredProgressPanel';
-import LearningBoredReviewPanel, {
-  type LearningBoredReviewOutboxStore,
-} from './LearningBoredReviewPanel';
+import LearningBoredReviewPanel from './LearningBoredReviewPanel';
 import { isLearningBoredPrivateBetaProfile } from './private-beta-policy';
 import { subscribeToStudyDocumentRemoval } from './study-document-removal';
 import { StudyAccountContext } from './study-storage';
-import {
-  clearLearningBoredReviewGradeOutbox,
-  readLearningBoredReviewGradeOutbox,
-  writeLearningBoredReviewGradeOutbox,
-} from './review-grade-outbox';
 import { resolveLearningBoredCfiLocation } from './location';
 import {
   clearLearningBoredReaderSession,
@@ -39,6 +32,8 @@ import { useLearningBoredTranslation } from './presentation/context';
 interface ActiveLearningBoredPanel {
   bookKey: string;
   session: LearningBoredReaderSession;
+  // Only a live Board it action can start a request. Never persist this intent.
+  freshCapture: boolean;
   revision: number;
 }
 
@@ -78,14 +73,6 @@ const LearningBoredPanelHost: React.FC<LearningBoredPanelHostProps> = (props) =>
 
 const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOverride }) => {
   const account = useContext(StudyAccountContext) ?? undefined;
-  const outboxStore = useMemo<LearningBoredReviewOutboxStore | undefined>(() => {
-    if (!account) return undefined;
-    return {
-      read: () => readLearningBoredReviewGradeOutbox(Date.now(), account.storage),
-      write: (entry) => writeLearningBoredReviewGradeOutbox(entry, Date.now(), account.storage),
-      clear: (id) => clearLearningBoredReviewGradeOutbox(id, Date.now(), account.storage),
-    };
-  }, [account]);
   const _ = useLearningBoredTranslation();
   const contextClient = useLearningBoredClient();
   const client = clientOverride === undefined ? contextClient : clientOverride;
@@ -123,6 +110,7 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
       setActive((current) => ({
         bookKey,
         session,
+        freshCapture: true,
         revision: (current?.revision ?? 0) + 1,
       }));
     });
@@ -145,6 +133,7 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
       return {
         bookKey: sideBarBookKey,
         session: restored,
+        freshCapture: false,
         revision: (current?.revision ?? 0) + 1,
       };
     });
@@ -248,7 +237,7 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
         if (!current) return current;
         const session = { ...current.session, panelOpen, updatedAt: Date.now() };
         persistSession(session, account);
-        return { ...current, session };
+        return { ...current, session, freshCapture: false };
       });
     },
     [account],
@@ -266,7 +255,6 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
     return (
       <LearningBoredReviewPanel
         client={client}
-        outboxStore={outboxStore}
         documentId={panelView.documentId}
         {...(panelView.conceptId ? { conceptId: panelView.conceptId } : {})}
         onClose={() => setPanelView(null)}
@@ -310,6 +298,7 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
     <LearningBoredCapturePanel
       key={`${active.bookKey}:${active.revision}`}
       isOpen={true}
+      freshCapture={active.freshCapture}
       session={active.session}
       document={document}
       client={client}

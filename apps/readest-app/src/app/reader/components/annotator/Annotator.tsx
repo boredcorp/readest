@@ -819,7 +819,7 @@ const Annotator: React.FC<{ bookKey: string }> = ({ bookKey }) => {
   };
 
   const handleSpeakText = async (oneTime = false) => {
-    if (!selection || !selection.text) return;
+    if (!isLearningBoredAnnotationAllowed('tts') || !selection?.text) return;
     setShowAnnotPopup(false);
     setEditingAnnotation(null);
     eventDispatcher.dispatch('tts-speak', {

@@ -253,6 +253,7 @@ function renderPanel(input?: {
     vi.fn<NonNullable<LearningBoredCapturePanelProps['onSourceSpanLeave']>>();
   const props = {
     isOpen: true,
+    freshCapture: true,
     session,
     document: documentInput,
     client,
@@ -548,6 +549,7 @@ describe('LearningBored reader result panel', () => {
       <StrictMode>
         <LearningBoredCapturePanel
           isOpen
+          freshCapture
           session={createSession({ generationId: null, boardId: null })}
           document={documentInput}
           client={createClient({ createGeneration })}

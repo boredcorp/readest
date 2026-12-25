@@ -1,5 +1,6 @@
 import { useEffect, useCallback, useMemo } from 'react';
 import { useEnv } from '@/context/EnvContext';
+import { useAuth } from '@/context/AuthContext';
 import { useTranslation } from './useTranslation';
 import { useLibraryStore } from '@/store/libraryStore';
 import { useTransferStore, TransferType } from '@/store/transferStore';
@@ -8,6 +9,7 @@ import { Book } from '@/types/book';
 
 export function useTransferQueue(libraryLoaded = true, delayInit = 0) {
   const { envConfig, appService } = useEnv();
+  const { user } = useAuth();
   const _ = useTranslation();
 
   const transfers = useTransferStore((state) => state.transfers);
@@ -34,17 +36,26 @@ export function useTransferQueue(libraryLoaded = true, delayInit = 0) {
     }
   }, [appService, envConfig, libraryLoaded, delayInit, _]);
 
-  const queueUpload = useCallback((book: Book, priority?: number) => {
-    return transferManager.queueUpload(book, priority);
-  }, []);
+  const queueUpload = useCallback(
+    (book: Book, priority?: number) => {
+      return transferManager.queueUpload(book, priority, user?.id);
+    },
+    [user],
+  );
 
-  const queueDownload = useCallback((book: Book, priority?: number) => {
-    return transferManager.queueDownload(book, priority);
-  }, []);
+  const queueDownload = useCallback(
+    (book: Book, priority?: number) => {
+      return transferManager.queueDownload(book, priority, user?.id);
+    },
+    [user],
+  );
 
-  const queueBatchUploads = useCallback((books: Book[], priority?: number) => {
-    return transferManager.queueBatchUploads(books, priority);
-  }, []);
+  const queueBatchUploads = useCallback(
+    (books: Book[], priority?: number) => {
+      return transferManager.queueBatchUploads(books, priority, user?.id);
+    },
+    [user],
+  );
 
   const cancelTransfer = useCallback((transferId: string) => {
     transferManager.cancelTransfer(transferId);

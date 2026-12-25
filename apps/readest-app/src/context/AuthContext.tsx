@@ -11,6 +11,7 @@ import {
 } from 'react';
 import { User } from '@supabase/supabase-js';
 import { supabase } from '@/utils/supabase';
+import { transferManager } from '@/services/transferManager';
 import posthog from 'posthog-js';
 import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 
@@ -63,6 +64,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         setToken(null);
         setUser(null);
       }
+      transferManager.setSession(session);
     };
     const refreshSession = async () => {
       try {
@@ -78,6 +80,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
     refreshSession();
     return () => {
+      transferManager.setSession(null);
       subscription?.subscription.unsubscribe();
     };
   }, []);

@@ -4,6 +4,10 @@ import { randomMd5 } from '@/utils/misc';
 import { LRUCache } from '@/utils/lru';
 import { genSSML } from '@/utils/ssml';
 import { fetchWithAuth } from '@/utils/fetch';
+import {
+  getLearningBoredPrivateBetaPolicy,
+  LEARNINGBORED_PRIVATE_BETA_DISABLED_MESSAGE,
+} from '@/integrations/learningbored/private-beta-policy';
 import { getAPIBaseUrl, isTauriAppPlatform } from '@/services/environment';
 
 // Cloudflare Workers expose a global `WebSocketPair` that is not available in
@@ -632,6 +636,9 @@ export class EdgeSpeechTTS {
   }
 
   async create(payload: EdgeTTSPayload): Promise<Response> {
+    if (!getLearningBoredPrivateBetaPolicy().allowReadAloud) {
+      throw new Error(LEARNINGBORED_PRIVATE_BETA_DISABLED_MESSAGE);
+    }
     if (this.protocol === 'https') {
       return this.#fetchEdgeSpeechHttp(payload);
     } else {

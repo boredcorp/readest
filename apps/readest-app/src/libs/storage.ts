@@ -5,6 +5,7 @@ import { fetchWithAuth } from '@/utils/fetch';
 import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import { buildReaderPermanentStorageKey } from '@/integrations/learningbored/permanent-storage-key';
 import { uploadPrivateReaderFile } from '@/integrations/learningbored/upload-session-client';
+import { requireTransferOwner } from '@/integrations/learningbored/transfer-account';
 import {
   tauriUpload,
   tauriDownload,
@@ -53,11 +54,12 @@ export const uploadFile = async (
   onProgress?: ProgressHandler,
   bookHash?: string,
   temp = false,
+  owner?: string,
 ) => {
   try {
     if (getLearningBoredPrivateBetaPolicy().active) {
       if (temp) throw new Error('Temporary public storage is unavailable.');
-      await uploadPrivateReaderFile(API_ENDPOINTS.upload, file, onProgress, bookHash);
+      await uploadPrivateReaderFile(API_ENDPOINTS.upload, file, onProgress, bookHash, owner);
       return undefined;
     }
     const response = await fetchWithAuth(API_ENDPOINTS.upload, {
@@ -90,21 +92,28 @@ export const uploadFile = async (
   }
 };
 
-export const batchGetDownloadUrls = async (files: { lfp: string; cfp: string }[]) => {
+export const batchGetDownloadUrls = async (
+  files: { lfp: string; cfp: string }[],
+  owner?: string,
+) => {
   try {
-    const userId = await getUserID();
+    const userId = owner ?? (await getUserID());
     if (!userId) {
       throw new Error('Not authenticated');
     }
     const filePaths = files.map((file) => file.cfp);
     const fileKeys = filePaths.map((path) => buildPermanentFileKey(userId, path));
-    const response = await fetchWithAuth(`${API_ENDPOINTS.download}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
+    const response = await fetchWithAuth(
+      `${API_ENDPOINTS.download}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ fileKeys }),
       },
-      body: JSON.stringify({ fileKeys }),
-    });
+      owner,
+    );
 
     const { downloadUrls } = await response.json();
     return files.map((file) => {
@@ -122,6 +131,7 @@ export const batchGetDownloadUrls = async (files: { lfp: string; cfp: string }[]
 };
 
 type DownloadFileParams = {
+  owner?: string;
   appService: AppService;
   dst: string;
   cfp: string;
@@ -133,6 +143,7 @@ type DownloadFileParams = {
 };
 
 export const downloadFile = async ({
+  owner,
   appService,
   dst,
   cfp,
@@ -145,7 +156,7 @@ export const downloadFile = async ({
   try {
     let downloadUrl = url;
     if (!downloadUrl) {
-      const userId = await getUserID();
+      const userId = owner ?? (await getUserID());
       if (!userId) {
         throw new Error('Not authenticated');
       }
@@ -155,6 +166,7 @@ export const downloadFile = async ({
         {
           method: 'GET',
         },
+        owner,
       );
 
       const { downloadUrl: url } = await response.json();
@@ -165,13 +177,16 @@ export const downloadFile = async ({
       throw new Error('No download URL available');
     }
 
+    if (owner) requireTransferOwner(owner);
     if (isWebAppPlatform()) {
       const { headers: responseHeaders, blob } = await webDownload(
         downloadUrl,
         onProgress,
         headers,
       );
-      await appService.writeFile(dst, 'None', await blob.arrayBuffer());
+      const bytes = await blob.arrayBuffer();
+      if (owner) requireTransferOwner(owner);
+      await appService.writeFile(dst, 'None', bytes);
       return responseHeaders;
     } else {
       return await tauriDownload(
@@ -190,17 +205,21 @@ export const downloadFile = async ({
   }
 };
 
-export const deleteFile = async (filePath: string) => {
+export const deleteFile = async (filePath: string, owner?: string) => {
   try {
-    const userId = await getUserID();
+    const userId = owner ?? (await getUserID());
     if (!userId) {
       throw new Error('Not authenticated');
     }
 
     const fileKey = buildPermanentFileKey(userId, filePath);
-    await fetchWithAuth(`${API_ENDPOINTS.delete}?fileKey=${encodeURIComponent(fileKey)}`, {
-      method: 'DELETE',
-    });
+    await fetchWithAuth(
+      `${API_ENDPOINTS.delete}?fileKey=${encodeURIComponent(fileKey)}`,
+      {
+        method: 'DELETE',
+      },
+      owner,
+    );
   } catch (error) {
     console.error('File deletion failed:', error);
     throw new Error('File deletion failed');

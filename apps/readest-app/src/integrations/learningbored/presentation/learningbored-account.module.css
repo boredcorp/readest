@@ -390,6 +390,21 @@
   overflow-wrap: anywhere;
 }
 
+.practiceDialog {
+  width: min(100%, 38rem);
+  max-width: 100%;
+  margin: auto;
+  padding: 0;
+  border: var(--lb-seam) solid var(--lb-color-seam-strong);
+  border-radius: var(--lb-radius-surface);
+  background: var(--lb-color-plane);
+  color: var(--lb-color-ink);
+}
+
+.practiceDialog::backdrop {
+  background: color-mix(in srgb, var(--lb-color-ink) 45%, transparent);
+}
+
 .documentActions {
   display: grid;
   gap: var(--lb-space-2);

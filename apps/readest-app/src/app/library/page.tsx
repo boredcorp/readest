@@ -395,8 +395,7 @@ const LibraryPageContent = ({
           }
           if (user && book && !temp && !book.uploadedAt && settings.autoUpload) {
             setTimeout(() => {
-              console.log('Queueing upload for book:', book.title);
-              transferManager.queueUpload(book);
+              transferManager.queueAutoUpload(book, user.id, _);
               // wait for the initialization of the transfer manager and opening of the book
             }, 3000);
           }
@@ -415,7 +414,7 @@ const LibraryPageContent = ({
       return false;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
+    [user],
   );
 
   const handleOpenLastBooks = async (
@@ -610,8 +609,7 @@ const LibraryPageContent = ({
         }
 
         if (user && !book.uploadedAt && settings.autoUpload) {
-          console.log('Queueing upload for book:', book.title);
-          transferManager.queueUpload(book);
+          transferManager.queueAutoUpload(book, user.id, _);
         }
         successfulImports.push(book.title);
         return book;
@@ -682,7 +680,7 @@ const LibraryPageContent = ({
   const handleBookUpload = useCallback(
     async (book: Book, _syncBooks = true) => {
       // Use transfer queue for uploads - priority 1 for manual uploads (higher priority)
-      const transferId = transferManager.queueUpload(book, 1);
+      const transferId = transferManager.queueUpload(book, 1, user?.id);
       if (transferId) {
         eventDispatcher.dispatch('toast', {
           type: 'info',
@@ -696,7 +694,7 @@ const LibraryPageContent = ({
       return false;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
+    [user],
   );
 
   const handleBookDownload = useCallback(
@@ -728,7 +726,7 @@ const LibraryPageContent = ({
       }
 
       // Use transfer queue for normal downloads - priority 1 for manual downloads
-      const transferId = transferManager.queueDownload(book, 1);
+      const transferId = transferManager.queueDownload(book, 1, user?.id);
       if (transferId) {
         eventDispatcher.dispatch('toast', {
           type: 'info',
@@ -742,7 +740,7 @@ const LibraryPageContent = ({
       return false;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [appService],
+    [appService, user],
   );
 
   const handleBookDelete = (deleteAction: DeleteAction) => {
@@ -774,7 +772,7 @@ const LibraryPageContent = ({
 
         // Queue cloud deletion
         if (deleteAction === 'cloud' || deleteAction === 'both') {
-          const transferId = transferManager.queueDelete(book, 1, true);
+          const transferId = transferManager.queueDelete(book, 1, true, user?.id);
           if (!transferId) {
             throw new Error('Failed to queue cloud deletion');
           }

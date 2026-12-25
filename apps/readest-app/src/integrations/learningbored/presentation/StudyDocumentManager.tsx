@@ -1,19 +1,25 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 
 import type { LearningBoredClient, LearningBoredDocumentSummary } from '../client';
-import { clearDeletedStudyDocument } from '../study-document-removal';
+import {
+  clearDeletedStudyDocument,
+  subscribeToStudyDocumentRemoval,
+} from '../study-document-removal';
 import type { StudyAccount } from '../study-storage';
 import { useLearningBoredTranslation } from './context';
 import styles from './learningbored-account.module.css';
 
 type Props = { client: LearningBoredClient; account: StudyAccount };
+const ReviewPanel = lazy(() => import('../LearningBoredReviewPanel'));
 
 export default function StudyDocumentManager({ client, account }: Props) {
   const _ = useLearningBoredTranslation();
   const [documents, setDocuments] = useState<LearningBoredDocumentSummary[] | null>(null);
   const [selected, setSelected] = useState<LearningBoredDocumentSummary | null>(null);
+  const [practice, setPractice] = useState<LearningBoredDocumentSummary | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const cancel = useRef<HTMLButtonElement>(null);
@@ -33,6 +39,17 @@ export default function StudyDocumentManager({ client, account }: Props) {
   }, [selected, message]);
 
   const current = () => active.current && account.isCurrent();
+
+  useEffect(() => {
+    if (!practice) return;
+    return subscribeToStudyDocumentRemoval(account, (matches) => {
+      if (matches(practice.readerBookId ?? '', practice.id)) {
+        dialog.current?.close();
+        setDocuments(null);
+        setMessage(_('The study document was removed.'));
+      }
+    });
+  }, [account, practice]);
 
   async function toggleList() {
     if (busy || !current()) return;
@@ -105,7 +122,11 @@ export default function StudyDocumentManager({ client, account }: Props) {
       <div className={styles['storageHeading']}>
         <div>
           <h2 id='documents-heading'>{_('Study documents')}</h2>
-          <p>{_('Remove study material while keeping your Reader files and account.')}</p>
+          <p>
+            {_(
+              'Practise for free without reopening a book, or remove study material while keeping your Reader files and account.',
+            )}
+          </p>
         </div>
         <button
           type='button'
@@ -122,8 +143,26 @@ export default function StudyDocumentManager({ client, account }: Props) {
         {busy ? (selected ? _('Checking and deleting…') : _('Loading study documents…')) : message}
       </div>
       {documents?.length === 0 && <p>{_('No study documents.')}</p>}
+      <dialog
+        ref={dialog}
+        className={styles['practiceDialog']}
+        aria-label={_('Practise') + (practice ? ' · ' + practice.title : '')}
+        onClose={() => setPractice(null)}
+      >
+        {practice && (
+          <Suspense fallback={<p role='status'>{_('Loading review…')}</p>}>
+            <ReviewPanel
+              client={client}
+              documentId={practice.id}
+              returnLabel={_('Return to study documents')}
+              onClose={() => dialog.current?.close()}
+            />
+          </Suspense>
+        )}
+      </dialog>
       {documents?.map((row) => {
         if (selected && selected.id !== row.id) return null;
+        const label = ' · ' + row.title + ' · ' + new Date(row.createdAt).toLocaleString();
         return (
           <div className={styles['actionRow']} key={row.id}>
             <div className={styles['documentInfo']}>
@@ -176,23 +215,34 @@ export default function StudyDocumentManager({ client, account }: Props) {
                 </button>
               </div>
             ) : (
-              <button
-                type='button'
-                className={styles['secondaryButton']}
-                aria-label={
-                  _('Review deletion') +
-                  ' · ' +
-                  row.title +
-                  ' · ' +
-                  new Date(row.createdAt).toLocaleString()
-                }
-                onClick={() => {
-                  setMessage('');
-                  setSelected(row);
-                }}
-              >
-                {_('Review deletion')}
-              </button>
+              <div className={styles['documentActions']}>
+                {row.recallItemCount > 0 && (
+                  <button
+                    type='button'
+                    className={styles['primaryButton']}
+                    aria-label={_('Practise') + label}
+                    aria-haspopup='dialog'
+                    onClick={() => {
+                      if (!current() || busy) return;
+                      setPractice(row);
+                      dialog.current?.showModal();
+                    }}
+                  >
+                    {_('Practise')}
+                  </button>
+                )}
+                <button
+                  type='button'
+                  className={styles['secondaryButton']}
+                  aria-label={_('Review deletion') + label}
+                  onClick={() => {
+                    setMessage('');
+                    setSelected(row);
+                  }}
+                >
+                  {_('Review deletion')}
+                </button>
+              </div>
             )}
           </div>
         );

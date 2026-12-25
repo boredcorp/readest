@@ -333,7 +333,21 @@ export const loadShortcuts = (): ShortcutConfig => {
       }
     }
   }
-  if (!getLearningBoredPrivateBetaPolicy().allowExternalLookups) {
+  const { allowExternalLookups, allowReadAloud } = getLearningBoredPrivateBetaPolicy();
+  if (!allowReadAloud) {
+    for (const key of [
+      'onReadAloudSelection',
+      'onToggleTTS',
+      'onTTSPlayPause',
+      'onTTSGoNextSentence',
+      'onTTSGoPreviousSentence',
+      'onTTSGoNextParagraph',
+      'onTTSGoPreviousParagraph',
+    ] as const) {
+      result[key] = { ...result[key], keys: [], section: '' };
+    }
+  }
+  if (!allowExternalLookups) {
     for (const key of [
       'onTranslateSelection',
       'onWikipediaSelection',

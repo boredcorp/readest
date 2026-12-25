@@ -11,6 +11,7 @@ export interface LearningBoredPrivateBetaEnvironment {
 export interface LearningBoredPrivateBetaPolicy {
   active: boolean;
   allowExternalLookups: boolean;
+  allowReadAloud: boolean;
   allowTelemetry: boolean;
   allowSignUpLinks: boolean;
   allowSocialOAuth: boolean;
@@ -44,6 +45,8 @@ export function getLearningBoredPrivateBetaPolicy(
   return {
     active,
     allowExternalLookups: !active,
+    // Both Edge and the browser's default speech voice can send book text off device.
+    allowReadAloud: !active,
     allowTelemetry: !active,
     allowSignUpLinks: !active,
     allowSocialOAuth: !active,
@@ -54,8 +57,7 @@ export function getLearningBoredPrivateBetaPolicy(
 
 // Saved quick actions can outlive the build that offered them.
 export function isLearningBoredAnnotationAllowed(action: string): boolean {
-  return (
-    getLearningBoredPrivateBetaPolicy().allowExternalLookups ||
-    !['translate', 'dictionary', 'wikipedia'].includes(action)
-  );
+  const { allowExternalLookups, allowReadAloud } = getLearningBoredPrivateBetaPolicy();
+  if (action === 'tts') return allowReadAloud;
+  return allowExternalLookups || !['translate', 'dictionary', 'wikipedia'].includes(action);
 }

@@ -1,4 +1,5 @@
 import { getAccessToken } from './access';
+import { transferToken } from '@/integrations/learningbored/transfer-account';
 
 export const fetchWithTimeout = (url: string, options: RequestInit = {}, timeout = 10000) => {
   const controller = new AbortController();
@@ -10,8 +11,8 @@ export const fetchWithTimeout = (url: string, options: RequestInit = {}, timeout
   }).finally(() => clearTimeout(id));
 };
 
-export const fetchWithAuth = async (url: string, options: RequestInit) => {
-  const token = await getAccessToken();
+export const fetchWithAuth = async (url: string, options: RequestInit, transferOwner?: string) => {
+  const token = transferOwner === undefined ? await getAccessToken() : transferToken(transferOwner);
   if (!token) {
     throw new Error('Not authenticated');
   }

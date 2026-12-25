@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { BarChart3, BookOpenText, Check, Flag, LoaderCircle, RefreshCw } from 'lucide-react';
 
 import {
@@ -23,6 +23,7 @@ import {
   type LearningBoredReviewGradeOutboxReadResult,
   type LearningBoredReviewGradeOutboxWriteResult,
 } from './review-grade-outbox';
+import { StudyAccountContext } from './study-storage';
 import {
   formatLearningBoredCopy,
   type LearningBoredTranslationFunc,
@@ -45,6 +46,7 @@ type GradeSubmissionMode = 'initial' | 'reconcile';
 
 export interface LearningBoredReviewPanelProps {
   client: LearningBoredClient;
+  returnLabel?: string;
   documentId?: string;
   conceptId?: string;
   onClose: () => void;
@@ -155,6 +157,7 @@ export interface LearningBoredReviewPresentationActions {
 
 export interface LearningBoredReviewPresentationProps {
   viewState: LearningBoredReviewViewState;
+  returnLabel?: string;
   actions: LearningBoredReviewPresentationActions;
   translate?: LearningBoredTranslationFunc;
   questionRef?: React.RefObject<HTMLHeadingElement | null>;
@@ -260,6 +263,7 @@ function ReviewRecoveryNotice({
  */
 export function LearningBoredReviewPresentation({
   viewState,
+  returnLabel,
   actions,
   translate = formatLearningBoredCopy,
   questionRef,
@@ -400,7 +404,7 @@ export function LearningBoredReviewPresentation({
               </button>
             ) : null}
             <button type='button' className={styles['primaryButton']} onClick={actions.onClose}>
-              {translate('Return to reading')}
+              {returnLabel ?? translate('Return to reading')}
             </button>
           </div>
         )}
@@ -611,13 +615,25 @@ export function LearningBoredReviewPresentation({
 
 const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
   client,
+  returnLabel,
   documentId,
   conceptId,
   onClose,
   onOpenProgress,
-  outboxStore = defaultLearningBoredReviewOutboxStore,
+  outboxStore: suppliedStore,
 }) => {
   const _ = useLearningBoredTranslation();
+  const account = useContext(StudyAccountContext);
+  // Both entry points must reconcile exactly the same learner's saved grade.
+  const outboxStore = useMemo<LearningBoredReviewOutboxStore>(() => {
+    if (suppliedStore) return suppliedStore;
+    if (!account) return defaultLearningBoredReviewOutboxStore;
+    return {
+      read: () => readLearningBoredReviewGradeOutbox(Date.now(), account.storage),
+      write: (entry) => writeLearningBoredReviewGradeOutbox(entry, Date.now(), account.storage),
+      clear: (id) => clearLearningBoredReviewGradeOutbox(id, Date.now(), account.storage),
+    };
+  }, [account, suppliedStore]);
   const [items, setItems] = useState<LearningBoredDueReviewItem[]>([]);
   const [queue, setQueue] = useState<LearningBoredReviewQueueSummary | null>(null);
   const [sessionPlannedCount, setSessionPlannedCount] = useState(0);
@@ -1267,6 +1283,7 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
   return (
     <LearningBoredReviewPresentation
       viewState={viewState}
+      returnLabel={returnLabel}
       translate={_}
       questionRef={questionRef}
       answerRef={answerRef}

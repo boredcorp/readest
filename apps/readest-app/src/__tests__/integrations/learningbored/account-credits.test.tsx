@@ -7,6 +7,7 @@ import type {
 } from '@/integrations/learningbored/client';
 import { LearningBoredClientProvider } from '@/integrations/learningbored/LearningBoredClientContext';
 import { StudyAccountContext } from '@/integrations/learningbored/study-storage';
+import { LEARNINGBORED_PREVIEW_REVIEW_ITEM } from '@/integrations/learningbored/preview/review-fixtures';
 import LearningBoredAccountPresentation, {
   type LearningBoredAccountPresentationProps,
 } from '@/integrations/learningbored/presentation/LearningBoredAccountPresentation';
@@ -84,13 +85,13 @@ afterEach(() => {
   useThemeStore.setState({ isDarkMode: false });
 });
 
-function studyAccount() {
+function studyAccount(availableChalk = CREDITS.availableChalk) {
   vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
   const isCurrent = vi.fn(() => true);
   const account = {
     revision: 1,
     isCurrent,
-    storage: { getItem: () => null, setItem: vi.fn(), removeItem: vi.fn() },
+    storage: { getItem: vi.fn(() => null), setItem: vi.fn(), removeItem: vi.fn() },
   };
   const document = {
     id: 'doc_one',
@@ -115,7 +116,26 @@ function studyAccount() {
     const url = String(input);
     if (url.endsWith('/documents')) return Response.json({ documents });
     if (url.endsWith('/documents/doc_two')) return Response.json(other);
-    if (url.endsWith('/me/credits')) return Response.json(CREDITS);
+    if (url.endsWith('/me/credits')) return Response.json({ ...CREDITS, availableChalk });
+    if (url.includes('/review/next?')) {
+      const item = LEARNINGBORED_PREVIEW_REVIEW_ITEM;
+      return Response.json({
+        items: [
+          {
+            ...item,
+            recallItem: {
+              ...item.recallItem,
+              documentId: other.id,
+              options: item.recallItem.options?.map(({ text }, i) => ({
+                id: 'choice-' + (i + 1),
+                text,
+              })),
+            },
+          },
+        ],
+        queue: { dueNow: 1, dueToday: 1, newAvailable: 0, reviewedToday: 0, dailyTarget: 10 },
+      });
+    }
     throw new Error('Unexpected request');
   });
   const client = createLearningBoredSdkClient({
@@ -147,9 +167,66 @@ function studyAccount() {
     isCurrent,
     other,
     transport,
+    storage: account.storage,
     switchUser: () => view.rerender(tree(2)),
   };
 }
+
+describe('Return to practice from Account', () => {
+  async function practiceActions() {
+    fireEvent.click(screen.getByRole('button', { name: 'Manage study documents' }));
+    const buttons = await screen.findAllByRole('button', { name: /^Practise/ });
+    // jsdom does not implement native modal transitions.
+    const dialog = document.querySelector('dialog')!;
+    dialog.showModal = () => {
+      dialog.open = true;
+    };
+    dialog.close = () => {
+      dialog.open = false;
+      fireEvent(dialog, new Event('close'));
+    };
+    return buttons;
+  }
+
+  it('opens just the chosen document after sign-in with zero Chalk and no saved capture', async () => {
+    const account = studyAccount(0);
+    const actions = await practiceActions();
+    expect(actions).toHaveLength(2);
+    expect(account.transport.mock.calls.some(([url]) => String(url).includes('/review/'))).toBe(
+      false,
+    );
+    fireEvent.click(actions[1]!);
+    fireEvent.click(await screen.findByRole('button', { name: 'Begin review' }));
+    expect(screen.getByText(LEARNINGBORED_PREVIEW_REVIEW_ITEM.recallItem.stem)).toBeTruthy();
+    expect(account.storage.getItem).toHaveBeenCalledWith('learningbored.review-grade-outbox.v1');
+    const urls = account.transport.mock.calls.map(([url]) => new URL(String(url)));
+    expect(urls.map((url) => url.pathname).sort()).toEqual([
+      '/v1/documents',
+      '/v1/me/credits',
+      '/v1/review/next',
+    ]);
+    expect(urls.find((url) => url.pathname.endsWith('/next'))?.searchParams.get('documentId')).toBe(
+      'doc_two',
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Close review' }));
+    expect(screen.queryByTestId('learningbored-review-panel')).toBeNull();
+    expect(screen.getAllByRole('button', { name: /Review deletion/ })).toHaveLength(2);
+  });
+
+  it('rejects a stale account and unmounts active practice on an account change', async () => {
+    const account = studyAccount();
+    const actions = await practiceActions();
+    account.isCurrent.mockReturnValueOnce(false);
+    fireEvent.click(actions[1]!);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(actions[1]!);
+    await screen.findByRole('button', { name: 'Begin review' });
+    account.switchUser();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByTestId('learningbored-review-panel')).toBeNull();
+    expect(account.deletes()).toHaveLength(0);
+  });
+});
 
 describe('Private study document deletion', () => {
   it('requires confirmation, distinguishes identical titles and deletes only the selected study document', async () => {

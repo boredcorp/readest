@@ -38,8 +38,10 @@ vi.mock('@/store/readerStore', () => ({
 }));
 
 import { publishLearningBoredCapture } from '@/integrations/learningbored/bridge';
+import type { LearningBoredClient } from '@/integrations/learningbored/client';
 import LearningBoredPanelHost from '@/integrations/learningbored/LearningBoredPanelHost';
 import LearningBoredSdkClientProvider from '@/integrations/learningbored/LearningBoredSdkClientProvider';
+import { createLearningBoredPreviewClient } from '@/integrations/learningbored/preview/fixtures';
 import { createStudyStorage } from '@/integrations/learningbored/study-storage';
 import {
   getLegacyLearningBoredReaderSessionStorageKey,
@@ -71,11 +73,12 @@ describe('LearningBored panel host', () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     vi.unstubAllEnvs();
     localStorage.clear();
   });
 
-  function privateReader() {
+  function privateReader(client: LearningBoredClient | null = null) {
     vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
     type Listener = (event: string, session: { user: { id: string } } | null) => void;
     let listener: Listener = vi.fn();
@@ -87,7 +90,7 @@ describe('LearningBored panel host', () => {
     } as unknown as Pick<SupabaseClient['auth'], 'onAuthStateChange'>;
     const rendered = render(
       <LearningBoredSdkClientProvider auth={auth}>
-        <LearningBoredPanelHost client={null} />
+        <LearningBoredPanelHost client={client} />
       </LearningBoredSdkClientProvider>,
     );
     return {
@@ -104,6 +107,97 @@ describe('LearningBored panel host', () => {
 
   const capture = (text: string) =>
     act(() => publishLearningBoredCapture({ bookKey: 'book-key', passage: createPassage(text) }));
+
+  it('requires Board it before a saved draft can recreate study material deleted elsewhere', async () => {
+    let studyDocumentExists = false;
+    const createGeneration = vi.fn<LearningBoredClient['createGeneration']>(async () => {
+      studyDocumentExists = true;
+      throw new Error('Lost response after creation');
+    });
+    const client = { ...createLearningBoredPreviewClient(), createGeneration };
+    const first = privateReader(client);
+    first.setAccount('learner-a');
+    capture('A fictional rotor spins.');
+    await screen.findByRole('alert');
+    expect(createGeneration).toHaveBeenCalledOnce();
+    expect(studyDocumentExists).toBe(true);
+    first.unmount();
+
+    // Another device deletes the document without access to this browser's saved passage.
+    studyDocumentExists = false;
+    const restored = privateReader(client);
+    restored.setAccount('learner-a');
+    expect(screen.getByText('A fictional rotor spins.')).toBeTruthy();
+    expect(studyDocumentExists).toBe(false);
+    expect(createGeneration).toHaveBeenCalledOnce();
+    expect(screen.getByText(/may recreate deleted study material.*1 Chalk/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Board it' }));
+    await screen.findByRole('alert');
+    expect(createGeneration).toHaveBeenCalledTimes(2);
+    expect(studyDocumentExists).toBe(true);
+  });
+
+  it('does not automatically resubmit an interrupted capture when the panel reopens', () => {
+    const createGeneration = vi.fn<LearningBoredClient['createGeneration']>(
+      () => new Promise(() => {}),
+    );
+    const reader = privateReader({ ...createLearningBoredPreviewClient(), createGeneration });
+    reader.setAccount('learner-a');
+    capture('A fictional axle turns.');
+    expect(createGeneration).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: 'Close LearningBored panel' }));
+    expect(createGeneration.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Open LearningBored Board panel' }));
+    expect(createGeneration).toHaveBeenCalledOnce();
+    expect(screen.getByRole('button', { name: 'Board it' })).toBeTruthy();
+  });
+
+  it('sends one request per explicit retry even if the second response is lost', async () => {
+    const createGeneration = vi
+      .fn<LearningBoredClient['createGeneration']>()
+      .mockRejectedValue(new Error('Lost response'));
+    const reader = privateReader({ ...createLearningBoredPreviewClient(), createGeneration });
+    reader.setAccount('learner-a');
+    capture('A fictional gear spins.');
+    await screen.findByRole('alert');
+    expect(createGeneration).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: 'Board it' }));
+    await screen.findByRole('alert');
+    expect(createGeneration).toHaveBeenCalledTimes(2);
+  });
+
+  it('only checks status for a known generation even when it no longer exists', async () => {
+    vi.useFakeTimers();
+    const createGeneration = vi.fn<LearningBoredClient['createGeneration']>().mockResolvedValue({
+      id: 'existing',
+      status: 'queued',
+    });
+    const getGeneration = vi
+      .fn<LearningBoredClient['getGeneration']>()
+      .mockRejectedValue(new Error('Deleted elsewhere'));
+    const retryGeneration = vi.fn<LearningBoredClient['retryGeneration']>();
+    const client = {
+      ...createLearningBoredPreviewClient(),
+      createGeneration,
+      getGeneration,
+      retryGeneration,
+    };
+    const first = privateReader(client);
+    first.setAccount('learner-a');
+    await act(async () => {
+      capture('A fictional wheel spins.');
+    });
+    first.unmount();
+    const restored = privateReader(client);
+    restored.setAccount('learner-a');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+    expect(getGeneration).toHaveBeenCalledWith('existing', expect.anything());
+    expect(createGeneration).toHaveBeenCalledOnce();
+    expect(retryGeneration).not.toHaveBeenCalled();
+  });
 
   it('discards unowned captures and grades and waits for the private beta account', () => {
     localStorage.setItem('user', JSON.stringify({ id: 'cached' }));

@@ -56,7 +56,7 @@ export function useOPDSSubscriptions() {
             if (booksToUpload.length > 0) {
               setTimeout(() => {
                 for (const book of booksToUpload) {
-                  transferManager.queueUpload(book);
+                  transferManager.queueAutoUpload(book, user.id, _);
                 }
               }, 3000);
             }

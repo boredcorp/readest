@@ -8,7 +8,7 @@ import { formatLearningBoredCopy } from '../presentation/context';
 import styles from './LearningBoredWorkSurface.module.css';
 
 export type LearningBoredGenerationViewState =
-  | { kind: 'ready'; connected: boolean; error?: string | null }
+  | { kind: 'ready'; connected: boolean; resubmission?: boolean; error?: string | null }
   | {
       kind: 'active';
       label: string;
@@ -40,9 +40,15 @@ export default function LearningBoredGenerationState({
       <section className={`${styles['section']} ${styles['centered']}`}>
         <h3 className={styles['stateHeading']}>{translate('Ready to make this passage clear')}</h3>
         <p className={styles['stateCopy']}>
-          {state.connected
-            ? translate('LearningBored will turn the passage into a grounded visual explanation.')
-            : translate('The passage is saved. LearningBored is not connected in this reader yet.')}
+          {!state.connected
+            ? translate('The passage is saved. LearningBored is not connected in this reader yet.')
+            : state.resubmission
+              ? translate(
+                  'Board it sends this passage again and may recreate deleted study material. A new Board costs 1 Chalk.',
+                )
+              : translate(
+                  'LearningBored will turn the passage into a grounded visual explanation.',
+                )}
         </p>
         {state.error ? (
           <p className={styles['error']} role='alert'>

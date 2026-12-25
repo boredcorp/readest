@@ -55,6 +55,7 @@ describe('LearningBored external lookups', () => {
       expect(tools).not.toContain('translate');
       expect(tools).not.toContain('dictionary');
       expect(tools).not.toContain('wikipedia');
+      expect(tools).not.toContain('tts');
     }
   });
 

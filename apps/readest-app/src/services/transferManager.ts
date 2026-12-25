@@ -4,9 +4,26 @@ import { useTransferStore, TransferItem } from '@/store/transferStore';
 import { TranslationFunc } from '@/hooks/useTranslation';
 import { ProgressPayload } from '@/utils/transfer';
 import { eventDispatcher } from '@/utils/event';
+import {
+  type TransferSession,
+  transferOwner,
+  updateTransferSession,
+} from '@/integrations/learningbored/transfer-account';
 
 const TRANSFER_QUEUE_KEY = 'readest_transfer_queue';
 const RETRY_DELAY_BASE_MS = 2000;
+
+function queueKey() {
+  const owner = transferOwner();
+  // Never attribute the legacy unscoped queue to a private account.
+  if (owner === undefined) return TRANSFER_QUEUE_KEY;
+  return owner ? `${TRANSFER_QUEUE_KEY}:v2:${encodeURIComponent(owner)}` : null;
+}
+
+function canQueue(subject?: string) {
+  const owner = transferOwner();
+  return owner === undefined || (owner !== null && owner === subject);
+}
 
 interface PersistedQueueData {
   transfers: Record<string, TransferItem>;
@@ -17,6 +34,7 @@ class TransferManager {
   private static instance: TransferManager;
   private appService: AppService | null = null;
   private isProcessing = false;
+  private queueRevision = 0;
   private abortControllers: Map<string, AbortController> = new Map();
   private isInitialized = false;
   private getLibrary: (() => Book[]) | null = null;
@@ -44,7 +62,7 @@ class TransferManager {
     this.getLibrary = getLibrary;
     this.updateBook = updateBook;
     this._ = translationFn;
-    await this.loadPersistedQueue();
+    this.loadPersistedQueue();
     this.isInitialized = true;
 
     // Start processing queue
@@ -55,7 +73,43 @@ class TransferManager {
     return this.isInitialized && this.appService !== null;
   }
 
-  queueUpload(book: Book, priority: number = 10): string | null {
+  setSession(session: TransferSession | null): void {
+    if (!updateTransferSession(session)) {
+      if (this.isInitialized && transferOwner()) void this.processQueue();
+      return;
+    }
+    this.queueRevision++;
+    this.isProcessing = false;
+    for (const controller of this.abortControllers.values()) controller.abort();
+    this.abortControllers.clear();
+    useTransferStore.setState({
+      transfers: {},
+      isQueuePaused: false,
+      activeCount: 0,
+      isTransferQueueOpen: false,
+    });
+    if (!this.isInitialized) return;
+    this.loadPersistedQueue();
+    void this.processQueue();
+  }
+
+  queueAutoUpload(book: Book, subject: string, _: TranslationFunc): void {
+    if (this.queueUpload(book, undefined, subject)) return;
+    const owner = transferOwner();
+    // A cached user can precede the verified session. Never carry the import
+    // forward to whoever signs in next, or show the book title in a stale tab.
+    if (owner === null || owner === subject) {
+      eventDispatcher.dispatch('toast', {
+        type: 'error',
+        message: _(
+          'This import is only on this device. Sign in to the same account and upload the book from your library.',
+        ),
+      });
+    }
+  }
+
+  queueUpload(book: Book, priority: number = 10, subject?: string): string | null {
+    if (!canQueue(subject)) return null;
     if (!this.isReady()) {
       console.warn('TransferManager not initialized');
       return null;
@@ -75,7 +129,8 @@ class TransferManager {
     return transferId;
   }
 
-  queueDownload(book: Book, priority: number = 10): string | null {
+  queueDownload(book: Book, priority: number = 10, subject?: string): string | null {
+    if (!canQueue(subject)) return null;
     if (!this.isReady()) {
       console.warn('TransferManager not initialized');
       return null;
@@ -94,7 +149,13 @@ class TransferManager {
     return transferId;
   }
 
-  queueDelete(book: Book, priority: number = 10, isBackground: boolean = false): string | null {
+  queueDelete(
+    book: Book,
+    priority: number = 10,
+    isBackground: boolean = false,
+    subject?: string,
+  ): string | null {
+    if (!canQueue(subject)) return null;
     if (!this.isReady()) {
       console.warn('TransferManager not initialized');
       return null;
@@ -113,9 +174,9 @@ class TransferManager {
     return transferId;
   }
 
-  queueBatchUploads(books: Book[], priority: number = 10): string[] {
+  queueBatchUploads(books: Book[], priority: number = 10, subject?: string): string[] {
     return books
-      .map((book) => this.queueUpload(book, priority))
+      .map((book) => this.queueUpload(book, priority, subject))
       .filter((id): id is string => id !== null);
   }
 
@@ -159,21 +220,24 @@ class TransferManager {
   }
 
   private async processQueue(): Promise<void> {
-    if (this.isProcessing) return;
+    const store = useTransferStore.getState();
+    if (this.isProcessing || store.isQueuePaused || !store.getPendingTransfers().length) return;
 
+    const revision = this.queueRevision;
     this.isProcessing = true;
 
     try {
       await this._processQueueInternal();
     } finally {
-      this.isProcessing = false;
+      if (revision === this.queueRevision) this.isProcessing = false;
     }
   }
 
   private async _processQueueInternal(): Promise<void> {
     const store = useTransferStore.getState();
 
-    if (store.isQueuePaused) return;
+    const owner = transferOwner();
+    if (owner === null) return;
 
     const pending = store.getPendingTransfers();
     const activeCount = store.getActiveTransfers().length;
@@ -190,7 +254,7 @@ class TransferManager {
 
     const toProcess = sortedPending.slice(0, availableSlots);
 
-    await Promise.all(toProcess.map((transfer) => this.executeTransfer(transfer)));
+    await Promise.all(toProcess.map((transfer) => this.executeTransfer(transfer, owner)));
 
     // Check if more items to process
     const newStore = useTransferStore.getState();
@@ -199,22 +263,24 @@ class TransferManager {
     }
   }
 
-  private async executeTransfer(transfer: TransferItem): Promise<void> {
+  private async executeTransfer(transfer: TransferItem, owner?: string): Promise<void> {
     if (!this.appService || !this.getLibrary || !this.updateBook) {
       console.error('TransferManager not properly initialized');
       return;
     }
 
+    if (owner !== transferOwner()) return;
     const _ = this._!;
     const store = useTransferStore.getState();
     const abortController = new AbortController();
     this.abortControllers.set(transfer.id, abortController);
+    const stopped = () => abortController.signal.aborted || owner !== transferOwner();
 
     store.setTransferStatus(transfer.id, 'in_progress');
     store.setActiveCount(store.getActiveTransfers().length + 1);
 
     const progressHandler = (progress: ProgressPayload) => {
-      if (abortController.signal.aborted) return;
+      if (stopped()) return;
 
       const percentage = progress.total > 0 ? (progress.progress / progress.total) * 100 : 0;
 
@@ -231,25 +297,29 @@ class TransferManager {
 
     try {
       const library = this.getLibrary();
-      const book = library.find((b) => b.hash === transfer.bookHash);
+      const source = library.find((b) => b.hash === transfer.bookHash);
+      // Cloud services update timestamps. Keep them private to this operation
+      // until the initiating account is still current at completion.
+      const book = owner && source ? { ...source } : source;
 
       if (!book) {
         throw new Error(_('Book not found in library'));
       }
 
+      if (stopped()) return;
       if (transfer.type === 'upload') {
         await this.appService.uploadBook(book, progressHandler);
         book.uploadedAt = Date.now();
-        await this.updateBook(book);
       } else if (transfer.type === 'download') {
         await this.appService.downloadBook(book, false, false, progressHandler);
         book.downloadedAt = Date.now();
-        await this.updateBook(book);
       } else if (transfer.type === 'delete') {
         await this.appService.deleteBook(book, 'cloud');
-        await this.updateBook(book);
       }
 
+      if (stopped()) return;
+      await this.updateBook(book);
+      if (stopped()) return;
       useTransferStore.getState().setTransferStatus(transfer.id, 'completed');
 
       const successMessages = {
@@ -266,7 +336,7 @@ class TransferManager {
         });
       }
     } catch (error) {
-      if (abortController.signal.aborted) {
+      if (stopped()) {
         // Already cancelled, don't update status
         return;
       }
@@ -317,9 +387,21 @@ class TransferManager {
         useTransferStore.getState().setTransferStatus(transfer.id, 'failed', errorMessage);
       }
     } finally {
-      this.abortControllers.delete(transfer.id);
+      if (this.abortControllers.get(transfer.id) === abortController)
+        this.abortControllers.delete(transfer.id);
 
       const currentStore = useTransferStore.getState();
+      // Another tab can refresh the mirror before Supabase delivers its event.
+      // Release the slot and leave the job in this owner's queue. A real switch
+      // aborts it and replaces the entire queue instead.
+      if (
+        !abortController.signal.aborted &&
+        owner &&
+        owner !== transferOwner() &&
+        currentStore.transfers[transfer.id]?.status === 'in_progress'
+      ) {
+        currentStore.setTransferStatus(transfer.id, 'pending');
+      }
       currentStore.setActiveCount(Math.max(0, currentStore.getActiveTransfers().length));
       this.persistQueue();
 
@@ -328,11 +410,13 @@ class TransferManager {
     }
   }
 
-  private async loadPersistedQueue(): Promise<void> {
+  private loadPersistedQueue(): void {
     try {
       if (typeof localStorage === 'undefined') return;
 
-      const stored = localStorage.getItem(TRANSFER_QUEUE_KEY);
+      const key = queueKey();
+      if (!key) return;
+      const stored = localStorage.getItem(key);
       if (!stored) return;
 
       const data: PersistedQueueData = JSON.parse(stored);
@@ -358,7 +442,8 @@ class TransferManager {
         isQueuePaused: store.isQueuePaused,
       };
 
-      localStorage.setItem(TRANSFER_QUEUE_KEY, JSON.stringify(data));
+      const key = queueKey();
+      if (key) localStorage.setItem(key, JSON.stringify(data));
     } catch (error) {
       console.error('Failed to persist transfer queue:', error);
     }
