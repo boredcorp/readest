@@ -13,6 +13,7 @@ import {
   MdDeleteSweep,
 } from 'react-icons/md';
 import { useTransferQueue } from '@/hooks/useTransferQueue';
+import { isUnfinishedRemoval } from '@/integrations/learningbored/cloud-deletion';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useResponsiveSize } from '@/hooks/useResponsiveSize';
 import { useKeyDownActions } from '@/hooks/useKeyDownActions';
@@ -135,7 +136,7 @@ const TransferItemRow: React.FC<{
             <MdRefresh size={iconSize} />
           </button>
         )}
-        {['pending', 'in_progress'].includes(transfer.status) && (
+        {!isUnfinishedRemoval(transfer) && ['pending', 'in_progress'].includes(transfer.status) && (
           <button
             onClick={() => onCancel(transfer.id)}
             className='btn btn-ghost btn-sm btn-circle'
@@ -343,7 +344,11 @@ const TransferQueuePanel: React.FC = () => {
               {_('Clear Completed')}
             </button>
           )}
-          {stats.failed > 0 && (
+          {transfers.some(
+            (item) =>
+              (item.status === 'failed' || item.status === 'cancelled') &&
+              !isUnfinishedRemoval(item),
+          ) && (
             <button onClick={clearFailed} className='btn btn-ghost btn-sm gap-1'>
               <MdDeleteSweep size={iconSize - 2} />
               {_('Clear Failed')}

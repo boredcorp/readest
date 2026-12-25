@@ -1,0 +1,245 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { useBooksSync } from '@/app/library/hooks/useBooksSync';
+import { useLibraryStore } from '@/store/libraryStore';
+import { deleteBook, downloadBook, downloadBookCovers } from '@/services/cloudService';
+import { transferManager as queue } from '@/services/transferManager';
+import { useTransferStore } from '@/store/transferStore';
+import { webDownload } from '@/utils/transfer';
+import type { Book } from '@/types/book';
+import type { AppService, FileSystem } from '@/types/system';
+
+vi.mock('@/utils/event', () => ({ eventDispatcher: { dispatch: vi.fn() } }));
+vi.mock('@/utils/access', () => ({}));
+vi.mock('@/utils/book', () => ({
+  getDir: (book: Book) => book.hash,
+  getLocalBookFilename: (book: Book) => book.hash + '/book.epub',
+  getRemoteBookFilename: (book: Book) => book.hash + '/book.epub',
+  getCoverFilename: (book: Book) => book.hash + '/cover.png',
+}));
+vi.mock('@/services/environment', () => ({
+  getAPIBaseUrl: () => '/api',
+  isWebAppPlatform: () => true,
+  isTauriAppPlatform: () => false,
+}));
+vi.mock('@/services/constants', () => ({
+  CLOUD_BOOKS_SUBDIR: 'Readest/Books',
+  SYNC_BOOKS_INTERVAL_SEC: 0,
+}));
+vi.mock('@/utils/transfer', () => ({ webDownload: vi.fn() }));
+vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: { id: owner } }) }));
+vi.mock('@/context/EnvContext', () => ({ useEnv: () => ({ appService: app }) }));
+vi.mock('@/hooks/useSync', () => ({ useSync: () => ({ syncedBooks, syncBooks: vi.fn() }) }));
+vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => (key: string) => key }));
+
+const owner = '00000000-0000-4000-8000-000000000001';
+const olive = 'a'.repeat(32);
+const pine = 'b'.repeat(32);
+const files = new Set<string>();
+const fs = {
+  exists: async (name: string) => files.has(name.replace(/^Books\//, '')),
+  removeFile: async (name: string) => files.delete(name),
+  createDir: vi.fn(),
+} as unknown as FileSystem;
+const write = vi.fn(async (path: string) => {
+  files.add(path.replace(/^Books\//, ''));
+});
+let syncedBooks: Book[];
+const save = vi.fn();
+const app = {
+  writeFile: write,
+  deleteBook: deleteBook.bind(null, fs),
+  downloadBookCovers: (batch: Book[]) => downloadBookCovers(app, fs, 'Books', batch),
+  generateCoverImageUrl: vi.fn(),
+  saveLibraryBooks: save,
+} as unknown as AppService;
+const response = () => ({ headers: {}, blob: new Blob(['synthetic']) });
+const fetchFile = vi.fn<typeof fetch>();
+let book: Book;
+
+describe('private Reader downloads during removal', () => {
+  beforeEach(async () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    vi.stubGlobal('fetch', fetchFile);
+    vi.clearAllMocks();
+    localStorage.clear();
+    files.clear();
+    book = {
+      hash: olive,
+      title: 'The Olive Grove',
+      author: 'A. Writer',
+      format: 'EPUB',
+      createdAt: 1,
+      updatedAt: 2,
+      uploadedAt: 3,
+    };
+    const session = { user: { id: owner }, access_token: 'fictional' };
+    localStorage.setItem('user', JSON.stringify(session.user));
+    localStorage.setItem('token', session.access_token);
+    queue.setSession(session);
+    await queue.initialize(
+      app,
+      () => [book],
+      async (updated) => {
+        book = updated;
+      },
+      (key) => key,
+    );
+    fetchFile.mockImplementation(async (_url, init) => {
+      if (init?.method === 'DELETE') return Response.json({ state: 'deleted' });
+      if (init?.method === 'POST') {
+        const { fileKeys } = JSON.parse(String(init.body)) as { fileKeys: string[] };
+        return Response.json({
+          downloadUrls: Object.fromEntries(fileKeys.map((key) => [key, 'cover'])),
+        });
+      }
+      return Response.json({ downloadUrl: 'book' });
+    });
+    vi.mocked(webDownload).mockImplementation(async () => response());
+  });
+
+  afterEach(() => {
+    cleanup();
+    queue.setSession(null);
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([true, false])(
+    'does not restore bytes or timestamps after confirmed deletion (redownload %s)',
+    async (redownload) => {
+      files.add(olive + '/cover.png');
+      if (redownload) files.add(olive + '/book.epub');
+      const pending = Promise.withResolvers<void>();
+      if (redownload) vi.mocked(webDownload).mockResolvedValueOnce(response());
+      vi.mocked(webDownload).mockImplementationOnce(async () => {
+        await pending.promise;
+        return response();
+      });
+      const stale = { ...book };
+      const download = downloadBook(app, fs, 'Books', stale, false, redownload);
+      await vi.waitFor(() => expect(webDownload).toHaveBeenCalledTimes(redownload ? 2 : 1));
+      queue.prepareRemoval(book, owner);
+      await deleteBook(fs, book, 'local', { removeLocalCover: true });
+      book.deletedAt = 4;
+      const id = queue.queueDelete(book, 1, false, owner)!;
+      await vi.waitFor(() =>
+        expect(useTransferStore.getState().transfers[id]?.status).toBe('completed'),
+      );
+      expect(fetchFile.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(2);
+      expect(files.size).toBe(0);
+      pending.resolve();
+      await expect(download).rejects.toThrow();
+      expect(files.size).toBe(0);
+      expect(stale.downloadedAt).toBeUndefined();
+      expect(stale.coverDownloadedAt).toBeUndefined();
+      expect(book.deletedAt).toBe(4);
+    },
+  );
+
+  it('lets other books in a delayed cover batch finish without resurrecting a removed cover', async () => {
+    const stale = { ...book };
+    const other = { ...book, hash: pine };
+    const pending = Promise.withResolvers<void>();
+    vi.mocked(webDownload).mockImplementation(async () => {
+      await pending.promise;
+      return response();
+    });
+    const batch = downloadBookCovers(app, fs, 'Books', [stale, other]);
+    await vi.waitFor(() => expect(webDownload).toHaveBeenCalledTimes(2));
+    await deleteBook(fs, book, 'both');
+    pending.resolve();
+    await batch;
+    expect([...files]).toEqual([pine + '/cover.png']);
+    expect(stale.coverDownloadedAt).toBeUndefined();
+    expect(other.coverDownloadedAt).toBeGreaterThan(0);
+  });
+
+  it('settles an already-started write before local removal and permits a fresh download', async () => {
+    files.add(olive + '/cover.png');
+    const pending = Promise.withResolvers<void>();
+    write.mockImplementationOnce(async () => {
+      await pending.promise;
+      files.add(olive + '/book.epub');
+    });
+    const download = downloadBook(app, fs, 'Books', { ...book });
+    await vi.waitFor(() => expect(write).toHaveBeenCalledOnce());
+    const deletion = deleteBook(fs, book, 'local');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    pending.resolve();
+    await Promise.all([expect(download).rejects.toThrow(), deletion]);
+    expect([...files]).toEqual([olive + '/cover.png']);
+    expect(book.uploadedAt).toBe(3);
+    await downloadBook(app, fs, 'Books', book);
+    expect(files.has(olive + '/book.epub')).toBe(true);
+    expect(book.downloadedAt).toBeGreaterThan(0);
+  });
+
+  it('leaves local files intact for cloud-only removal', async () => {
+    files.add(olive + '/cover.png');
+    files.add(olive + '/book.epub');
+    await deleteBook(fs, book, 'cloud');
+    expect(files.size).toBe(2);
+    expect(book.uploadedAt).toBeNull();
+  });
+
+  it('invalidates an outstanding cover URL even if the original account returns after device removal', async () => {
+    const pending = Promise.withResolvers<void>();
+    fetchFile.mockImplementationOnce(async (_url, init) => {
+      const { fileKeys } = JSON.parse(String(init?.body)) as { fileKeys: string[] };
+      await pending.promise;
+      return Response.json({ downloadUrls: { [fileKeys[0]!]: 'cover' } });
+    });
+    const stale = { ...book };
+    const batch = downloadBookCovers(app, fs, 'Books', [stale]);
+    await vi.waitFor(() => expect(fetchFile).toHaveBeenCalledOnce());
+    queue.setSession(null);
+    await deleteBook(fs, book, 'local', { removeLocalCover: true });
+    queue.setSession({ user: { id: owner }, access_token: 'fictional' });
+    pending.resolve();
+    await batch;
+    expect(webDownload).not.toHaveBeenCalled();
+    expect(stale.coverDownloadedAt).toBeUndefined();
+    expect(files.size).toBe(0);
+  });
+
+  it('finishes an outstanding cover metadata save before device removal completes', async () => {
+    const pending = Promise.withResolvers<void>();
+    save.mockImplementationOnce(() => pending.promise);
+    syncedBooks = [{ ...book, updatedAt: 4 }];
+    useLibraryStore.getState().setLibrary([book]);
+    renderHook(() => useBooksSync());
+    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+    const removed = vi.fn();
+    const deletion = deleteBook(fs, book, 'local', { removeLocalCover: true }).then(removed);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const beforeSave = removed.mock.calls.length;
+    pending.resolve();
+    await deletion;
+    expect(beforeSave).toBe(0);
+    expect(removed).toHaveBeenCalledOnce();
+    expect(files.size).toBe(0);
+  });
+
+  it('keeps the latest tombstone when syncing a delayed cover batch', async () => {
+    const pending = Promise.withResolvers<void>();
+    vi.mocked(webDownload).mockImplementation(async () => {
+      await pending.promise;
+      return response();
+    });
+    syncedBooks = [{ ...book, deletedAt: null, updatedAt: 4 }];
+    useLibraryStore.getState().setLibrary([book]);
+    renderHook(() => useBooksSync());
+    await vi.waitFor(() => expect(webDownload).toHaveBeenCalledOnce());
+    await act(async () => {
+      const removed = { ...book };
+      await deleteBook(fs, removed, 'both');
+      useLibraryStore.getState().setLibrary([removed]);
+      pending.resolve();
+    });
+    expect(useLibraryStore.getState().visibleLibrary).toHaveLength(0);
+    expect(useLibraryStore.getState().getBookByHash(book.hash)?.deletedAt).toBeTruthy();
+    expect(files.size).toBe(0);
+    expect(save).toHaveBeenCalledWith([expect.objectContaining({ deletedAt: expect.any(Number) })]);
+  });
+});

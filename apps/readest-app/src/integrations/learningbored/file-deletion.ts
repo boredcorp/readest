@@ -8,13 +8,41 @@ const admissionSchema = z.object({
   objectKey: z.string().min(1),
 });
 
+const outstandingUploads = z.array(
+  z.object({
+    userId: z.string().uuid(),
+    fileKey: z.string().regex(/^[^/]+\/[A-Za-z0-9_-]+$/u),
+  }),
+);
+
 /** Hide the file and retain its exact remote identity before any DELETE can leave the service. */
 export async function deletePrivateReaderFile(userId: string, fileKey: string): Promise<boolean> {
   const supabase = createSupabaseAdminClient();
-  const admission = await supabase.rpc('learningbored_begin_reader_file_delete', {
-    p_user_id: userId,
-    p_file_key: fileKey,
-  });
+  const admit = () =>
+    supabase.rpc('learningbored_begin_reader_file_delete', {
+      p_user_id: userId,
+      p_file_key: fileKey,
+    });
+  let admission = await admit();
+  if (admission.error?.code === 'LB005') {
+    // A file row only exists after publication. An interrupted upload can still publish later.
+    const sessions = await supabase.rpc(
+      'learningbored_reader_upload_cleanup_sessions',
+      { p_user_id: userId },
+      { count: 'exact' },
+    );
+    const uploads = outstandingUploads.safeParse(sessions.data);
+    if (
+      sessions.error ||
+      !uploads.success ||
+      sessions.count !== uploads.data.length ||
+      uploads.data.some((s) => s.userId !== userId || !s.fileKey.startsWith(`${userId}/`))
+    )
+      throw new ReaderUploadError(503, 'File deletion state is unavailable.');
+    if (uploads.data.some((s) => s.fileKey === fileKey)) return false;
+    // Finalization can replace the obligation with a file between the two reads.
+    admission = await admit();
+  }
   if (admission.error) {
     if (admission.error.code === 'LB005') throw new ReaderUploadError(404, 'File not found.');
     throw new ReaderUploadError(503, 'File deletion state is unavailable.');

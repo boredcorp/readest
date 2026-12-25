@@ -9,6 +9,8 @@ import { SYNC_BOOKS_INTERVAL_SEC } from '@/services/constants';
 import { throttle } from '@/utils/throttle';
 import { debounce } from '@/utils/debounce';
 import { eventDispatcher } from '@/utils/event';
+import { transferOwner } from '@/integrations/learningbored/transfer-account';
+import { saveDownloadedLibrary } from '@/integrations/learningbored/download-removal';
 
 export const useBooksSync = () => {
   const _ = useTranslation();
@@ -100,6 +102,8 @@ export const useBooksSync = () => {
 
   const updateLibrary = useCallback(async () => {
     if (!syncedBooks?.length) return;
+    const owner = transferOwner();
+    if (owner === null || (owner && owner !== user?.id)) return;
 
     // Process old books first so that when we update the library the order is preserved
     syncedBooks.sort((a, b) => a.updatedAt - b.updatedAt);
@@ -110,6 +114,7 @@ export const useBooksSync = () => {
     });
 
     const processOldBook = async (oldBook: Book) => {
+      if (owner && oldBook.deletedAt) return oldBook;
       const matchingBook = syncedBooks.find((newBook) => newBook.hash === oldBook.hash);
       if (matchingBook) {
         if (!matchingBook.deletedAt && matchingBook.uploadedAt && !oldBook.coverDownloadedAt) {
@@ -126,13 +131,30 @@ export const useBooksSync = () => {
 
     const oldBooksBatchSize = 100;
     for (let i = 0; i < oldBooksNeedsDownload.length; i += oldBooksBatchSize) {
-      const batch = oldBooksNeedsDownload.slice(i, i + oldBooksBatchSize);
+      if (owner !== transferOwner()) return;
+      const batch = oldBooksNeedsDownload
+        .slice(i, i + oldBooksBatchSize)
+        .filter(
+          (book) =>
+            !owner ||
+            (useLibraryStore.getState().getBookByHash(book.hash) === book && !book.deletedAt),
+        );
+      if (!batch.length) continue;
       await appService?.downloadBookCovers(batch);
     }
 
-    const updatedLibrary = await Promise.all(library.map(processOldBook));
+    const merged = await Promise.all(library.map(processOldBook));
+    if (owner !== transferOwner()) return;
+    // Cover downloads can finish after a local removal or a queue receipt.
+    // Only publish merged metadata for entries that are still current.
+    const bySource = new Map(library.map((book, index) => [book, merged[index]!]));
+    const updatedLibrary = owner
+      ? useLibraryStore
+          .getState()
+          .library.map((book) => (book.deletedAt ? book : (bySource.get(book) ?? book)))
+      : merged;
     setLibrary(updatedLibrary);
-    appService?.saveLibraryBooks(updatedLibrary);
+    await saveDownloadedLibrary(appService?.saveLibraryBooks(updatedLibrary));
 
     const bookHashesInLibrary = new Set(updatedLibrary.map((book) => book.hash));
     const newBooks = syncedBooks.filter(
@@ -143,7 +165,6 @@ export const useBooksSync = () => {
     const processNewBook = async (newBook: Book) => {
       newBook.coverImageUrl = await appService?.generateCoverImageUrl(newBook);
       newBook.syncedAt = Date.now();
-      updatedLibrary.push(newBook);
     };
 
     if (newBooks.length > 0) {
@@ -152,13 +173,20 @@ export const useBooksSync = () => {
     try {
       const batchSize = 10;
       for (let i = 0; i < newBooks.length; i += batchSize) {
-        const batch = newBooks.slice(i, i + batchSize);
+        if (owner !== transferOwner()) return;
+        const batch = newBooks
+          .slice(i, i + batchSize)
+          .filter((book) => !owner || !useLibraryStore.getState().getBookByHash(book.hash));
+        if (!batch.length) continue;
         await appService?.downloadBookCovers(batch);
         await Promise.all(batch.map(processNewBook));
+        if (owner !== transferOwner()) return;
         const progress = Math.min((i + batchSize) / newBooks.length, 1);
         setSyncProgress(progress);
-        setLibrary([...updatedLibrary]);
-        appService?.saveLibraryBooks(updatedLibrary);
+        const live = useLibraryStore.getState();
+        const next = [...live.library, ...batch.filter((book) => !live.getBookByHash(book.hash))];
+        setLibrary(next);
+        await saveDownloadedLibrary(appService?.saveLibraryBooks(next));
       }
     } catch (err) {
       console.error('Error updating new books:', err);

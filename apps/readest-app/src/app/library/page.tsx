@@ -17,6 +17,12 @@ import { ProgressPayload } from '@/utils/transfer';
 import { throttle } from '@/utils/throttle';
 import { transferManager } from '@/services/transferManager';
 import { removalScope } from '@/integrations/learningbored/cloud-deletion';
+import {
+  type Download,
+  trackDownload,
+  writeDownload,
+} from '@/integrations/learningbored/download-removal';
+import { requireTransferOwner, transferOwner } from '@/integrations/learningbored/transfer-account';
 import { getDirPath, getFilename, joinPaths } from '@/utils/path';
 import { parseOpenWithFiles } from '@/helpers/openWith';
 import { isTauriAppPlatform, isWebAppPlatform } from '@/services/environment';
@@ -702,11 +708,35 @@ const LibraryPageContent = ({
     async (book: Book, downloadOptions: { redownload?: boolean; queued?: boolean } = {}) => {
       const { redownload = false, queued = false } = downloadOptions;
       if (redownload || !queued) {
+        let download: Download;
         try {
+          const owner = requireTransferOwner();
+          if (
+            owner &&
+            (owner !== user?.id || useLibraryStore.getState().getBookByHash(book.hash)?.deletedAt)
+          )
+            return false;
+          download = trackDownload(book, owner);
           await appService?.downloadBook(book, false, redownload, (progress) => {
             updateBookTransferProgress(book.hash, progress);
           });
-          await updateBook(envConfig, book);
+          await writeDownload(download, () =>
+            updateBook(
+              envConfig,
+              book,
+              owner
+                ? (current) => {
+                    download?.check();
+                    if (current.deletedAt) throw new Error('Book removed');
+                    return {
+                      ...current,
+                      downloadedAt: book.downloadedAt,
+                      coverDownloadedAt: book.coverDownloadedAt,
+                    };
+                  }
+                : undefined,
+            ),
+          );
           eventDispatcher.dispatch('toast', {
             type: 'info',
             timeout: 2000,
@@ -723,6 +753,8 @@ const LibraryPageContent = ({
             type: 'error',
           });
           return false;
+        } finally {
+          download?.finish();
         }
       }
 
@@ -760,6 +792,8 @@ const LibraryPageContent = ({
       try {
         const scope = removalScope(deleteAction, user?.id);
         if (scope === 'queue') transferManager.prepareRemoval(book, user?.id);
+        if (deleteAction === 'local' && transferOwner())
+          transferManager.prepareRemoval(book, user?.id, 'local');
         // Handle local deletion immediately
         if (deleteAction === 'local' || deleteAction === 'both') {
           if (scope !== 'ordinary')

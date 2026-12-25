@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { CloudPart } from '@/integrations/learningbored/cloud-deletion';
+import { type CloudPart, isUnfinishedRemoval } from '@/integrations/learningbored/cloud-deletion';
 
 export type TransferType = 'upload' | 'download' | 'delete';
 export type TransferStatus =
@@ -238,7 +238,10 @@ export const useTransferStore = create<TransferState>((set, get) => ({
     set((state) => {
       const remaining: Record<string, TransferItem> = {};
       Object.entries(state.transfers).forEach(([id, transfer]) => {
-        if (transfer.status !== 'failed' && transfer.status !== 'cancelled') {
+        if (
+          isUnfinishedRemoval(transfer) ||
+          (transfer.status !== 'failed' && transfer.status !== 'cancelled')
+        ) {
           remaining[id] = transfer;
         }
       });
@@ -246,7 +249,12 @@ export const useTransferStore = create<TransferState>((set, get) => ({
     });
   },
 
-  clearAll: () => set({ transfers: {} }),
+  clearAll: () =>
+    set((state) => ({
+      transfers: Object.fromEntries(
+        Object.entries(state.transfers).filter(([, item]) => isUnfinishedRemoval(item)),
+      ),
+    })),
 
   getPendingTransfers: () => {
     return Object.values(get().transfers).filter((t) => t.status === 'pending');

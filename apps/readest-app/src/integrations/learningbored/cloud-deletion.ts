@@ -1,6 +1,17 @@
 import type { DeleteAction } from '@/types/system';
 import type { TransferItem } from '@/store/transferStore';
 import { requireTransferOwner, transferOwner } from './transfer-account';
+import { getLearningBoredPrivateBetaPolicy } from './private-beta-policy';
+
+// Until the last receipt arrives this is actionable work, even when retries
+// have been exhausted. Ordinary Readest history remains dismissible.
+export function isUnfinishedRemoval(item?: TransferItem) {
+  return (
+    item?.type === 'delete' &&
+    item.status !== 'completed' &&
+    getLearningBoredPrivateBetaPolicy().active
+  );
+}
 
 // The signed-out library can contain old device files. It cannot authorize
 // a cloud request, even if a book still carries an upload timestamp.

@@ -7,6 +7,7 @@ import { eventDispatcher } from '@/utils/event';
 import {
   CloudCleanupPending,
   type CloudPart,
+  isUnfinishedRemoval,
   reconcileDeletions,
 } from '@/integrations/learningbored/cloud-deletion';
 import {
@@ -36,11 +37,7 @@ function canCopy(book: Book, subject?: string) {
   return (
     !book.deletedAt &&
     !Object.values(useTransferStore.getState().transfers).some(
-      (item) =>
-        item.bookHash === book.hash &&
-        item.type === 'delete' &&
-        item.status !== 'completed' &&
-        item.status !== 'cancelled',
+      (item) => item.bookHash === book.hash && isUnfinishedRemoval(item),
     )
   );
 }
@@ -48,7 +45,10 @@ function canCopy(book: Book, subject?: string) {
 interface PersistedQueueData {
   transfers: Record<string, TransferItem>;
   isQueuePaused: boolean;
+  uncertainUploads?: string[];
 }
+
+type UpdateBook = (book: Book, resolve?: (current: Book) => Book | undefined) => Promise<void>;
 
 class TransferManager {
   private static instance: TransferManager;
@@ -58,7 +58,10 @@ class TransferManager {
   private abortControllers: Map<string, AbortController> = new Map();
   private isInitialized = false;
   private getLibrary: (() => Book[]) | null = null;
-  private updateBook: ((book: Book) => Promise<void>) | null = null;
+  private updateBook: UpdateBook | null = null;
+  // An upload may have published only the cover or lost a response. These
+  // owner-scoped hashes survive a retry or dismissal of the visible history.
+  private uncertainUploads = new Set<string>();
   private _: TranslationFunc | null = null;
 
   private constructor() {}
@@ -73,7 +76,7 @@ class TransferManager {
   async initialize(
     appService: AppService,
     getLibrary: () => Book[],
-    updateBook: (book: Book) => Promise<void>,
+    updateBook: UpdateBook,
     translationFn: TranslationFunc,
   ): Promise<void> {
     if (this.isInitialized) return;
@@ -102,6 +105,7 @@ class TransferManager {
     this.isProcessing = false;
     for (const controller of this.abortControllers.values()) controller.abort();
     this.abortControllers.clear();
+    this.uncertainUploads.clear();
     useTransferStore.setState({
       transfers: {},
       isQueuePaused: false,
@@ -208,12 +212,18 @@ class TransferManager {
 
   // Stop conflicting copies before the first local write. The processing
   // batch waits for any in-flight operations before dispatching deletion.
-  prepareRemoval(book: Book, subject?: string) {
+  prepareRemoval(book: Book, subject?: string, scope: 'local' | 'cloud' = 'cloud') {
     if (!canQueue(subject) || !this.isReady()) throw new Error('Cannot queue removal');
     const store = useTransferStore.getState();
-    for (const copy of [...store.getActiveTransfers(), ...store.getPendingTransfers()]) {
-      if (copy.bookHash === book.hash && copy.type !== 'delete') this.cancelTransfer(copy.id);
+    for (const copy of Object.values(store.transfers)) {
+      if (copy.bookHash !== book.hash || copy.type === 'delete' || copy.status === 'completed')
+        continue;
+      if (scope === 'local' && copy.type !== 'download') continue;
+      if (copy.status === 'pending' || copy.status === 'in_progress') this.cancelTransfer(copy.id);
+      // A device-only removal has no later cloud job to discard old retries.
+      if (scope === 'local') store.removeTransfer(copy.id);
     }
+    if (scope === 'local') this.persistQueue();
   }
 
   queueBatchUploads(books: Book[], priority: number = 10, subject?: string): string[] {
@@ -223,6 +233,7 @@ class TransferManager {
   }
 
   cancelTransfer(transferId: string): void {
+    if (isUnfinishedRemoval(useTransferStore.getState().transfers[transferId])) return;
     const controller = this.abortControllers.get(transferId);
     if (controller) {
       controller.abort();
@@ -369,6 +380,10 @@ class TransferManager {
         return;
       }
       if (transfer.type === 'upload') {
+        if (owner) {
+          this.uncertainUploads.add(book.hash);
+          if (!this.persistQueue()) throw new Error('Could not save cloud cleanup state');
+        }
         await this.appService.uploadBook(book, progressHandler);
         book.uploadedAt = Date.now();
       } else if (transfer.type === 'download') {
@@ -376,7 +391,8 @@ class TransferManager {
         book.downloadedAt = Date.now();
       } else if (owner && transfer.type === 'delete') {
         let remaining: CloudPart[] =
-          transfer.remaining ?? (book.uploadedAt ? ['book', 'cover'] : []);
+          transfer.remaining ??
+          (book.uploadedAt || this.uncertainUploads.has(book.hash) ? ['book', 'cover'] : []);
         // Repeat the local removal after any in-flight download has settled.
         await this.appService.deleteBook(book, book.deletedAt ? 'both' : 'cloud', {
           remaining,
@@ -391,16 +407,35 @@ class TransferManager {
       }
 
       if (stopped()) return;
-      if (
-        owner &&
-        transfer.type !== 'delete' &&
-        this.getLibrary().find((b) => b.hash === book.hash)?.deletedAt
-      ) {
-        store.removeTransfer(transfer.id);
-        return;
+      if (owner) {
+        // Only merge the fields confirmed by this operation. Device removal
+        // can win during either the network request or the asynchronous save.
+        const resolve = (current: Book) => {
+          if (stopped()) return;
+          if (transfer.type === 'delete') return { ...current, uploadedAt: null };
+          if (current.deletedAt) return;
+          return {
+            ...current,
+            downloadedAt: book.downloadedAt,
+            coverDownloadedAt: book.coverDownloadedAt,
+            ...(transfer.type === 'upload' && {
+              uploadedAt: book.uploadedAt,
+              updatedAt: Math.max(book.updatedAt, current.updatedAt),
+            }),
+          };
+        };
+        const latest = this.getLibrary().find((entry) => entry.hash === book.hash);
+        const update = latest && resolve(latest);
+        if (update) await this.updateBook(update, resolve);
+        else if (transfer.type !== 'delete') {
+          store.removeTransfer(transfer.id);
+          return;
+        }
+      } else {
+        await this.updateBook(book);
       }
-      await this.updateBook(book);
       if (stopped()) return;
+      if (owner && transfer.type !== 'download') this.uncertainUploads.delete(book.hash);
       useTransferStore.getState().setTransferStatus(transfer.id, 'completed');
 
       const successMessages = {
@@ -509,6 +544,15 @@ class TransferManager {
 
       const data: PersistedQueueData = JSON.parse(stored);
       const store = useTransferStore.getState();
+      if (transferOwner()) {
+        this.uncertainUploads = new Set(data.uncertainUploads);
+        // Recover evidence from older queues before history can be cleared.
+        for (const item of Object.values(data.transfers)) {
+          if (item.type === 'upload' && item.startedAt && item.status !== 'completed') {
+            this.uncertainUploads.add(item.bookHash);
+          }
+        }
+      }
 
       // Restore all transfers using the store's restore method
       // This preserves the original IDs and handles in_progress -> pending conversion
@@ -518,9 +562,9 @@ class TransferManager {
     }
   }
 
-  private persistQueue(): void {
+  private persistQueue(): boolean {
     try {
-      if (typeof localStorage === 'undefined') return;
+      if (typeof localStorage === 'undefined') return false;
 
       const store = useTransferStore.getState();
 
@@ -528,12 +572,16 @@ class TransferManager {
       const data: PersistedQueueData = {
         transfers: store.transfers,
         isQueuePaused: store.isQueuePaused,
+        ...(this.uncertainUploads.size && { uncertainUploads: [...this.uncertainUploads] }),
       };
 
       const key = queueKey();
-      if (key) localStorage.setItem(key, JSON.stringify(data));
+      if (!key) return false;
+      localStorage.setItem(key, JSON.stringify(data));
+      return true;
     } catch (error) {
       console.error('Failed to persist transfer queue:', error);
+      return false;
     }
   }
 }

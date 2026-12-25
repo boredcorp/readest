@@ -18,6 +18,14 @@ const owner = '11111111-1111-4111-8111-111111111111';
 const id = '22222222-2222-4222-8222-222222222222';
 const attemptId = '33333333-3333-4333-8333-333333333333';
 const objectKey = `${owner}/book_attempt`;
+const fileKey = `${owner}/book`;
+const missing = { data: null, error: { code: 'LB005' } };
+const outstanding = { id, userId: owner, fileKey, state: 'unknown', pendingKind: 'complete' };
+
+function missingFileThen(sessions: unknown) {
+  return mocks.rpc.mockReset().mockResolvedValueOnce(missing).mockResolvedValueOnce(sessions);
+}
+
 describe('private Reader ordinary file deletion receipts', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -58,9 +66,51 @@ describe('private Reader ordinary file deletion receipts', () => {
     mocks.rpc.mockResolvedValue({ data: false, error: null });
     expect(await deletePrivateReaderFile(owner, `${owner}/book`)).toBe(false);
   });
-  it('never dispatches when admission fails', async () => {
-    mocks.rpc.mockReset().mockResolvedValue({ data: null, error: { code: 'LB005' } });
-    await expect(deletePrivateReaderFile(owner, `${owner}/book`)).rejects.toThrow('File not found');
+  it('keeps an unpublished upload pending even when the file row is missing', async () => {
+    missingFileThen({ data: [outstanding], count: 1, error: null });
+    expect(await deletePrivateReaderFile(owner, fileKey)).toBe(false);
+    expect(mocks.rpc).toHaveBeenLastCalledWith(
+      'learningbored_reader_upload_cleanup_sessions',
+      { p_user_id: owner },
+      { count: 'exact' },
+    );
+    expect(mocks.deleteObject).not.toHaveBeenCalled();
+  });
+  it('confirms absence only after rechecking the file, allowing unrelated sessions', async () => {
+    missingFileThen({
+      data: [{ ...outstanding, fileKey: `${owner}/book2` }],
+      count: 1,
+      error: null,
+    }).mockResolvedValueOnce(missing);
+    await expect(deletePrivateReaderFile(owner, fileKey)).rejects.toMatchObject({
+      status: 404,
+      message: 'File not found.',
+    });
+    expect(mocks.rpc).toHaveBeenCalledTimes(3);
+    expect(mocks.rpc).toHaveBeenLastCalledWith('learningbored_begin_reader_file_delete', {
+      p_user_id: owner,
+      p_file_key: fileKey,
+    });
+    expect(mocks.deleteObject).not.toHaveBeenCalled();
+  });
+  it('removes a file published between first admission and the outstanding session check', async () => {
+    missingFileThen({ data: [], count: 0, error: null })
+      .mockResolvedValueOnce({ data: { attemptId, sessionId: id, objectKey }, error: null })
+      .mockResolvedValueOnce({ data: true, error: null });
+    expect(await deletePrivateReaderFile(owner, fileKey)).toBe(true);
+    expect(mocks.deleteObject).toHaveBeenCalledExactlyOnceWith(objectKey);
+  });
+  it.each([
+    missing,
+    { data: [], count: null, error: null },
+    { data: [], count: 1, error: null },
+    { data: [{ id }], count: 1, error: null },
+    { data: [{ ...outstanding, userId: attemptId }], count: 1, error: null },
+    { data: [{ ...outstanding, fileKey: `${attemptId}/book` }], count: 1, error: null },
+  ])('refuses incomplete or invalid session evidence %#', async (sessions) => {
+    missingFileThen(sessions);
+    await expect(deletePrivateReaderFile(owner, fileKey)).rejects.toMatchObject({ status: 503 });
+    expect(mocks.rpc).toHaveBeenCalledTimes(2);
     expect(mocks.deleteObject).not.toHaveBeenCalled();
   });
   it('never dispatches a provider key outside the owner prefix', async () => {

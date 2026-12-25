@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deleteBook, uploadBook } from '@/services/cloudService';
 import { transferManager as queue } from '@/services/transferManager';
 import { useTransferStore } from '@/store/transferStore';
+import { useLibraryStore } from '@/store/libraryStore';
+import { uploadPrivateReaderFile } from '@/integrations/learningbored/upload-session-client';
 import { eventDispatcher } from '@/utils/event';
 import { getStorageStats, listFiles, purgeFiles } from '@/libs/storage';
 import { removalScope } from '@/integrations/learningbored/cloud-deletion';
@@ -18,9 +20,15 @@ vi.mock('@/utils/book', () => ({
   getRemoteBookFilename: () => 'book.epub',
   getCoverFilename: () => 'cover.png',
 }));
-vi.mock('@/services/environment', () => ({ getAPIBaseUrl: () => '/api' }));
+vi.mock('@/services/environment', () => ({
+  getAPIBaseUrl: () => '/api',
+  isTauriAppPlatform: () => false,
+}));
 vi.mock('@/services/constants', () => ({ CLOUD_BOOKS_SUBDIR: 'Readest/Books' }));
 vi.mock('@/utils/transfer', () => ({}));
+vi.mock('@/integrations/learningbored/upload-session-client', () => ({
+  uploadPrivateReaderFile: vi.fn(),
+}));
 
 const owner = '00000000-0000-4000-8000-000000000001';
 const other = '00000000-0000-4000-8000-000000000002';
@@ -43,6 +51,7 @@ const paths = () =>
     return atob(key.split('/')[1]!).split('/').pop();
   });
 let book: Book;
+let beforeSave: (() => Promise<void>) | undefined;
 
 function signIn(id: string) {
   const session = { user: { id }, access_token: 'fictional-' + id };
@@ -59,6 +68,7 @@ describe('private Reader book removal', () => {
     send.mockReset();
     localStorage.clear();
     local.clear();
+    beforeSave = undefined;
     book = {
       hash: 'fictional',
       title: 'The Olive Grove',
@@ -76,8 +86,20 @@ describe('private Reader book removal', () => {
         deleteBook: deleteBook.bind(null, fs),
       } as unknown as AppService,
       () => [book],
-      async (updated) => {
-        book = updated;
+      async (updated, resolve) => {
+        const store = useLibraryStore.getState();
+        await store.updateBook(
+          {
+            getAppService: async () => {
+              await beforeSave?.();
+              useLibraryStore.setState({ library: [book], hashIndex: new Map([[book.hash, 0]]) });
+              return { saveLibraryBooks: vi.fn() } as unknown as AppService;
+            },
+          },
+          updated,
+          resolve,
+        );
+        book = useLibraryStore.getState().library[0]!;
       },
       (key) => key,
     );
@@ -147,6 +169,38 @@ describe('private Reader book removal', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it('discards a queued download waiting to save when local removal wins', async () => {
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    beforeSave = () => {
+      started.resolve();
+      return gate.promise;
+    };
+    send.mockImplementation(async () => deleted());
+    queue.queueDownload(book, 1, owner);
+    await started.promise;
+    book = { ...book, deletedAt: 4, downloadedAt: null, coverDownloadedAt: null };
+    const id = queue.queueDelete(book, 1, false, owner)!;
+    gate.resolve();
+    await vi.waitFor(() => expect(transfers()[id]?.status).toBe('completed'));
+    expect(book).toMatchObject({ deletedAt: 4, downloadedAt: null, coverDownloadedAt: null });
+  });
+
+  it('discards a queued device download without cancelling the cloud upload', async () => {
+    queue.pauseQueue();
+    const pending = queue.queueDownload(book, 1, owner)!;
+    const backup = queue.queueUpload(book, 1, owner)!;
+    queue.prepareRemoval(book, owner, 'local');
+    await deleteBook(fs, book, 'local');
+    queue.retryAllFailed();
+    signIn(other);
+    signIn(owner);
+    expect(transfers()[pending]).toBeUndefined();
+    expect(transfers()[backup]?.status).toBe('pending');
+    expect(book.downloadedAt).toBeNull();
+    expect(book.uploadedAt).toBe(3);
+  });
+
   it('only removes the device copy from the signed-out library, never the active cloud account', () => {
     expect(removalScope('both', owner)).toBe('queue');
     expect(() => removalScope('both', undefined)).toThrow();
@@ -180,6 +234,109 @@ describe('private Reader book removal', () => {
       expect(paths()).toEqual(['book.epub', 'cover.png']);
       expect(book.deletedAt).toBe(4);
       expect(book.uploadedAt).toBeNull();
+    },
+  );
+
+  it.each([false, true])(
+    'remembers a partial upload after Clear Failed and account round trip (retry reset: %s)',
+    async (retry) => {
+      book.uploadedAt = null;
+      local.add('cover.png');
+      local.add('book.epub');
+      const remote = new Set<string>();
+      vi.mocked(fs.openFile).mockImplementation(async (name) => new File(['x'], name));
+      vi.mocked(uploadPrivateReaderFile).mockImplementation(async (_, file) => {
+        if (file.name === 'book.epub') throw new Error('Book rejected');
+        remote.add(file.name);
+      });
+      upload.mockImplementation((copy: Book) => uploadBook(fs, async () => '', copy));
+      const copy = queue.queueUpload(book, 1, owner)!;
+      await vi.waitFor(() => expect(transfers()[copy]?.status).toBe('failed'));
+      upload.mockReset();
+      expect([...remote]).toEqual(['cover.png']);
+      expect(book.uploadedAt).toBeNull();
+      queue.pauseQueue();
+      if (retry) {
+        queue.retryTransfer(copy);
+        queue.cancelTransfer(copy);
+      }
+      useTransferStore.getState().clearFailed();
+      expect(transfers()[copy]).toBeUndefined();
+      queue.resumeQueue();
+      signIn(other);
+      signIn(owner);
+      expect(transfers()[copy]).toBeUndefined();
+      send.mockImplementation(async () => (remote.delete(paths().at(-1)!) ? deleted() : missing()));
+      book.deletedAt = 4;
+      const id = queue.queueDelete(book, 1, false, owner)!;
+      await vi.waitFor(() => expect(transfers()[id]?.status).toBe('completed'));
+      expect(paths()).toEqual(['book.epub', 'cover.png']);
+      expect(remote.size).toBe(0);
+      expect(local.size).toBe(0);
+    },
+  );
+
+  it('keeps an unconfirmed private removal retryable when failed history is cleared', async () => {
+    send.mockResolvedValueOnce(deleted()).mockImplementation(async () => Response.error());
+    const id = queue.queueDelete(book, 1, false, owner)!;
+    await vi.waitFor(() => expect(transfers()[id]?.status).toBe('failed'));
+    useTransferStore.getState().clearFailed();
+    expect(transfers()[id]?.remaining).toEqual(['cover']);
+    expect(queue.queueUpload(book, 1, owner)).toBeNull();
+    send.mockResolvedValueOnce(deleted());
+    queue.retryTransfer(id);
+    await vi.waitFor(() => expect(transfers()[id]?.status).toBe('completed'));
+    expect(paths().filter((part) => part === 'book.epub')).toHaveLength(1);
+  });
+
+  it('does not discard a pending private removal through cancel or clear', async () => {
+    queue.pauseQueue();
+    const id = queue.queueDelete(book, 1, false, owner)!;
+    queue.cancelTransfer(id);
+    useTransferStore.getState().clearAll();
+    expect(transfers()[id]?.status).toBe('pending');
+    send.mockImplementation(async () => deleted());
+    queue.resumeQueue();
+    await vi.waitFor(() => expect(transfers()[id]?.status).toBe('completed'));
+    useTransferStore.getState().clearCompleted();
+    expect(transfers()[id]).toBeUndefined();
+  });
+
+  it.each(['receipt', 'save', 'metadata'])(
+    'merges cloud-only confirmation with the current device state during %s',
+    async (stage) => {
+      book.downloadedAt = book.coverDownloadedAt = 1;
+      local.add('book.epub');
+      local.add('cover.png');
+      const gate = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<void>();
+      if (stage === 'save')
+        beforeSave = () => {
+          started.resolve();
+          return gate.promise;
+        };
+      send.mockImplementation(async () => {
+        if (stage !== 'save') {
+          started.resolve();
+          await gate.promise;
+        }
+        return deleted();
+      });
+      const id = queue.queueDelete(book, 1, false, owner)!;
+      await started.promise;
+      book = { ...book, title: 'Revised title', updatedAt: 4 };
+      if (stage !== 'metadata') {
+        await deleteBook(fs, book, 'local', { removeLocalCover: true });
+        book = { ...book, deletedAt: 4, downloadedAt: null, coverDownloadedAt: null };
+        expect(queue.queueDelete(book, 1, false, owner)).toBe(id);
+      }
+      const latest = { ...book, uploadedAt: null };
+      gate.resolve();
+      await vi.waitFor(() => expect(transfers()[id]?.status).toBe('completed'));
+      expect(paths()).toEqual(['book.epub', 'cover.png']);
+      expect(book).toEqual(latest);
+      expect(local.size).toBe(stage === 'metadata' ? 2 : 0);
+      expect(useLibraryStore.getState().visibleLibrary).toHaveLength(stage === 'metadata' ? 1 : 0);
     },
   );
 

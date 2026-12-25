@@ -20,11 +20,12 @@ export function useTransferQueue(libraryLoaded = true, delayInit = 0) {
     const initManager = async () => {
       if (appService && envConfig) {
         const getLibrary = () => useLibraryStore.getState().library;
-        const updateBookFn = async (book: Book) => {
-          await useLibraryStore.getState().updateBook(envConfig, book);
-        };
-        const translationFn = _;
-        await transferManager.initialize(appService, getLibrary, updateBookFn, translationFn);
+        await transferManager.initialize(
+          appService,
+          getLibrary,
+          (book, resolve) => useLibraryStore.getState().updateBook(envConfig, book, resolve),
+          _,
+        );
       }
     };
 

@@ -6,6 +6,7 @@ import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/
 import { buildReaderPermanentStorageKey } from '@/integrations/learningbored/permanent-storage-key';
 import { uploadPrivateReaderFile } from '@/integrations/learningbored/upload-session-client';
 import { requireTransferOwner } from '@/integrations/learningbored/transfer-account';
+import { type Download, writeDownload } from '@/integrations/learningbored/download-removal';
 import {
   tauriUpload,
   tauriDownload,
@@ -132,6 +133,7 @@ export const batchGetDownloadUrls = async (
 
 type DownloadFileParams = {
   owner?: string;
+  download?: Download;
   appService: AppService;
   dst: string;
   cfp: string;
@@ -144,6 +146,7 @@ type DownloadFileParams = {
 
 export const downloadFile = async ({
   owner,
+  download,
   appService,
   dst,
   cfp,
@@ -154,6 +157,7 @@ export const downloadFile = async ({
   onProgress,
 }: DownloadFileParams) => {
   try {
+    download?.check();
     let downloadUrl = url;
     if (!downloadUrl) {
       const userId = owner ?? (await getUserID());
@@ -178,6 +182,7 @@ export const downloadFile = async ({
     }
 
     if (owner) requireTransferOwner(owner);
+    download?.check();
     if (isWebAppPlatform()) {
       const { headers: responseHeaders, blob } = await webDownload(
         downloadUrl,
@@ -186,17 +191,19 @@ export const downloadFile = async ({
       );
       const bytes = await blob.arrayBuffer();
       if (owner) requireTransferOwner(owner);
-      await appService.writeFile(dst, 'None', bytes);
+      await writeDownload(download, () => appService.writeFile(dst, 'None', bytes));
       return responseHeaders;
     } else {
-      return await tauriDownload(
-        downloadUrl,
-        dst,
-        onProgress,
-        headers,
-        undefined,
-        singleThreaded,
-        skipSslVerification,
+      return await writeDownload(download, () =>
+        tauriDownload(
+          downloadUrl,
+          dst,
+          onProgress,
+          headers,
+          undefined,
+          singleThreaded,
+          skipSslVerification,
+        ),
       );
     }
   } catch (error) {
