@@ -484,6 +484,7 @@ describe('LearningBored review panel', () => {
       expect.objectContaining({
         clientRequestId: REQUEST_ID,
         recallItemId: 'recall-one',
+        delivery: 'interactive',
         grade,
       }),
     );
@@ -549,91 +550,106 @@ describe('LearningBored review panel', () => {
       (call) => (call[0] as LearningBoredSubmitReviewGradeInput).clientRequestId,
     );
     expect(requests).toEqual([REQUEST_ID, REQUEST_ID]);
+    const [initial, retryRequest] = submitReviewGrade.mock.calls.map(([request]) => request);
+    expect(initial?.delivery).toBe('interactive');
+    expect(retryRequest).toEqual({ ...initial, delivery: 'recovered' });
     expect(screen.queryByText('The inner fictional rotor moves.')).toBeNull();
   });
 
-  it('reconciles the exact persisted grade after close and reopen without storing answer material', async () => {
-    const first = dueItem('recall-one', 'Which fictional component moves?');
-    const second = dueItem('recall-two', 'What remains stationary?', 'short_answer');
-    const firstSubmit = vi
-      .fn<LearningBoredClient['submitReviewGrade']>()
-      .mockRejectedValue(new Error('Connection lost after write.'));
-    const firstClient = createClient([first], { submitReviewGrade: firstSubmit });
-    const firstRender = render(
-      <LearningBoredReviewPanel
-        client={firstClient}
-        documentId='document-fictional'
-        onClose={vi.fn()}
-      />,
-    );
+  it.each(['document-fictional', 'another-book'])(
+    'marks a saved grade recovered when opening %s a day later',
+    async (book) => {
+      const first = dueItem('recall-one', 'Which fictional component moves?');
+      const second = dueItem('recall-two', 'What remains stationary?', 'short_answer');
+      const firstSubmit = vi
+        .fn<LearningBoredClient['submitReviewGrade']>()
+        .mockRejectedValue(new Error('Connection lost after write.'));
+      const firstClient = createClient([first], { submitReviewGrade: firstSubmit });
+      const firstRender = render(
+        <LearningBoredReviewPanel
+          client={firstClient}
+          documentId='document-fictional'
+          onClose={vi.fn()}
+        />,
+      );
 
-    await beginReview();
-    fireEvent.click(screen.getByLabelText('The inner fictional rotor.'));
-    fireEvent.keyDown(window, { key: ' ', code: 'Space' });
-    await screen.findByText('The inner fictional rotor moves.');
-    await waitForGradesReady();
-    fireEvent.keyDown(window, { key: '3', code: 'Digit3' });
+      await beginReview();
+      fireEvent.click(screen.getByLabelText('The inner fictional rotor.'));
+      fireEvent.keyDown(window, { key: ' ', code: 'Space' });
+      await screen.findByText('The inner fictional rotor moves.');
+      await waitForGradesReady();
+      fireEvent.keyDown(window, { key: '3', code: 'Digit3' });
 
-    expect(await screen.findByRole('button', { name: 'Retry grade' })).toBeTruthy();
-    fireEvent.keyDown(window, { key: '4', code: 'Digit4' });
-    expect(firstSubmit).toHaveBeenCalledTimes(1);
-    expect(globalThis.crypto.randomUUID).toHaveBeenCalledTimes(1);
+      expect(await screen.findByRole('button', { name: 'Retry grade' })).toBeTruthy();
+      fireEvent.keyDown(window, { key: '4', code: 'Digit4' });
+      expect(firstSubmit).toHaveBeenCalledTimes(1);
+      expect(globalThis.crypto.randomUUID).toHaveBeenCalledTimes(1);
 
-    expect(localStorage).toHaveLength(1);
-    const storageKey = localStorage.key(0);
-    expect(storageKey).not.toBeNull();
-    const persistedRaw = localStorage.getItem(storageKey!);
-    expect(persistedRaw).not.toBeNull();
-    const persisted = JSON.parse(persistedRaw!) as {
-      documentScope: string | null;
-      occurrence: { recallItemId: string; documentId: string; state: string; dueAt: string | null };
-      request: LearningBoredSubmitReviewGradeInput;
-    };
-    expect(persisted).toMatchObject({
-      documentScope: 'document-fictional',
-      occurrence: {
-        recallItemId: 'recall-one',
-        documentId: 'document-fictional',
-        state: 'new',
-        dueAt: null,
-      },
-      request: {
-        clientRequestId: REQUEST_ID,
-        recallItemId: 'recall-one',
-        reviewOccurrence: { state: 'new', dueAt: null, reps: 0, lapses: 0 },
-        grade: 'good',
-        answeredOptionId: 'choice-2',
-      },
-    });
-    expect(persistedRaw).not.toContain('"answer":');
-    expect(persistedRaw).not.toContain('"explanation":');
-    expect(persistedRaw).not.toContain('"anchor":');
-    expect(persistedRaw).not.toContain('"sourceText":');
-    expect(persistedRaw).not.toContain('"selectedText":');
+      expect(localStorage).toHaveLength(1);
+      const storageKey = localStorage.key(0);
+      expect(storageKey).not.toBeNull();
+      const persistedRaw = localStorage.getItem(storageKey!);
+      expect(persistedRaw).not.toBeNull();
+      const persisted = JSON.parse(persistedRaw!) as {
+        documentScope: string | null;
+        occurrence: {
+          recallItemId: string;
+          documentId: string;
+          state: string;
+          dueAt: string | null;
+        };
+        request: LearningBoredSubmitReviewGradeInput;
+      };
+      expect(persisted).toMatchObject({
+        documentScope: 'document-fictional',
+        occurrence: {
+          recallItemId: 'recall-one',
+          documentId: 'document-fictional',
+          state: 'new',
+          dueAt: null,
+        },
+        request: {
+          clientRequestId: REQUEST_ID,
+          recallItemId: 'recall-one',
+          reviewOccurrence: { state: 'new', dueAt: null, reps: 0, lapses: 0 },
+          grade: 'good',
+          answeredOptionId: 'choice-2',
+        },
+      });
+      expect(persistedRaw).not.toContain('"answer":');
+      expect(persistedRaw).not.toContain('"explanation":');
+      expect(persistedRaw).not.toContain('"anchor":');
+      expect(persistedRaw).not.toContain('"sourceText":');
+      expect(persistedRaw).not.toContain('"selectedText":');
+      expect(persistedRaw).not.toContain('"delivery":');
+      expect(firstSubmit).toHaveBeenCalledWith({ ...persisted.request, delivery: 'interactive' });
 
-    firstRender.unmount();
+      firstRender.unmount();
 
-    const secondClient = createClient([second]);
-    render(
-      <LearningBoredReviewPanel
-        client={secondClient}
-        documentId='document-fictional'
-        onClose={vi.fn()}
-      />,
-    );
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 25 * 60 * 60 * 1000);
+      second.recallItem.documentId = book;
+      const secondClient = createClient([second]);
+      render(
+        <LearningBoredReviewPanel client={secondClient} documentId={book} onClose={vi.fn()} />,
+      );
 
-    expect(await screen.findByRole('button', { name: 'Begin review' })).toBeTruthy();
-    expect(secondClient.submitReviewGrade).toHaveBeenCalledTimes(1);
-    expect(secondClient.submitReviewGrade).toHaveBeenCalledWith(
-      persisted.request,
-      expect.objectContaining({ signal: expect.any(AbortSignal) }),
-    );
-    expect(globalThis.crypto.randomUUID).toHaveBeenCalledTimes(1);
-    expect(localStorage).toHaveLength(0);
+      expect(await screen.findByRole('button', { name: 'Begin review' })).toBeTruthy();
+      expect(secondClient.submitReviewGrade).toHaveBeenCalledTimes(1);
+      expect(secondClient.submitReviewGrade).toHaveBeenCalledWith(
+        { ...persisted.request, delivery: 'recovered' },
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      );
+      expect(secondClient.getNextReviewItems).toHaveBeenCalledWith(
+        { limit: 20, documentId: book },
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      );
+      expect(globalThis.crypto.randomUUID).toHaveBeenCalledTimes(1);
+      expect(localStorage).toHaveLength(0);
 
-    await beginReview();
-    expect(screen.getByText('What remains stationary?')).toBeTruthy();
-  });
+      await beginReview();
+      expect(screen.getByText('What remains stationary?')).toBeTruthy();
+    },
+  );
 
   it('replays an already-applied ID and reloads so its newly-due occurrence remains', async () => {
     const original = dueItem('recall-one', 'Which fictional component moves?');
@@ -671,7 +687,7 @@ describe('LearningBored review panel', () => {
 
     expect(await screen.findByRole('button', { name: 'Begin review' })).toBeTruthy();
     expect(client.submitReviewGrade).toHaveBeenCalledWith(
-      request,
+      { ...request, delivery: 'recovered' },
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
     expect(localStorage).toHaveLength(0);
@@ -726,6 +742,7 @@ describe('LearningBored review panel', () => {
     expect(submitReviewGrade).toHaveBeenCalledWith(
       expect.objectContaining({
         clientRequestId: REQUEST_ID,
+        delivery: 'recovered',
         reviewOccurrence: { state: 'new', dueAt: null, reps: 0, lapses: 0 },
       }),
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
@@ -769,7 +786,11 @@ describe('LearningBored review panel', () => {
     expect(await screen.findByRole('heading', { name: 'Review complete' })).toBeTruthy();
     expect(client.submitReviewGrade).toHaveBeenCalledTimes(1);
     expect(client.submitReviewGrade).toHaveBeenCalledWith(
-      expect.objectContaining({ clientRequestId: REQUEST_ID, grade: 'good' }),
+      expect.objectContaining({
+        clientRequestId: REQUEST_ID,
+        grade: 'good',
+        delivery: 'recovered',
+      }),
     );
   });
 

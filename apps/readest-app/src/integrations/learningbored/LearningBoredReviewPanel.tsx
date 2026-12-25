@@ -42,7 +42,7 @@ const GRADE_LABELS: Record<LearningBoredReviewGrade, string> = {
 
 type PendingAction = 'reveal' | 'grade' | 'suppress' | null;
 type GradeRecovery = 'persist' | 'retry' | 'reload' | null;
-type GradeSubmissionMode = 'initial' | 'reconcile';
+type GradeSubmissionMode = 'initial' | 'retry-storage' | 'reconcile';
 
 export interface LearningBoredReviewPanelProps {
   client: LearningBoredClient;
@@ -760,18 +760,16 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
   }, [_, answer, client, current, finishAction, startAction]);
 
   const submitGrade = useCallback(
-    async (
-      entry: LearningBoredReviewGradeOutboxEntry,
-      mode: GradeSubmissionMode,
-      signal?: AbortSignal,
-    ) => {
+    async (entry: LearningBoredReviewGradeOutboxEntry, mode: GradeSubmissionMode) => {
       if (!startAction('grade')) return;
       setError(null);
       setGradeRecovery(null);
       try {
-        const result = await (signal
-          ? client.submitReviewGrade(entry.request, { signal })
-          : client.submitReviewGrade(entry.request));
+        // Delivery describes this attempt. Never persist it in the retry-stable grade.
+        const result = await client.submitReviewGrade({
+          ...entry.request,
+          delivery: mode === 'initial' ? 'interactive' : 'recovered',
+        });
         if (
           result.clientRequestId !== entry.request.clientRequestId ||
           result.recallItemId !== entry.request.recallItemId ||
@@ -810,7 +808,7 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
         if (mode === 'reconcile') {
           setAnswer(null);
           setSelectedOptionId(null);
-          await loadQueue(signal, { preserveError: false, resetProgress: false });
+          await loadQueue();
           return;
         }
 
@@ -1071,7 +1069,7 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
       );
       return;
     }
-    void submitGrade(entry, gradeRecovery === 'persist' ? 'initial' : 'reconcile');
+    void submitGrade(entry, gradeRecovery === 'persist' ? 'retry-storage' : 'reconcile');
   }, [_, gradeRecovery, holdPendingGrade, outboxStore, releasePendingGrade, submitGrade]);
 
   const reloadQueue = useCallback(() => {
@@ -1128,9 +1126,10 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
         holdPendingGrade(entry);
         setGradeRecovery('retry');
         try {
-          const result = await client.submitReviewGrade(entry.request, {
-            signal: controller.signal,
-          });
+          const result = await client.submitReviewGrade(
+            { ...entry.request, delivery: 'recovered' },
+            { signal: controller.signal },
+          );
           if (
             result.clientRequestId !== entry.request.clientRequestId ||
             result.recallItemId !== entry.request.recallItemId ||

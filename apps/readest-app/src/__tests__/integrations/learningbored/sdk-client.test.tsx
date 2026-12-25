@@ -671,11 +671,18 @@ describe('LearningBored SDK Reader adapter', () => {
     expect(revealed.answer).toEqual(answer);
     const graded = await client.submitReviewGrade({
       clientRequestId: gradeResult.clientRequestId,
+      delivery: 'recovered',
       recallItemId: 'recall_123',
       reviewOccurrence: { state: 'new', dueAt: null, reps: 0, lapses: 0 },
       grade: 'good',
     });
     expect(graded).toEqual(gradeResult);
+    expect(submitReviewGrade).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clientRequestId: gradeResult.clientRequestId,
+        delivery: 'recovered',
+      }),
+    );
     const batch = await client.submitReviewGradeBatch([
       {
         clientRequestId: gradeResult.clientRequestId,

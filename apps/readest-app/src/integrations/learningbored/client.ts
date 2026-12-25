@@ -20,6 +20,7 @@ import type {
   ObjectiveReadiness,
   PatchBlueprintRequest,
   SubmitBoardComprehensionRequest,
+  SubmitReviewGradeInput,
 } from '@learningbored/sdk';
 
 import type { LearningBoredCapturedPassage } from './types';
@@ -520,7 +521,7 @@ export interface LearningBoredClient {
     options?: LearningBoredClientOptions,
   ): Promise<LearningBoredRevealReviewResult>;
   submitReviewGrade(
-    input: LearningBoredSubmitReviewGradeInput,
+    input: SubmitReviewGradeInput,
     options?: LearningBoredClientOptions,
   ): Promise<LearningBoredSubmitReviewGradeResult>;
   submitReviewGradeBatch(
