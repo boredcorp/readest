@@ -166,6 +166,8 @@ const LearningBoredPanelHost: React.FC<LearningBoredPanelHostProps> = ({
 
   useEffect(() => () => highlighter?.clear(), [highlighter]);
 
+  const activePassage = active?.session.passage;
+  const activeRevision = active?.revision;
   const patchSession = useCallback(
     (
       patch: Partial<
@@ -173,13 +175,20 @@ const LearningBoredPanelHost: React.FC<LearningBoredPanelHostProps> = ({
       >,
     ) => {
       setActive((current) => {
-        if (!current) return current;
+        // An earlier panel's retry can finish after a new capture in the same book.
+        if (
+          !current ||
+          current.revision !== activeRevision ||
+          current.session.passage !== activePassage
+        ) {
+          return current;
+        }
         const session = { ...current.session, ...patch, updatedAt: Date.now() };
         persistSession(session);
         return { ...current, session };
       });
     },
-    [],
+    [activePassage, activeRevision],
   );
 
   const setPanelOpen = useCallback((panelOpen: boolean) => {

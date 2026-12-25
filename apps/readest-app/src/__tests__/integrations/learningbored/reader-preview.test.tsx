@@ -420,10 +420,17 @@ describe('LearningBored Reader preview inventory', () => {
       0,
     );
 
-    expect(screen.getAllByRole('button', { name: /^Show /u })).toHaveLength(stateCount);
+    // The state chooser stays mounted. Compute the accessible button list once for all families.
+    const buttons = screen.getAllByRole('button', { name: /^Show /u });
+    expect(buttons).toHaveLength(stateCount);
     for (const group of LEARNINGBORED_PREVIEW_GROUPS) {
       const state = group.states[0];
-      fireEvent.click(screen.getByRole('button', { name: `Show ${state.label}` }));
+      const matches = buttons.filter(
+        (button) => button.getAttribute('aria-label') === `Show ${state.label}`,
+      );
+      expect(matches).toHaveLength(1);
+      expect(matches[0]!.isConnected).toBe(true);
+      fireEvent.click(matches[0]!);
       expect(preview.getAttribute('data-lb-preview-state')).toBe(state.id);
     }
   });

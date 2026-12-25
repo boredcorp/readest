@@ -267,7 +267,8 @@ function wordStartAtOrAfter(text: string, minimum: number): number {
     return start;
   }
 
-  return minimum;
+  // A hard UTF-16 cut can fall between the two code units of a supplementary character.
+  return (text.codePointAt(minimum - 1) ?? 0) > 0xffff ? minimum + 1 : minimum;
 }
 
 function wordEndAtOrBefore(text: string, maximum: number): number {
@@ -275,7 +276,7 @@ function wordEndAtOrBefore(text: string, maximum: number): number {
     if (/\s/u.test(text[index - 1]!)) return index - 1;
   }
 
-  return maximum;
+  return (text.codePointAt(maximum - 1) ?? 0) > 0xffff ? maximum - 1 : maximum;
 }
 
 function boundedBeforeContext(text: string, locale?: string): string {

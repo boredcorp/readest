@@ -32,11 +32,16 @@ vi.mock('@/integrations/learningbored/LearningBoredCapturePanel', () => ({
   default: ({
     onStartReview,
     onOpenProgress,
+    onSessionPatch,
   }: {
+    onSessionPatch: (patch: { generationId: string }) => void;
     onStartReview?: (documentId: string) => void;
     onOpenProgress?: (documentId: string) => void;
   }) => (
     <aside aria-label='LearningBored Board panel'>
+      <button type='button' onClick={() => pendingRetry.then(onSessionPatch)}>
+        Retry
+      </button>
       <button type='button' onClick={() => onStartReview?.('document-fictional')}>
         Start review
       </button>
@@ -97,6 +102,9 @@ vi.mock('@/integrations/learningbored/LearningBoredProgressPanel', () => ({
 import { publishLearningBoredCapture } from '@/integrations/learningbored/bridge';
 import type { LearningBoredClient } from '@/integrations/learningbored/client';
 import LearningBoredPanelHost from '@/integrations/learningbored/LearningBoredPanelHost';
+import { readLearningBoredReaderSession } from '@/integrations/learningbored/session';
+
+let pendingRetry: Promise<{ generationId: string }>;
 
 function passage() {
   return {
@@ -123,6 +131,26 @@ describe('LearningBored review host', () => {
   afterEach(() => {
     cleanup();
     localStorage.clear();
+  });
+
+  it('ignores a retry result from a replaced passage in the same book', async () => {
+    const retry = Promise.withResolvers<{ generationId: string }>();
+    pendingRetry = retry.promise;
+    render(<LearningBoredPanelHost client={null} />);
+    act(() => publishLearningBoredCapture({ bookKey: 'book-key', passage: passage() }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    const replacement = { ...passage(), selectedText: 'Second', surroundingContext: 'Second' };
+    act(() => publishLearningBoredCapture({ bookKey: 'book-key', passage: replacement }));
+    await act(async () => {
+      retry.resolve({ generationId: 'generation-from-first-passage' });
+      await retry.promise;
+    });
+
+    expect(readLearningBoredReaderSession('book-1')).toMatchObject({
+      passage: replacement,
+      generationId: null,
+    });
   });
 
   it('keeps review mounted when the capture document becomes unavailable', () => {
