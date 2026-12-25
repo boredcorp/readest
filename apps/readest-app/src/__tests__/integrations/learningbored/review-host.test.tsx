@@ -1,26 +1,37 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const readerContext = vi.hoisted(() => ({ sideBarBookKey: 'book-key' as string | null }));
+const readerContext = vi.hoisted(() => ({
+  sideBarBookKey: 'book-key' as string | null,
+  bookId: 'book-1',
+}));
 
 vi.mock('@/hooks/useTranslation', () => ({
   useTranslation: () => (message: string) => message,
 }));
 
 vi.mock('@/store/sidebarStore', () => ({
-  useSidebarStore: () => ({ sideBarBookKey: readerContext.sideBarBookKey }),
+  useSidebarStore: () => ({
+    sideBarBookKey: readerContext.sideBarBookKey,
+    setSideBarBookKey: (key: string) => {
+      readerContext.sideBarBookKey = key;
+    },
+  }),
 }));
 
 vi.mock('@/store/bookDataStore', () => ({
   useBookDataStore: () => ({
-    getBookData: () => ({
-      book: {
-        hash: 'book-1',
-        title: 'Fictional systems lesson',
-        author: 'A. Example',
-        format: 'EPUB',
-      },
-    }),
+    getBookData: (key: string) =>
+      key === 'loading'
+        ? null
+        : {
+            book: {
+              hash: key === 'other-key' ? 'book-2' : readerContext.bookId,
+              title: 'Fictional systems lesson',
+              author: 'A. Example',
+              format: 'EPUB',
+            },
+          },
   }),
 }));
 
@@ -30,15 +41,21 @@ vi.mock('@/store/readerStore', () => ({
 
 vi.mock('@/integrations/learningbored/LearningBoredCapturePanel', () => ({
   default: ({
+    session,
+    freshCapture,
     onStartReview,
     onOpenProgress,
     onSessionPatch,
   }: {
+    session: { passage: { selectedText: string } };
+    freshCapture: boolean;
     onSessionPatch: (patch: { generationId: string }) => void;
     onStartReview?: (documentId: string) => void;
     onOpenProgress?: (documentId: string) => void;
   }) => (
     <aside aria-label='LearningBored Board panel'>
+      <span>{session.passage.selectedText}</span>
+      <span>{freshCapture ? 'New capture' : 'Restored'}</span>
       <button type='button' onClick={() => pendingRetry.then(onSessionPatch)}>
         Retry
       </button>
@@ -114,16 +131,16 @@ import {
 
 let pendingRetry: Promise<{ generationId: string }>;
 
-function passage() {
+function passage(bookId = 'book-1', text = 'A generic fictional passage for a review host test.') {
   return {
-    bookId: 'book-1',
-    selectedText: 'A generic fictional passage for a review host test.',
-    surroundingContext: 'A generic fictional passage for a review host test.',
+    bookId,
+    selectedText: text,
+    surroundingContext: text,
     contextOffset: 0,
     location: {
       version: 1 as const,
       kind: 'cfi' as const,
-      bookId: 'book-1',
+      bookId,
       cfi: 'epubcfi(/6/2!/4/2/1:0)',
       pageIndex: 0,
     },
@@ -133,6 +150,7 @@ function passage() {
 describe('LearningBored review host', () => {
   beforeEach(() => {
     readerContext.sideBarBookKey = 'book-key';
+    readerContext.bookId = 'book-1';
     localStorage.clear();
   });
 
@@ -262,6 +280,82 @@ describe('LearningBored review host', () => {
 
     expect(screen.getByRole('complementary', { name: 'LearningBored review panel' })).toBeTruthy();
     expect(screen.queryByRole('complementary', { name: 'LearningBored Board panel' })).toBeNull();
+  });
+
+  function openPanel(action: string) {
+    const client = {} as LearningBoredClient;
+    const rendered = render(<LearningBoredPanelHost client={client} />);
+    act(() => publishLearningBoredCapture({ bookKey: 'book-key', passage: passage() }));
+    fireEvent.click(screen.getByRole('button', { name: action }));
+    expect(screen.getByText('document-fictional')).toBeTruthy();
+    return (key: string | null) => {
+      readerContext.sideBarBookKey = key;
+      rendered.rerender(<LearningBoredPanelHost client={client} />);
+    };
+  }
+
+  it.each(['Start review', 'Progress'])('leaves %s behind on a book switch', (action) => {
+    const switchTo = openPanel(action);
+    switchTo('other-key');
+    expect(screen.queryByRole('complementary')).toBeNull();
+    switchTo('book-key');
+    expect(screen.getByText('Restored')).toBeTruthy();
+    expect(screen.getByText(passage().selectedText)).toBeTruthy();
+    expect(screen.queryByText('document-fictional')).toBeNull();
+  });
+
+  it('ends a detached concept review as soon as another book starts loading', () => {
+    const switchTo = openPanel('Progress');
+    fireEvent.click(screen.getByRole('button', { name: 'Review weak concept' }));
+    switchTo(null);
+    expect(screen.getByText('concept-fictional')).toBeTruthy();
+    switchTo('loading');
+    expect(screen.queryByRole('complementary')).toBeNull();
+    switchTo('book-key');
+    expect(screen.getByText('Restored')).toBeTruthy();
+  });
+
+  it('drops progress and the original capture if a book key resolves to a new book', () => {
+    const switchTo = openPanel('Start review');
+    fireEvent.click(screen.getByRole('button', { name: 'View progress' }));
+    readerContext.bookId = 'book-2';
+    switchTo('book-key');
+    expect(screen.queryByRole('complementary')).toBeNull();
+  });
+
+  it.each(['Start review', 'Progress'])(
+    'replaces %s with a new capture in the same book',
+    (action) => {
+      openPanel(action);
+      act(() =>
+        publishLearningBoredCapture({
+          bookKey: 'book-key',
+          passage: passage('book-1', 'A new selection.'),
+        }),
+      );
+      expect(screen.getByText('New capture')).toBeTruthy();
+      expect(screen.getByText('A new selection.')).toBeTruthy();
+      expect(screen.queryByText('document-fictional')).toBeNull();
+    },
+  );
+
+  it('follows a capture from a second pane and restores each book independently', () => {
+    const switchTo = openPanel('Progress');
+    act(() =>
+      publishLearningBoredCapture({
+        bookKey: 'other-key',
+        passage: passage('book-2', 'Another book.'),
+      }),
+    );
+    expect(screen.getByText('Another book.')).toBeTruthy();
+    expect(screen.getByText('New capture')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Start review' }));
+    expect(screen.getByRole('button', { name: 'Close review' })).toBeTruthy();
+    switchTo('book-key');
+    expect(screen.getByText(passage().selectedText)).toBeTruthy();
+    switchTo('other-key');
+    expect(screen.getByText('Another book.')).toBeTruthy();
+    expect(screen.getByText('Restored')).toBeTruthy();
   });
 
   it('opens progress from a completed Board and starts concept-scoped review', () => {
