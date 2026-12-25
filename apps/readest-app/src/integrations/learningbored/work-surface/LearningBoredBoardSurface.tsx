@@ -13,6 +13,7 @@ import {
 } from '../client';
 import type { LearningBoredTranslationFunc } from '../presentation/context';
 import { formatLearningBoredCopy } from '../presentation/context';
+import { isLearningBoredPrivateBetaProfile } from '../private-beta-policy';
 
 import DroppedClaimsNotice from './DroppedClaimsNotice';
 import LearningBoredBoardOutline, {
@@ -120,6 +121,7 @@ export default function LearningBoredBoardSurface({
   translate = formatLearningBoredCopy,
 }: LearningBoredBoardSurfaceProps) {
   const desktopBoardVisual = useDesktopBoardVisual();
+  const structuralOnly = isLearningBoredPrivateBetaProfile();
   const shapeRef = useRef<HTMLSelectElement>(null);
   const visibleOutline = showScaffold
     ? board.outline
@@ -157,7 +159,9 @@ export default function LearningBoredBoardSurface({
               >
                 {LEARNINGBORED_BOARD_KINDS.map((kind) => (
                   <option key={kind} value={kind}>
-                    {translate(LEARNINGBORED_BOARD_KIND_LABELS[kind])}
+                    {structuralOnly && kind === 'annotated_illustration'
+                      ? translate('Annotated layout')
+                      : translate(LEARNINGBORED_BOARD_KIND_LABELS[kind])}
                   </option>
                 ))}
               </select>
@@ -221,7 +225,7 @@ export default function LearningBoredBoardSurface({
         />
       </section>
 
-      {desktopBoardVisual && visibleFigures.length > 0 ? (
+      {desktopBoardVisual && onReplaceFigure && visibleFigures.length > 0 ? (
         <section className={styles['section']} aria-label={translate('Figure actions')}>
           <div className={styles['figureList']}>
             {visibleFigures.map((figure, index) => (
@@ -230,8 +234,8 @@ export default function LearningBoredBoardSurface({
                 type='button'
                 className={styles['secondaryButton']}
                 aria-label={`${translate('Replace figure')} ${index + 1}: ${figure.description}`}
-                disabled={replaceDisabled || !onReplaceFigure}
-                onClick={(event) => onReplaceFigure?.(figure, event.currentTarget)}
+                disabled={replaceDisabled}
+                onClick={(event) => onReplaceFigure(figure, event.currentTarget)}
               >
                 <span>
                   {translate('Replace figure')} {index + 1}

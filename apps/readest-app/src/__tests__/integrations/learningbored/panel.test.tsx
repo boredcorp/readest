@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { StrictMode } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/hooks/useTranslation', () => ({
   useTranslation: () => (message: string) => message,
@@ -309,10 +309,15 @@ function waitForProjectionAbort(signal?: AbortSignal): Promise<LearningBoredBoar
 }
 
 describe('LearningBored reader result panel', () => {
+  beforeEach(() => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', undefined);
+  });
+
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   });
 
   it('moves passage clearing into a secondary menu and returns focus after cancellation', () => {
@@ -431,6 +436,57 @@ describe('LearningBored reader result panel', () => {
       translations['Clear passage'],
     );
   });
+
+  it('requests a structural Board with recall and Added help in the private beta', async () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    const client = createClient();
+    renderPanel({ session: createSession({ generationId: null }), client });
+
+    await waitFor(() => expect(client.createGeneration).toHaveBeenCalledOnce());
+    expect(client.createGeneration).toHaveBeenCalledWith(
+      expect.objectContaining({ allowFigures: false, allowScaffold: true, recallItemTarget: 6 }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+  });
+
+  it.each(['mobile', 'desktop'])(
+    'keeps past Boards readable without offering replacement on private beta %s',
+    async (layout) => {
+      vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+      vi.useFakeTimers();
+      const matchMedia = window.matchMedia.bind(window);
+      vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+        ...matchMedia(query),
+        matches: layout === 'desktop' && query === '(min-width: 640px)',
+      }));
+      const board = createBoard({
+        kind: 'annotated_illustration',
+        svg: '<svg xmlns="http://www.w3.org/2000/svg"><text>Stored Board</text></svg>',
+      });
+      const client = createClient({
+        getGeneration: vi.fn(async () => ({
+          id: 'generation-1',
+          status: 'completed' as const,
+          boardId: board.id,
+          board,
+        })),
+      });
+      renderPanel({ client });
+      await advancePoll();
+
+      expect(screen.getByText('Core signal')).toBeTruthy();
+      expect(screen.getByText('What order do the three fictional stages follow?')).toBeTruthy();
+      expect(
+        screen.getByText(layout === 'desktop' ? 'Stored Board' : /Three unbranded boxes/u),
+      ).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /Replace figure/u })).toBeNull();
+      expect(screen.queryByRole('region', { name: 'Figure actions' })).toBeNull();
+      expect(screen.getByRole('option', { name: 'Annotated layout' }).getAttribute('value')).toBe(
+        'annotated_illustration',
+      );
+      expect(client.requestFigureRegeneration).not.toHaveBeenCalled();
+    },
+  );
 
   it('starts a new generation through the injected client and shows real stages', async () => {
     const createGeneration = vi.fn(async () => ({

@@ -18,6 +18,7 @@ import {
   type LearningBoredSourceSpan,
 } from './client';
 import { startLearningBoredPoller } from './polling';
+import { isLearningBoredPrivateBetaProfile } from './private-beta-policy';
 import type { LearningBoredReaderSession } from './session';
 import LearningBoredComprehensionPrompt from './LearningBoredComprehensionPrompt';
 import {
@@ -370,6 +371,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
 }) => {
   const _ = useLearningBoredTranslation();
   const presentationTheme = useLearningBoredPresentationTheme();
+  const structuralOnly = isLearningBoredPrivateBetaProfile();
   const [machine, dispatch] = useReducer(panelMachineReducer, session, createInitialMachineState);
   const [reportOpen, setReportOpen] = useState(false);
   const [reportCategory, setReportCategory] =
@@ -590,7 +592,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
           location: session.passage.location,
           ...(session.kind ? { requestedBoardKind: session.kind } : {}),
           recallItemTarget: 6,
-          allowFigures: true,
+          allowFigures: !structuralOnly,
           allowScaffold: true,
         },
         { signal: controller.signal },
@@ -606,7 +608,16 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     } finally {
       if (operationControllerRef.current === controller) operationControllerRef.current = null;
     }
-  }, [_, applySnapshot, client, document, machine.operation, session.kind, session.passage]);
+  }, [
+    _,
+    applySnapshot,
+    client,
+    document,
+    machine.operation,
+    session.kind,
+    session.passage,
+    structuralOnly,
+  ]);
 
   useEffect(() => {
     if (!isOpen || session.generationId || machine.generation || !client || !document) return;
@@ -822,7 +833,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
   const confirmFigureRegeneration = async () => {
     const draft = figureRegenerationDraft;
     const boardId = machine.board?.id ?? session.boardId;
-    if (!client || !draft || !boardId || figureRegenerationSubmitting) return;
+    if (structuralOnly || !client || !draft || !boardId || figureRegenerationSubmitting) return;
 
     setFigureRegenerationSubmitting(true);
     setFigureRegenerationError(null);
@@ -963,7 +974,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
             replaceDisabled={figureReplacementDisabled}
             onKindChange={client ? (kind) => void handleKindChange(kind) : undefined}
             onScaffoldChange={handleScaffoldChange}
-            onReplaceFigure={openFigureRegeneration}
+            onReplaceFigure={structuralOnly ? undefined : openFigureRegeneration}
             onStartReview={client ? onStartReview : undefined}
             onOpenProgress={client ? onOpenProgress : undefined}
             onReport={client ? () => setReportOpen((current) => !current) : undefined}

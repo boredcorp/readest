@@ -3,7 +3,10 @@
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 
 import { useLearningBoredClient } from '@/integrations/learningbored/LearningBoredClientContext';
-import { LEARNINGBORED_SUPPORT_EMAIL } from '@/integrations/learningbored/private-beta-policy';
+import {
+  isLearningBoredPrivateBetaProfile,
+  LEARNINGBORED_SUPPORT_EMAIL,
+} from '@/integrations/learningbored/private-beta-policy';
 import type {
   LearningBoredCreditLedgerEntry,
   LearningBoredCredits,
@@ -173,7 +176,19 @@ function ChalkLedger({ enabled }: { enabled: boolean }) {
       <div className={styles['sectionHeading']}>
         <div>
           <h2 id='chalk-heading'>{_('Chalk')}</h2>
-          <p>{_('One Chalk makes one Board and its grounded recall items.')}</p>
+          {isLearningBoredPrivateBetaProfile() ? (
+            <>
+              <p>{_('Each approved adult receives 10 Chalk once for personal study.')}</p>
+              <p>
+                {_(
+                  'One Chalk creates a Board with a full text outline and questions grounded in your passage. Review is free.',
+                )}
+              </p>
+              <p>{_('This beta excludes generated illustrations and figure replacement.')}</p>
+            </>
+          ) : (
+            <p>{_('One Chalk makes one Board and its grounded recall items.')}</p>
+          )}
         </div>
         {state.status === 'error' && (
           <button

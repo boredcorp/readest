@@ -24,6 +24,12 @@ function getPublicEnvironment(): LearningBoredPrivateBetaEnvironment {
   };
 }
 
+// The pilot offer belongs to the named deployment. The broader safety policy below
+// also protects local builds where the integration alone is enabled.
+export function isLearningBoredPrivateBetaProfile(): boolean {
+  return getPublicEnvironment().deploymentProfile === LEARNINGBORED_PRIVATE_BETA_PROFILE;
+}
+
 /**
  * A specified LearningBored profile fails closed, including misspellings. Production validation
  * separately rejects anything except `private_beta`. The feature flag also locks inherited surfaces

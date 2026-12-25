@@ -57,9 +57,23 @@ beforeEach(() => {
   useSettingsStore.setState({ settings: {} as SystemSettings });
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllEnvs();
+});
 
 describe('LearningBored library presentation isolation', () => {
+  it('explains private beta capture limits and the cost before the first import', () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    render(<LearningBoredLibraryEmptyState onImport={vi.fn()} />);
+    const steps = screen.getByRole('list', { name: 'Make your first Board' });
+    expect(steps.textContent).toContain('supported reflowable EPUB');
+    expect(steps.textContent).toMatch(/Board it.*1 Chalk/u);
+    expect(steps.textContent).toContain('Check the AI explanation against the text.');
+    expect(steps.textContent).toContain('review is free');
+    expect(screen.getByText('You can read PDFs, but passage capture is unavailable.')).toBeTruthy();
+  });
+
   it('walks first-time readers from one passage to a Board before practice', () => {
     const importBook = vi.fn();
     render(<LearningBoredLibraryEmptyState onImport={importBook} />);

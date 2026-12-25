@@ -79,10 +79,23 @@ function renderAccount(
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.unstubAllEnvs();
   useThemeStore.setState({ isDarkMode: false });
 });
 
 describe('LearningBored account Chalk presentation', () => {
+  it('explains the one-time private beta grant while displaying the actual ledger balance', async () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    renderAccount(vi.fn(async () => CREDITS));
+    await screen.findByText('Chalk spent');
+    const chalk = screen.getByRole('region', { name: 'Chalk' }).textContent;
+    expect(chalk).toContain('Each approved adult receives 10 Chalk once for personal study.');
+    expect(chalk).toContain('questions grounded in your passage');
+    expect(chalk).toContain('Review is free.');
+    expect(chalk).toContain('This beta excludes generated illustrations and figure replacement.');
+    expect(screen.getByText('12')).toBeTruthy();
+  });
+
   it('applies the shared selected-presentation theme to the account root', () => {
     useThemeStore.setState({ isDarkMode: true });
     const rendered = renderAccount(vi.fn(async () => CREDITS));

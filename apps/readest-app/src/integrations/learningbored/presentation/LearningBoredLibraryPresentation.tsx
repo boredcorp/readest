@@ -14,6 +14,7 @@ import {
   useLearningBoredLibraryDocuments,
   type LearningBoredLibraryEnrichmentStatus,
 } from '@/integrations/learningbored/library';
+import { isLearningBoredPrivateBetaProfile } from '@/integrations/learningbored/private-beta-policy';
 
 import LearningBoredBrandMark from './LearningBoredBrandMark';
 import { useLearningBoredPresentationTheme, useLearningBoredTranslation } from './context';
@@ -68,6 +69,7 @@ export function LearningBoredLibraryLoadingState() {
 
 export function LearningBoredLibraryEmptyState({ onImport }: LearningBoredLibraryEmptyStateProps) {
   const _ = useLearningBoredTranslation();
+  const privateBeta = isLearningBoredPrivateBetaProfile();
   return (
     <div className={styles['emptyState']}>
       <div className={styles['emptyCopy']}>
@@ -75,10 +77,27 @@ export function LearningBoredLibraryEmptyState({ onImport }: LearningBoredLibrar
         <div>
           <h2>{_('Bring in your first book')}</h2>
           <ol className={styles['firstBoardSteps']} aria-label={_('Make your first Board')}>
-            <li>{_('Open an EPUB and select a passage you find difficult.')}</li>
-            <li>{_('Choose Board it to see the ideas and how they connect.')}</li>
-            <li>{_('Check the explanation against the text, then review when you’re ready.')}</li>
+            {privateBeta ? (
+              <>
+                <li>{_('Select a difficult passage in a supported reflowable EPUB.')}</li>
+                <li>
+                  {_(
+                    'Choose Board it. A structured explanation and grounded questions cost 1 Chalk.',
+                  )}
+                </li>
+                <li>{_('Check the AI explanation against the text. Later review is free.')}</li>
+              </>
+            ) : (
+              <>
+                <li>{_('Open an EPUB and select a passage you find difficult.')}</li>
+                <li>{_('Choose Board it to see the ideas and how they connect.')}</li>
+                <li>
+                  {_('Check the explanation against the text, then review when you’re ready.')}
+                </li>
+              </>
+            )}
           </ol>
+          {privateBeta && <p>{_('You can read PDFs, but passage capture is unavailable.')}</p>}
         </div>
       </div>
       <button type='button' className={styles['importButton']} onClick={onImport}>
