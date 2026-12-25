@@ -1,7 +1,7 @@
 import { getAPIBaseUrl, isWebAppPlatform } from '@/services/environment';
 import { AppService } from '@/types/system';
 import { getUserID } from '@/utils/access';
-import { fetchWithAuth } from '@/utils/fetch';
+import { fetchWithAuth, FetchResponseError } from '@/utils/fetch';
 import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import { buildReaderPermanentStorageKey } from '@/integrations/learningbored/permanent-storage-key';
 import { uploadPrivateReaderFile } from '@/integrations/learningbored/upload-session-client';
@@ -213,14 +213,31 @@ export const deleteFile = async (filePath: string, owner?: string) => {
     }
 
     const fileKey = buildPermanentFileKey(userId, filePath);
-    await fetchWithAuth(
+    const response = await fetchWithAuth(
       `${API_ENDPOINTS.delete}?fileKey=${encodeURIComponent(fileKey)}`,
       {
         method: 'DELETE',
       },
       owner,
     );
+    if (owner) {
+      const { state } = await response.json();
+      if (response.status === 200 && state === 'deleted') return 'deleted' as const;
+      if (response.status === 202 && state === 'cleanup_pending') return 'cleanup_pending' as const;
+      throw new Error('Invalid deletion receipt.');
+    }
+    return undefined;
   } catch (error) {
+    // The owner-scoped API removes the row once cleanup is settled. A retry
+    // after a lost response and an absent optional cover both yield this reply.
+    if (
+      owner &&
+      error instanceof FetchResponseError &&
+      error.status === 404 &&
+      error.message === 'File not found.'
+    ) {
+      return 'deleted' as const;
+    }
     console.error('File deletion failed:', error);
     throw new Error('File deletion failed');
   }
@@ -239,11 +256,15 @@ export interface StorageStats {
   }>;
 }
 
-export const getStorageStats = async (): Promise<StorageStats> => {
+export const getStorageStats = async (owner?: string): Promise<StorageStats> => {
   try {
-    const response = await fetchWithAuth(API_ENDPOINTS.stats, {
-      method: 'GET',
-    });
+    const response = await fetchWithAuth(
+      API_ENDPOINTS.stats,
+      {
+        method: 'GET',
+      },
+      owner,
+    );
 
     return await response.json();
   } catch (error) {
@@ -277,7 +298,10 @@ interface ListFilesResponse {
   totalPages: number;
 }
 
-export const listFiles = async (params?: ListFilesParams): Promise<ListFilesResponse> => {
+export const listFiles = async (
+  params?: ListFilesParams,
+  owner?: string,
+): Promise<ListFilesResponse> => {
   try {
     const queryParams = new URLSearchParams();
 
@@ -292,9 +316,13 @@ export const listFiles = async (params?: ListFilesParams): Promise<ListFilesResp
       ? `${API_ENDPOINTS.list}?${queryParams.toString()}`
       : API_ENDPOINTS.list;
 
-    const response = await fetchWithAuth(url, {
-      method: 'GET',
-    });
+    const response = await fetchWithAuth(
+      url,
+      {
+        method: 'GET',
+      },
+      owner,
+    );
 
     return await response.json();
   } catch (error) {
@@ -305,6 +333,8 @@ export const listFiles = async (params?: ListFilesParams): Promise<ListFilesResp
 
 interface PurgeFilesResult {
   success: string[];
+  pending?: string[];
+  pendingCount?: number;
   failed: Array<{ fileKey: string; error: string }>;
   deletedCount: number;
   failedCount: number;
@@ -313,6 +343,7 @@ interface PurgeFilesResult {
 export const purgeFiles = async (
   filePathsOrKeys: string[],
   isFileKeys = false,
+  owner?: string,
 ): Promise<PurgeFilesResult> => {
   try {
     let fileKeys: string[];
@@ -320,20 +351,24 @@ export const purgeFiles = async (
     if (isFileKeys) {
       fileKeys = filePathsOrKeys;
     } else {
-      const userId = await getUserID();
+      const userId = owner ?? (await getUserID());
       if (!userId) {
         throw new Error('Not authenticated');
       }
       fileKeys = filePathsOrKeys.map((path) => buildPermanentFileKey(userId, path));
     }
 
-    const response = await fetchWithAuth(API_ENDPOINTS.purge, {
-      method: 'DELETE',
-      headers: {
-        'Content-Type': 'application/json',
+    const response = await fetchWithAuth(
+      API_ENDPOINTS.purge,
+      {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ fileKeys }),
       },
-      body: JSON.stringify({ fileKeys }),
-    });
+      owner,
+    );
 
     return await response.json();
   } catch (error) {

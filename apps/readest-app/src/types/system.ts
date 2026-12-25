@@ -1,4 +1,5 @@
 import { SystemSettings } from './settings';
+import type { PrivateRemoval } from '@/integrations/learningbored/cloud-deletion';
 import { Book, BookConfig, BookContent, ImportBookOptions, ViewSettings } from './book';
 import { BookMetadata } from '@/libs/document';
 import type { BookNav } from '@/services/nav';
@@ -129,7 +130,7 @@ export interface AppService {
   deleteImage(texture: CustomTextureInfo): Promise<void>;
   importBook(file: string | File, books: Book[], options?: ImportBookOptions): Promise<Book | null>;
   refreshBookMetadata(book: Book): Promise<boolean>;
-  deleteBook(book: Book, deleteAction: DeleteAction): Promise<void>;
+  deleteBook(book: Book, deleteAction: DeleteAction, removal?: PrivateRemoval): Promise<void>;
   uploadBook(book: Book, onProgress?: ProgressHandler): Promise<void>;
   downloadBook(
     book: Book,

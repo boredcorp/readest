@@ -16,6 +16,7 @@ import { eventDispatcher } from '@/utils/event';
 import { ProgressPayload } from '@/utils/transfer';
 import { throttle } from '@/utils/throttle';
 import { transferManager } from '@/services/transferManager';
+import { removalScope } from '@/integrations/learningbored/cloud-deletion';
 import { getDirPath, getFilename, joinPaths } from '@/utils/path';
 import { parseOpenWithFiles } from '@/helpers/openWith';
 import { isTauriAppPlatform, isWebAppPlatform } from '@/services/environment';
@@ -757,9 +758,13 @@ const LibraryPageContent = ({
       };
 
       try {
+        const scope = removalScope(deleteAction, user?.id);
+        if (scope === 'queue') transferManager.prepareRemoval(book, user?.id);
         // Handle local deletion immediately
         if (deleteAction === 'local' || deleteAction === 'both') {
-          await appService?.deleteBook(book, 'local');
+          if (scope !== 'ordinary')
+            await appService?.deleteBook(book, 'local', { removeLocalCover: true });
+          else await appService?.deleteBook(book, 'local');
           if (deleteAction === 'both') {
             book.deletedAt = Date.now();
             book.downloadedAt = null;
@@ -771,8 +776,8 @@ const LibraryPageContent = ({
         }
 
         // Queue cloud deletion
-        if (deleteAction === 'cloud' || deleteAction === 'both') {
-          const transferId = transferManager.queueDelete(book, 1, true, user?.id);
+        if (scope !== 'device' && (deleteAction === 'cloud' || deleteAction === 'both')) {
+          const transferId = transferManager.queueDelete(book, 1, scope === 'ordinary', user?.id);
           if (!transferId) {
             throw new Error('Failed to queue cloud deletion');
           }
@@ -781,7 +786,12 @@ const LibraryPageContent = ({
         eventDispatcher.dispatch('toast', {
           type: 'info',
           timeout: 1000,
-          message: deletionMessages[deleteAction],
+          message:
+            scope === 'device'
+              ? deletionMessages.local
+              : scope === 'queue'
+                ? _('Cloud removal queued. Check the transfer queue for confirmation.')
+                : deletionMessages[deleteAction],
         });
         return true;
       } catch {

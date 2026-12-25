@@ -1,4 +1,5 @@
 import { SystemSettings } from '@/types/settings';
+import type { PrivateRemoval } from '@/integrations/learningbored/cloud-deletion';
 import {
   AppPlatform,
   AppService,
@@ -231,8 +232,12 @@ export abstract class BaseAppService implements AppService {
     });
   }
 
-  async deleteBook(book: Book, deleteAction: DeleteAction): Promise<void> {
-    return CloudSvc.deleteBook(this.fs, book, deleteAction);
+  async deleteBook(
+    book: Book,
+    deleteAction: DeleteAction,
+    removal?: PrivateRemoval,
+  ): Promise<void> {
+    return CloudSvc.deleteBook(this.fs, book, deleteAction, removal);
   }
 
   async uploadFileToCloud(

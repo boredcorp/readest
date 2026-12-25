@@ -12,6 +12,7 @@ import { DBBook, DBBookConfig, DBBookNote } from '@/types/records';
 import { Book, BookConfig, BookDataRecord, BookNote } from '@/types/book';
 import { navigateToLogin } from '@/utils/nav';
 import { useReaderStore } from '@/store/readerStore';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 
 const transformsFromDB = {
   books: transformBookFromDB,
@@ -76,9 +77,12 @@ export function useSync(bookKey?: string) {
     if (bookKey && !config?.location) return;
     if (lastSyncedAtInited) return;
 
-    const lastSyncedBooksAt = settings.lastSyncedAtBooks ?? 0;
-    const lastSyncedConfigsAt = config?.lastSyncedAtConfig ?? settings.lastSyncedAtConfigs ?? 0;
-    const lastSyncedNotesAt = config?.lastSyncedAtNotes ?? settings.lastSyncedAtNotes ?? 0;
+    // Device settings may belong to a different account. Only per-book cursors
+    // are stored alongside the private library.
+    const shared = getLearningBoredPrivateBetaPolicy().active ? undefined : settings;
+    const lastSyncedBooksAt = shared?.lastSyncedAtBooks ?? 0;
+    const lastSyncedConfigsAt = config?.lastSyncedAtConfig ?? shared?.lastSyncedAtConfigs ?? 0;
+    const lastSyncedNotesAt = config?.lastSyncedAtNotes ?? shared?.lastSyncedAtNotes ?? 0;
     const now = Date.now();
     setLastSyncedAtBooks(
       now - lastSyncedBooksAt > 3 * ONE_DAY_IN_MS ? 0 : lastSyncedBooksAt - ONE_DAY_IN_MS,

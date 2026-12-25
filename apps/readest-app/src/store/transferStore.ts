@@ -1,7 +1,14 @@
 import { create } from 'zustand';
+import type { CloudPart } from '@/integrations/learningbored/cloud-deletion';
 
 export type TransferType = 'upload' | 'download' | 'delete';
-export type TransferStatus = 'pending' | 'in_progress' | 'completed' | 'failed' | 'cancelled';
+export type TransferStatus =
+  | 'pending'
+  | 'in_progress'
+  | 'cleanup_pending'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
 
 export interface TransferItem {
   id: string;
@@ -21,6 +28,7 @@ export interface TransferItem {
   completedAt?: number;
   priority: number; // Lower = higher priority
   isBackground: boolean;
+  remaining?: CloudPart[];
 }
 
 interface TransferState {
@@ -268,7 +276,8 @@ export const useTransferStore = create<TransferState>((set, get) => ({
   getQueueStats: () => {
     const transfers = Object.values(get().transfers);
     return {
-      pending: transfers.filter((t) => t.status === 'pending').length,
+      pending: transfers.filter((t) => t.status === 'pending' || t.status === 'cleanup_pending')
+        .length,
       active: transfers.filter((t) => t.status === 'in_progress').length,
       completed: transfers.filter((t) => t.status === 'completed').length,
       failed: transfers.filter((t) => t.status === 'failed' || t.status === 'cancelled').length,

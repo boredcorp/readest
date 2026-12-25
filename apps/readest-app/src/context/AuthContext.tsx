@@ -14,6 +14,8 @@ import { supabase } from '@/utils/supabase';
 import { transferManager } from '@/services/transferManager';
 import posthog from 'posthog-js';
 import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
+import { restartLibrary, selectLibraryAccount } from '@/integrations/learningbored/library-account';
+import { useTranslation } from '@/hooks/useTranslation';
 
 const privateBetaPolicy = getLearningBoredPrivateBetaPolicy();
 
@@ -28,14 +30,18 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider = ({ children }: { children: ReactNode }) => {
+  const _ = useTranslation();
+  const [library, setLibrary] = useState<'waiting' | 'ready' | 'blocked'>(
+    privateBetaPolicy.active ? 'waiting' : 'ready',
+  );
   const [token, setToken] = useState<string | null>(() => {
-    if (typeof window !== 'undefined') {
+    if (!privateBetaPolicy.active && typeof window !== 'undefined') {
       return localStorage.getItem('token');
     }
     return null;
   });
   const [user, setUser] = useState<User | null>(() => {
-    if (typeof window !== 'undefined') {
+    if (!privateBetaPolicy.active && typeof window !== 'undefined') {
       const userJson = localStorage.getItem('user');
       return userJson ? JSON.parse(userJson) : null;
     }
@@ -46,25 +52,40 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     const syncSession = (
       session: { access_token: string; refresh_token: string; user: User } | null,
     ) => {
-      if (session) {
-        console.log('Syncing session');
-        const { access_token, refresh_token, user } = session;
-        localStorage.setItem('token', access_token);
-        localStorage.setItem('refresh_token', refresh_token);
-        localStorage.setItem('user', JSON.stringify(user));
-        if (privateBetaPolicy.allowTelemetry) {
-          posthog.identify(user.id);
+      const current = selectLibraryAccount(session?.user.id ?? null);
+      try {
+        if (session) {
+          localStorage.setItem('token', session.access_token);
+          localStorage.setItem('refresh_token', session.refresh_token);
+          localStorage.setItem('user', JSON.stringify(session.user));
+        } else {
+          localStorage.removeItem('token');
+          localStorage.removeItem('refresh_token');
+          localStorage.removeItem('user');
         }
-        setToken(access_token);
-        setUser(user);
-      } else {
-        localStorage.removeItem('token');
-        localStorage.removeItem('refresh_token');
-        localStorage.removeItem('user');
+      } catch (error) {
+        if (!privateBetaPolicy.active) throw error;
+        transferManager.setSession(null);
+        setLibrary('blocked');
         setToken(null);
         setUser(null);
+        return;
       }
+      if (!current) {
+        // Retire the entire in-memory library (including delayed imports and timers)
+        // before restoring another account's queue. Never reopen the previous book URL.
+        transferManager.setSession(null);
+        setLibrary('waiting');
+        restartLibrary();
+        return;
+      }
+      if (privateBetaPolicy.allowTelemetry) {
+        if (session) posthog.identify(session.user.id);
+      }
+      setToken(session?.access_token ?? null);
+      setUser(session?.user ?? null);
       transferManager.setSession(session);
+      setLibrary('ready');
     };
     const refreshSession = async () => {
       try {
@@ -91,6 +112,9 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   // context value — without this, login/logout/refresh would be recreated on
   // every render and the memo would always invalidate.
   const login = useCallback((newToken: string, newUser: User) => {
+    // Private sign-in has already called Supabase. Its page callback can arrive
+    // after a refresh or account switch, so only the session listener may publish it.
+    if (privateBetaPolicy.active) return;
     console.log('Logging in');
     setToken(newToken);
     setUser(newUser);
@@ -122,7 +146,16 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     () => ({ token, user, login, logout, refresh }),
     [token, user, login, logout, refresh],
   );
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  if (library === 'blocked') {
+    return (
+      <p role='alert'>
+        {_('Reader could not save your session. Check browser storage and reload.')}
+      </p>
+    );
+  }
+  return (
+    <AuthContext.Provider value={value}>{library === 'ready' && children}</AuthContext.Provider>
+  );
 };
 
 export const useAuth = (): AuthContextType => {

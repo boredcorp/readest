@@ -52,9 +52,14 @@ const LearningBoredSdkClientProvider: React.FC<LearningBoredSdkClientProviderPro
 
     return createLearningBoredSdkClient({
       apiBaseUrl: config.apiBaseUrl,
-      transport: (input, init) => {
+      transport: async (input, init) => {
+        // Token acquisition is asynchronous. Check the actual SDK request at dispatch.
+        if (account && !account.authorizes(new Headers(init?.headers).get('authorization'))) {
+          throw new Error('The active study account changed.');
+        }
+        const response = await resolvedTransport(input, init);
         if (account && !account.isCurrent()) throw new Error('The active study account changed.');
-        return resolvedTransport(input, init);
+        return response;
       },
       ...(getAccessToken ? { getAccessToken } : {}),
       getLocalRenderThemeId,

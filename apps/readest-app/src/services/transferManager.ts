@@ -5,6 +5,11 @@ import { TranslationFunc } from '@/hooks/useTranslation';
 import { ProgressPayload } from '@/utils/transfer';
 import { eventDispatcher } from '@/utils/event';
 import {
+  CloudCleanupPending,
+  type CloudPart,
+  reconcileDeletions,
+} from '@/integrations/learningbored/cloud-deletion';
+import {
   type TransferSession,
   transferOwner,
   updateTransferSession,
@@ -23,6 +28,21 @@ function queueKey() {
 function canQueue(subject?: string) {
   const owner = transferOwner();
   return owner === undefined || (owner !== null && owner === subject);
+}
+
+function canCopy(book: Book, subject?: string) {
+  if (!canQueue(subject)) return false;
+  if (!transferOwner()) return true;
+  return (
+    !book.deletedAt &&
+    !Object.values(useTransferStore.getState().transfers).some(
+      (item) =>
+        item.bookHash === book.hash &&
+        item.type === 'delete' &&
+        item.status !== 'completed' &&
+        item.status !== 'cancelled',
+    )
+  );
 }
 
 interface PersistedQueueData {
@@ -109,7 +129,7 @@ class TransferManager {
   }
 
   queueUpload(book: Book, priority: number = 10, subject?: string): string | null {
-    if (!canQueue(subject)) return null;
+    if (!canCopy(book, subject)) return null;
     if (!this.isReady()) {
       console.warn('TransferManager not initialized');
       return null;
@@ -130,7 +150,7 @@ class TransferManager {
   }
 
   queueDownload(book: Book, priority: number = 10, subject?: string): string | null {
-    if (!canQueue(subject)) return null;
+    if (!canCopy(book, subject)) return null;
     if (!this.isReady()) {
       console.warn('TransferManager not initialized');
       return null;
@@ -168,10 +188,32 @@ class TransferManager {
       return existing.id;
     }
 
+    if (transferOwner()) {
+      this.prepareRemoval(book, subject);
+      const previous = Object.values(store.transfers).find(
+        (item) =>
+          item.bookHash === book.hash && item.type === 'delete' && item.status !== 'completed',
+      );
+      if (previous) {
+        this.retryTransfer(previous.id);
+        return previous.id;
+      }
+    }
     const transferId = store.addTransfer(book.hash, book.title, 'delete', priority, isBackground);
+    if (transferOwner()) this.reconcileQueue(false);
     this.persistQueue();
     this.processQueue();
     return transferId;
+  }
+
+  // Stop conflicting copies before the first local write. The processing
+  // batch waits for any in-flight operations before dispatching deletion.
+  prepareRemoval(book: Book, subject?: string) {
+    if (!canQueue(subject) || !this.isReady()) throw new Error('Cannot queue removal');
+    const store = useTransferStore.getState();
+    for (const copy of [...store.getActiveTransfers(), ...store.getPendingTransfers()]) {
+      if (copy.bookHash === book.hash && copy.type !== 'delete') this.cancelTransfer(copy.id);
+    }
   }
 
   queueBatchUploads(books: Book[], priority: number = 10, subject?: string): string[] {
@@ -233,12 +275,19 @@ class TransferManager {
     }
   }
 
+  private reconcileQueue(discardCopies: boolean) {
+    const transfers = reconcileDeletions(useTransferStore.getState().transfers, discardCopies);
+    if (transfers) useTransferStore.setState({ transfers });
+  }
+
   private async _processQueueInternal(): Promise<void> {
     const store = useTransferStore.getState();
 
     const owner = transferOwner();
     if (owner === null) return;
 
+    // Also reconcile older persisted queues with both actions still pending.
+    if (owner) this.reconcileQueue(true);
     const pending = store.getPendingTransfers();
     const activeCount = store.getActiveTransfers().length;
     const maxConcurrent = store.maxConcurrent;
@@ -261,6 +310,14 @@ class TransferManager {
     if (newStore.getPendingTransfers().length > 0 && !newStore.isQueuePaused) {
       setTimeout(() => this.processQueue(), 100);
     }
+  }
+
+  private saveRemaining(id: string, remaining: CloudPart[]) {
+    const { transfers } = useTransferStore.getState();
+    const current = transfers[id];
+    if (!current) return;
+    useTransferStore.setState({ transfers: { ...transfers, [id]: { ...current, remaining } } });
+    this.persistQueue();
   }
 
   private async executeTransfer(transfer: TransferItem, owner?: string): Promise<void> {
@@ -307,17 +364,41 @@ class TransferManager {
       }
 
       if (stopped()) return;
+      if (owner && transfer.type !== 'delete' && book.deletedAt) {
+        store.removeTransfer(transfer.id);
+        return;
+      }
       if (transfer.type === 'upload') {
         await this.appService.uploadBook(book, progressHandler);
         book.uploadedAt = Date.now();
       } else if (transfer.type === 'download') {
         await this.appService.downloadBook(book, false, false, progressHandler);
         book.downloadedAt = Date.now();
+      } else if (owner && transfer.type === 'delete') {
+        let remaining: CloudPart[] =
+          transfer.remaining ?? (book.uploadedAt ? ['book', 'cover'] : []);
+        // Repeat the local removal after any in-flight download has settled.
+        await this.appService.deleteBook(book, book.deletedAt ? 'both' : 'cloud', {
+          remaining,
+          onConfirmed: (part) => {
+            if (stopped()) return;
+            remaining = remaining.filter((p) => p !== part);
+            this.saveRemaining(transfer.id, remaining);
+          },
+        });
       } else if (transfer.type === 'delete') {
         await this.appService.deleteBook(book, 'cloud');
       }
 
       if (stopped()) return;
+      if (
+        owner &&
+        transfer.type !== 'delete' &&
+        this.getLibrary().find((b) => b.hash === book.hash)?.deletedAt
+      ) {
+        store.removeTransfer(transfer.id);
+        return;
+      }
       await this.updateBook(book);
       if (stopped()) return;
       useTransferStore.getState().setTransferStatus(transfer.id, 'completed');
@@ -344,6 +425,13 @@ class TransferManager {
       const errorMessage = error instanceof Error ? error.message : _('Unknown error');
       const currentStore = useTransferStore.getState();
       const currentTransfer = currentStore.transfers[transfer.id];
+
+      if (owner && error instanceof CloudCleanupPending) {
+        const message = _('Cloud cleanup is pending. Retry in the transfer queue to check again.');
+        currentStore.setTransferStatus(transfer.id, 'cleanup_pending', message);
+        eventDispatcher.dispatch('toast', { type: 'info', message });
+        return;
+      }
 
       if (currentTransfer && currentTransfer.retryCount < currentTransfer.maxRetries) {
         // Schedule retry with exponential backoff

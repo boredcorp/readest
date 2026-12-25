@@ -101,9 +101,8 @@ const TransferItemRow: React.FC<{
               {Math.round(transfer.progress)}% - {formatSpeed(transfer.transferSpeed)}
             </>
           )}
-          {transfer.status === 'pending' && transfer.error && (
-            <span className='text-warning'>{transfer.error}</span>
-          )}
+          {(transfer.status === 'pending' || transfer.status === 'cleanup_pending') &&
+            transfer.error && <span className='text-warning'>{transfer.error}</span>}
           {transfer.status === 'pending' && !transfer.error && _('Waiting...')}
           {transfer.status === 'failed' && (
             <span className='text-error'>{transfer.error || _('Failed')}</span>
@@ -125,7 +124,9 @@ const TransferItemRow: React.FC<{
       </div>
 
       <div className='flex items-center gap-1'>
-        {(transfer.status === 'failed' || transfer.status === 'cancelled') && (
+        {(transfer.status === 'failed' ||
+          transfer.status === 'cancelled' ||
+          transfer.status === 'cleanup_pending') && (
           <button
             onClick={() => onRetry(transfer.id)}
             className='btn btn-ghost btn-sm btn-circle'
@@ -192,7 +193,7 @@ const TransferQueuePanel: React.FC = () => {
     .filter((t) => {
       switch (filter) {
         case 'active':
-          return ['pending', 'in_progress'].includes(t.status);
+          return ['pending', 'in_progress', 'cleanup_pending'].includes(t.status);
         case 'completed':
           return t.status === 'completed';
         case 'failed':
@@ -205,6 +206,7 @@ const TransferQueuePanel: React.FC = () => {
       // Sort by status priority then by createdAt
       const statusOrder: Record<TransferStatus, number> = {
         in_progress: 0,
+        cleanup_pending: 1,
         pending: 1,
         failed: 2,
         cancelled: 3,

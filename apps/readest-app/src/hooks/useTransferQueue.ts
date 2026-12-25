@@ -96,7 +96,8 @@ export function useTransferQueue(libraryLoaded = true, delayInit = 0) {
   const stats = useMemo(() => {
     const transferList = Object.values(transfers);
     return {
-      pending: transferList.filter((t) => t.status === 'pending').length,
+      pending: transferList.filter((t) => t.status === 'pending' || t.status === 'cleanup_pending')
+        .length,
       active: transferList.filter((t) => t.status === 'in_progress').length,
       completed: transferList.filter((t) => t.status === 'completed').length,
       failed: transferList.filter((t) => t.status === 'failed' || t.status === 'cancelled').length,
@@ -105,7 +106,9 @@ export function useTransferQueue(libraryLoaded = true, delayInit = 0) {
   }, [transfers]);
 
   const pendingTransfers = useMemo(() => {
-    return Object.values(transfers).filter((t) => t.status === 'pending');
+    return Object.values(transfers).filter(
+      (t) => t.status === 'pending' || t.status === 'cleanup_pending',
+    );
   }, [transfers]);
 
   const activeTransfers = useMemo(() => {

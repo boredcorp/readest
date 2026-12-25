@@ -7,6 +7,7 @@ import { useThemeStore } from '@/store/themeStore';
 import { useLibraryStore } from '@/store/libraryStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useLibrary } from '@/hooks/useLibrary';
+import { useStorageOwner, useStorageOwnerCheck } from '@/integrations/learningbored/storage-owner';
 import {
   listFiles,
   getStorageStats,
@@ -21,6 +22,13 @@ import Spinner from '@/components/Spinner';
 import Alert from '@/components/Alert';
 
 const StorageManager = () => {
+  const owner = useStorageOwner();
+  if (owner === null) return null;
+  return <StorageInventory key={owner} owner={owner} />;
+};
+
+const StorageInventory = ({ owner }: { owner: string | undefined }) => {
+  const isCurrent = useStorageOwnerCheck(owner);
   const _ = useTranslation();
   const { appService } = useEnv();
   const { libraryLoaded } = useLibrary();
@@ -40,6 +48,7 @@ const StorageManager = () => {
   const [expandedBooks, setExpandedBooks] = useState<Set<string>>(new Set());
 
   const loadFiles = useCallback(async () => {
+    if (!isCurrent()) return;
     setLoading(true);
     try {
       const params: ListFilesParams = {
@@ -53,32 +62,36 @@ const StorageManager = () => {
         params.search = searchQuery.trim();
       }
 
-      const response = await listFiles(params);
+      const response = await listFiles(params, owner);
+      if (!isCurrent()) return;
       setFiles(response.files);
       setTotalPages(response.totalPages);
       setFilesLoaded(true);
     } catch (error) {
+      if (!isCurrent()) return;
       console.error('Failed to load files:', error);
       eventDispatcher.dispatch('toast', {
         type: 'info',
         message: _('Failed to load files'),
       });
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [currentPage, sortBy, sortOrder, searchQuery, _]);
+  }, [currentPage, sortBy, sortOrder, searchQuery, _, owner, isCurrent]);
 
   const loadStats = useCallback(async () => {
+    if (!isCurrent()) return;
     setLoading(true);
     try {
-      const statsData = await getStorageStats();
-      setStats(statsData);
+      const statsData = await getStorageStats(owner);
+      if (isCurrent()) setStats(statsData);
     } catch (error) {
+      if (!isCurrent()) return;
       console.error('Failed to load stats:', error);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, []);
+  }, [owner, isCurrent]);
 
   useEffect(() => {
     loadFiles();
@@ -174,55 +187,65 @@ const StorageManager = () => {
   };
 
   const handleDeleteSelected = async () => {
-    if (selectedFiles.size === 0) return;
+    if (!isCurrent() || selectedFiles.size === 0) return;
     if (!libraryLoaded || !appService) return;
 
     setLoading(true);
     try {
       const fileKeys = Array.from(selectedFiles);
-      const fileRecords = files.filter((f) => selectedFiles.has(f.file_key));
-      const selectedBookHashes = new Set(
-        fileRecords.map((f) => f.book_hash).filter((hash): hash is string => !!hash),
-      );
+      const result = await purgeFiles(fileKeys, true, owner);
+      if (!isCurrent()) return;
 
-      const result = await purgeFiles(fileKeys, true);
-
-      const { library, setLibrary } = useLibraryStore.getState();
-      library
-        .filter((book) => selectedBookHashes.has(book.hash))
-        .forEach((book) => {
-          book.uploadedAt = null;
-          book.updatedAt = Date.now();
-        });
-      setLibrary(library);
-      appService.saveLibraryBooks(library);
-
-      if (result.deletedCount > 0) {
+      const removed = new Set([...result.success, ...(result.pending ?? [])]);
+      if (removed.size) {
+        // A failed book deletion or removing only a cover leaves the book available.
+        const hashes = new Set(
+          files.filter((f) => removed.has(f.file_key) && !isCoverFile(f)).map((f) => f.book_hash),
+        );
+        if (hashes.size) {
+          const { library, setLibrary } = useLibraryStore.getState();
+          const updated = library.map((book) =>
+            hashes.has(book.hash) ? { ...book, uploadedAt: null, updatedAt: Date.now() } : book,
+          );
+          setLibrary(updated);
+          await appService.saveLibraryBooks(updated);
+          if (!isCurrent()) return;
+        }
         await loadFiles();
         await loadStats();
+        if (!isCurrent()) return;
         setSelectedFiles(new Set());
-
+      }
+      if (result.deletedCount > 0) {
         eventDispatcher.dispatch('toast', {
           type: 'info',
           message: _('Deleted {{count}} file(s)', { count: result.deletedCount }),
         });
-
-        if (result.failedCount > 0) {
-          eventDispatcher.dispatch('toast', {
-            type: 'info',
-            message: _('Failed to delete {{count}} file(s)', { count: result.failedCount }),
-          });
-        }
+      }
+      if (result.pendingCount) {
+        eventDispatcher.dispatch('toast', {
+          type: 'info',
+          message: _('Cloud cleanup pending for {{count}} file(s)', { count: result.pendingCount }),
+        });
+      }
+      if (result.failedCount > 0) {
+        eventDispatcher.dispatch('toast', {
+          type: 'info',
+          message: _('Failed to delete {{count}} file(s)', { count: result.failedCount }),
+        });
       }
     } catch (error) {
+      if (!isCurrent()) return;
       console.error('Failed to delete files:', error);
       eventDispatcher.dispatch('toast', {
         type: 'info',
         message: _('Failed to delete files'),
       });
     } finally {
-      setLoading(false);
-      setShowConfirmDelete(false);
+      if (isCurrent()) {
+        setLoading(false);
+        setShowConfirmDelete(false);
+      }
     }
   };
 
@@ -237,6 +260,7 @@ const StorageManager = () => {
 
   useEffect(() => {
     handleSearchChange(searchInput);
+    return handleSearchChange.cancel;
   }, [searchInput, handleSearchChange]);
 
   const formatFileSize = (bytes: number): string => {

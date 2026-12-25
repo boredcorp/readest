@@ -1,6 +1,14 @@
 import { getAccessToken } from './access';
 import { transferToken } from '@/integrations/learningbored/transfer-account';
 
+export class FetchResponseError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
 export const fetchWithTimeout = (url: string, options: RequestInit = {}, timeout = 10000) => {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort('Request timed out'), timeout);
@@ -26,7 +34,7 @@ export const fetchWithAuth = async (url: string, options: RequestInit, transferO
   if (!response.ok) {
     const errorData = await response.json();
     console.error('Error:', errorData.error || response.statusText);
-    throw new Error(errorData.error || 'Request failed');
+    throw new FetchResponseError(response.status, errorData.error || 'Request failed');
   }
 
   return response;

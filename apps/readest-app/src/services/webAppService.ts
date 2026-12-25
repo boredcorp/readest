@@ -6,6 +6,7 @@ import { isSafariBrowser } from '@/utils/ua';
 import { RemoteFile } from '@/utils/file';
 import { isPWA } from './environment';
 import { BaseAppService } from './appService';
+import { libraryDatabaseName } from '@/integrations/learningbored/library-account';
 import {
   DATA_SUBDIR,
   LOCAL_BOOKS_SUBDIR,
@@ -35,9 +36,11 @@ const resolvePath = (path: string, base: BaseDir): ResolvedPath => {
 const dbName = 'AppFileSystem';
 const dbVersion = 1;
 
-async function openIndexedDB(): Promise<IDBDatabase> {
+async function openIndexedDB(path: string): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(dbName, dbVersion);
+    // Downloads also pass fully resolved book paths with base 'None'.
+    const books = path === LOCAL_BOOKS_SUBDIR || path.startsWith(LOCAL_BOOKS_SUBDIR + '/');
+    const request = indexedDB.open(books ? libraryDatabaseName(dbName) : dbName, dbVersion);
 
     request.onupgradeneeded = () => {
       const db = request.result;
@@ -87,7 +90,7 @@ const indexedDBFileSystem: FileSystem = {
   },
   async copyFile(srcPath: string, dstPath: string, base: BaseDir) {
     const { fp } = this.resolvePath(dstPath, base);
-    const db = await openIndexedDB();
+    const db = await openIndexedDB(fp);
 
     return new Promise<void>((resolve, reject) => {
       const transaction = db.transaction('files', 'readwrite');
@@ -109,7 +112,7 @@ const indexedDBFileSystem: FileSystem = {
   },
   async readFile(path: string, base: BaseDir, mode: 'text' | 'binary') {
     const { fp } = this.resolvePath(path, base);
-    const db = await openIndexedDB();
+    const db = await openIndexedDB(fp);
 
     return new Promise<string | ArrayBuffer>((resolve, reject) => {
       const transaction = db.transaction('files', 'readonly');
@@ -142,7 +145,7 @@ const indexedDBFileSystem: FileSystem = {
   },
   async writeFile(path: string, base: BaseDir, content: string | ArrayBuffer | File) {
     const { fp } = this.resolvePath(path, base);
-    const db = await openIndexedDB();
+    const db = await openIndexedDB(fp);
 
     if (content instanceof File) {
       content = await content.arrayBuffer();
@@ -159,7 +162,7 @@ const indexedDBFileSystem: FileSystem = {
   },
   async removeFile(path: string, base: BaseDir) {
     const { fp } = this.resolvePath(path, base);
-    const db = await openIndexedDB();
+    const db = await openIndexedDB(fp);
 
     return new Promise<void>((resolve, reject) => {
       const transaction = db.transaction('files', 'readwrite');
@@ -176,7 +179,7 @@ const indexedDBFileSystem: FileSystem = {
   },
   async removeDir(path: string, base: BaseDir) {
     const { fp } = this.resolvePath(path, base);
-    const db = await openIndexedDB();
+    const db = await openIndexedDB(fp);
 
     return new Promise<void>((resolve, reject) => {
       const transaction = db.transaction('files', 'readwrite');
@@ -199,7 +202,7 @@ const indexedDBFileSystem: FileSystem = {
   async readDir(path: string, base: BaseDir) {
     const { fp } = this.resolvePath(path, base);
     const prefix = fp.endsWith('/') ? fp : `${fp}/`;
-    const db = await openIndexedDB();
+    const db = await openIndexedDB(fp);
 
     return new Promise<FileItem[]>((resolve, reject) => {
       const transaction = db.transaction('files', 'readonly');
@@ -230,7 +233,7 @@ const indexedDBFileSystem: FileSystem = {
   },
   async exists(path: string, base: BaseDir) {
     const { fp } = this.resolvePath(path, base);
-    const db = await openIndexedDB();
+    const db = await openIndexedDB(fp);
 
     return new Promise<boolean>((resolve, reject) => {
       const transaction = db.transaction('files', 'readonly');
@@ -243,7 +246,7 @@ const indexedDBFileSystem: FileSystem = {
   },
   async stats(path: string, base: BaseDir) {
     const { fp } = this.resolvePath(path, base);
-    const db = await openIndexedDB();
+    const db = await openIndexedDB(fp);
 
     return new Promise((resolve, reject) => {
       const transaction = db.transaction('files', 'readonly');

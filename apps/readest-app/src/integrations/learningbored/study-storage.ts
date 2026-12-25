@@ -63,13 +63,20 @@ export interface StudyAccount {
 
 export const StudyAccountContext = createContext<StudyAccount | null>(null);
 
+type AuthenticatedStudyAccount = StudyAccount & {
+  authorizes: (authorization: string | null) => boolean;
+};
+
 export function useStudyAccount(auth?: StudyAuth) {
-  const [account, setAccount] = useState<StudyAccount | null>(null);
+  const [account, setAccount] = useState<AuthenticatedStudyAccount | null>(null);
   const revision = useRef(0);
   useEffect(() => {
     if (!auth || !isLearningBoredPrivateBetaProfile()) return;
     let active: string | null | undefined;
-    const changeAccount = (subject: string | null) => {
+    let token: string | null = null;
+    const changeAccount = (subject: string | null, credential: string | null = null) => {
+      // Rotate the in-memory credential without remounting this learner's study panels.
+      token = credential;
       if (subject === active) return;
       clearOtherCaptures(subject, active);
       active = subject;
@@ -78,20 +85,32 @@ export function useStudyAccount(auth?: StudyAuth) {
         setAccount(null);
         return;
       }
-      // Only Supabase establishes the owner. The Reader's mirrored user can veto a
-      // stale operation while a cross-tab identity change is still being delivered.
+      // Supabase establishes the pair. The two browser mirrors are written separately
+      // and can only veto an operation, including during a cross-tab transition.
       const isCurrent = () => {
-        if (revision.current !== current) return false;
+        if (revision.current !== current || !token) return false;
         try {
-          return JSON.parse(localStorage.getItem('user') ?? 'null')?.id === subject;
+          return (
+            localStorage.getItem('token') === token &&
+            JSON.parse(localStorage.getItem('user') ?? 'null')?.id === subject
+          );
         } catch {
           return false;
         }
       };
-      setAccount({ revision: current, storage: createStudyStorage(subject, isCurrent), isCurrent });
+      setAccount({
+        revision: current,
+        storage: createStudyStorage(subject, isCurrent),
+        isCurrent,
+        authorizes: (authorization) => isCurrent() && authorization === `Bearer ${token}`,
+      });
     };
     const { data } = auth.onAuthStateChange((event, session) => {
-      changeAccount(event === 'SIGNED_OUT' ? null : session?.user.id || null);
+      if (event === 'SIGNED_OUT' || !session?.user.id || !session.access_token?.trim()) {
+        changeAccount(null);
+      } else {
+        changeAccount(session.user.id, session.access_token);
+      }
     });
     const onStorage = (event: StorageEvent) => {
       if (!active) return;
@@ -107,6 +126,7 @@ export function useStudyAccount(auth?: StudyAuth) {
     window.addEventListener('storage', onStorage);
     return () => {
       ++revision.current;
+      token = null;
       window.removeEventListener('storage', onStorage);
       data.subscription.unsubscribe();
     };

@@ -1,5 +1,6 @@
 import { createHash, webcrypto } from 'node:crypto';
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { useContext } from 'react';
+import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LearningBoredFetch, MiuraBoardThemeId } from '@learningbored/sdk';
 
@@ -36,6 +37,8 @@ vi.mock('@/store/readerStore', () => ({
 import { publishLearningBoredCapture } from '@/integrations/learningbored/bridge';
 import LearningBoredPanelHost from '@/integrations/learningbored/LearningBoredPanelHost';
 import LearningBoredSdkClientProvider from '@/integrations/learningbored/LearningBoredSdkClientProvider';
+import { useLearningBoredClient } from '@/integrations/learningbored/LearningBoredClientContext';
+import { StudyAccountContext, type StudyAuth } from '@/integrations/learningbored/study-storage';
 import { useLearningBoredTranslation } from '@/integrations/learningbored/presentation/context';
 import {
   createLearningBoredSdkClient,
@@ -213,6 +216,118 @@ function TranslationProbe() {
   const translate = useLearningBoredTranslation();
   return <span>{translate('Board it')}</span>;
 }
+
+describe('private study session', () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllEnvs();
+    localStorage.clear();
+  });
+
+  function privateSession() {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_ENABLED', 'true');
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_API_BASE_URL', 'https://api.example.test');
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    type Listener = (
+      event: string,
+      session: { user: { id: string }; access_token: string } | null,
+    ) => void;
+    let notify: Listener = vi.fn();
+    const auth = {
+      onAuthStateChange: (listener: Listener) => {
+        notify = listener;
+        return { data: { subscription: { unsubscribe: vi.fn() } } };
+      },
+    } as unknown as StudyAuth;
+    const transport = vi.fn<LearningBoredFetch>(async () => jsonResponse({ documents: [] }));
+    const getAccessToken = vi.fn(async () => localStorage.getItem('token'));
+    const { result } = renderHook(
+      () => ({ client: useLearningBoredClient(), account: useContext(StudyAccountContext) }),
+      {
+        wrapper: ({ children }) => (
+          <LearningBoredSdkClientProvider
+            auth={auth}
+            getAccessToken={getAccessToken}
+            transport={transport}
+          >
+            {children}
+          </LearningBoredSdkClientProvider>
+        ),
+      },
+    );
+    function session(id: string, token: string, event = 'SIGNED_IN') {
+      localStorage.setItem('user', JSON.stringify({ id }));
+      localStorage.setItem('token', token);
+      act(() => notify(event, { user: { id }, access_token: token }));
+    }
+    return { result, transport, getAccessToken, session };
+  }
+
+  it('refuses missing session credentials and never falls back to cookies', async () => {
+    const { result, session, getAccessToken, transport } = privateSession();
+    expect(result.current.client).toBeNull();
+    session('a', '');
+    expect(result.current.client).toBeNull();
+    session('a', 'session-a');
+    getAccessToken.mockResolvedValueOnce(null);
+    await expect(result.current.client!.listDocuments()).rejects.toThrow();
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it('blocks recovery and dispatch during a token-only cross-tab change before the user mirror updates', async () => {
+    const { result, session, transport } = privateSession();
+    session('a', 'session-a');
+    const { client, account } = result.current;
+    localStorage.setItem('token', 'session-b');
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'token', newValue: 'session-b' }));
+    });
+    await expect(client!.listDocuments()).rejects.toThrow();
+    expect(transport).not.toHaveBeenCalled();
+    expect(account!.isCurrent()).toBe(false);
+    expect(() => account!.storage.setItem('draft', 'example')).toThrow();
+  });
+
+  it('checks the actual outgoing bearer even if both mirrors agree again', async () => {
+    const { result, session, getAccessToken, transport } = privateSession();
+    session('a', 'session-a');
+    getAccessToken.mockResolvedValueOnce('session-b');
+    await expect(result.current.client!.listDocuments()).rejects.toThrow();
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it('rotates credentials for the same owner without losing the account or draft', async () => {
+    const { result, session, transport } = privateSession();
+    session('a', 'session-a');
+    const { client, account } = result.current;
+    account!.storage.setItem('draft', 'example');
+    session('a', 'refreshed-a', 'TOKEN_REFRESHED');
+    expect(result.current.account).toBe(account);
+    expect(account!.storage.getItem('draft')).toBe('example');
+    await expect(client!.listDocuments()).resolves.toEqual({ documents: [] });
+    expect(new Headers(transport.mock.calls[0]?.[1]?.headers).get('authorization')).toBe(
+      'Bearer refreshed-a',
+    );
+    expect(JSON.stringify(account)).not.toContain('refreshed-a');
+  });
+
+  it('drops a response that arrives after the owner has changed', async () => {
+    const { result, session, transport } = privateSession();
+    session('a', 'session-a');
+    let finish!: (response: Response) => void;
+    transport.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const pending = result.current.client!.listDocuments();
+    await waitFor(() => expect(transport).toHaveBeenCalledOnce());
+    session('b', 'session-b');
+    finish(jsonResponse({ documents: [] }));
+    await expect(pending).rejects.toThrow();
+  });
+});
 
 describe('LearningBored SDK Reader adapter', () => {
   beforeEach(() => {

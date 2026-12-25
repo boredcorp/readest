@@ -80,7 +80,10 @@ describe('LearningBored panel host', () => {
 
   function privateReader(client: LearningBoredClient | null = null) {
     vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
-    type Listener = (event: string, session: { user: { id: string } } | null) => void;
+    type Listener = (
+      event: string,
+      session: { user: { id: string }; access_token: string } | null,
+    ) => void;
     let listener: Listener = vi.fn();
     const auth = {
       onAuthStateChange: (callback: Listener) => {
@@ -97,9 +100,15 @@ describe('LearningBored panel host', () => {
       ...rendered,
       setAccount(id: string | null) {
         act(() => {
-          if (id) localStorage.setItem('user', JSON.stringify({ id }));
-          else localStorage.removeItem('user');
-          listener(id ? 'SIGNED_IN' : 'SIGNED_OUT', id ? { user: { id } } : null);
+          if (id) {
+            localStorage.setItem('user', JSON.stringify({ id }));
+            localStorage.setItem('token', 'token-' + id);
+            listener('SIGNED_IN', { user: { id }, access_token: 'token-' + id });
+          } else {
+            localStorage.removeItem('user');
+            localStorage.removeItem('token');
+            listener('SIGNED_OUT', null);
+          }
         });
       },
     };

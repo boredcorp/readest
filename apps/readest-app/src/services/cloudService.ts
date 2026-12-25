@@ -16,17 +16,22 @@ import {
 import { ClosableFile } from '@/utils/file';
 import { ProgressHandler } from '@/utils/transfer';
 import { requireTransferOwner } from '@/integrations/learningbored/transfer-account';
+import {
+  removeCloudCopies,
+  type PrivateRemoval,
+} from '@/integrations/learningbored/cloud-deletion';
 import { CLOUD_BOOKS_SUBDIR } from './constants';
 
 export async function deleteBook(
   fs: FileSystem,
   book: Book,
   deleteAction: DeleteAction,
+  removal?: PrivateRemoval,
 ): Promise<void> {
   const owner = deleteAction === 'local' ? undefined : requireTransferOwner();
   if (deleteAction === 'local' || deleteAction === 'both') {
     const localDeleteFps =
-      deleteAction === 'local'
+      deleteAction === 'local' && !removal?.removeLocalCover
         ? [getLocalBookFilename(book)]
         : [getLocalBookFilename(book), getCoverFilename(book)];
     for (const fp of localDeleteFps) {
@@ -37,20 +42,28 @@ export async function deleteBook(
     if (deleteAction === 'local') {
       book.downloadedAt = null;
     } else {
-      book.deletedAt = Date.now();
+      book.deletedAt = owner && book.deletedAt ? book.deletedAt : Date.now();
       book.downloadedAt = null;
       book.coverDownloadedAt = null;
     }
   }
-  if ((deleteAction === 'cloud' || deleteAction === 'both') && book.uploadedAt) {
+  if (owner && (book.uploadedAt || removal?.remaining?.length)) {
+    await removeCloudCopies(
+      owner,
+      (part) => {
+        const fp = part === 'book' ? getRemoteBookFilename(book) : getCoverFilename(book);
+        return deleteCloudFile(`${CLOUD_BOOKS_SUBDIR}/${fp}`, owner);
+      },
+      removal,
+    );
+    book.uploadedAt = null;
+  } else if ((deleteAction === 'cloud' || deleteAction === 'both') && book.uploadedAt) {
     const fps = [getRemoteBookFilename(book), getCoverFilename(book)];
     for (const fp of fps) {
       const cfp = `${CLOUD_BOOKS_SUBDIR}/${fp}`;
       try {
-        if (owner) await deleteCloudFile(cfp, owner);
-        else deleteCloudFile(cfp);
+        deleteCloudFile(cfp);
       } catch (error) {
-        if (owner) throw error;
         console.log('Failed to delete uploaded file:', error);
       }
     }
@@ -87,6 +100,7 @@ export async function uploadBook(
   onProgress?: ProgressHandler,
 ): Promise<void> {
   const owner = requireTransferOwner();
+  if (owner && book.deletedAt) throw new Error('Book removed');
   let uploaded = false;
   const completedFiles = { count: 0 };
   let toUploadFpCount = 0;
@@ -104,6 +118,7 @@ export async function uploadBook(
     bookFileExist = true;
   }
 
+  if (owner && !bookFileExist) throw new Error('Book file not uploaded');
   const handleProgress = createProgressHandler(toUploadFpCount, completedFiles, onProgress);
 
   const send = async (lfp: string, remote: string) => {
