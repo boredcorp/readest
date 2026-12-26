@@ -16,8 +16,28 @@ const corsOptions = {
   'Access-Control-Max-Age': '86400',
 };
 
+// These inherited integrations are outside StoryBored's Reader beta.
+const disabledApiFamilies = [
+  '/api/ai',
+  '/api/apple',
+  '/api/deepl',
+  '/api/google',
+  '/api/hardcover',
+  '/api/kosync',
+  '/api/metadata',
+  '/api/opds',
+  '/api/tts',
+];
+
 export function middleware(request: NextRequest) {
-  const isApi = request.nextUrl.pathname.startsWith('/api/');
+  const { pathname } = request.nextUrl;
+  if (
+    disabledApiFamilies.some((family) => pathname === family || pathname.startsWith(`${family}/`))
+  ) {
+    return new NextResponse(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
+  }
+
+  const isApi = pathname.startsWith('/api/');
 
   if (isApi) {
     const origin = request.headers.get('origin') ?? '';

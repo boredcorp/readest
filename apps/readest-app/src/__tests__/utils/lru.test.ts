@@ -73,6 +73,16 @@ describe('LRUCache', () => {
   });
 
   describe('eviction', () => {
+    test.each([0, '', false, undefined, null, NaN])('evicts a falsy key %s', (key) => {
+      const onEvict = vi.fn();
+      const cache = new LRUCache<unknown, string>(1, onEvict);
+      cache.set(key, 'old');
+      cache.set('next', 'new');
+
+      expect(cache.entries()).toEqual([['next', 'new']]);
+      expect(onEvict).toHaveBeenCalledExactlyOnceWith(key, 'old');
+    });
+
     test('evicts oldest entry when capacity exceeded', () => {
       const cache = new LRUCache<string, number>(2);
       cache.set('a', 1);

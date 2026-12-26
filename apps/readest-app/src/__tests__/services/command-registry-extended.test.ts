@@ -187,6 +187,39 @@ describe('buildCommandRegistry', () => {
   });
 });
 
+describe('Allow JavaScript command', () => {
+  const id = 'settings.control.allowJavascript';
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it.each(['web', undefined])('omits the hidden setting on platform %s', (platform) => {
+    vi.stubEnv('NEXT_PUBLIC_APP_PLATFORM', platform);
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) =>
+        key === 'recentCommands' ? JSON.stringify([id, 'action.reload']) : null,
+    });
+    const items = buildCommandRegistry(createMockOptions());
+
+    const results = searchCommands('Allow JavaScript', items);
+    expect(results.map(({ item }) => item.id)).not.toContain(id);
+    expect(getRecentCommands(items).map((item) => item.id)).toEqual(['action.reload']);
+  });
+
+  it.each([true, false])('opens the Tauri setting with isDesktop=%s', (isDesktop) => {
+    vi.stubEnv('NEXT_PUBLIC_APP_PLATFORM', 'tauri');
+    const options = createMockOptions({ isDesktop });
+    const items = buildCommandRegistry(options);
+    const command = searchCommands('Allow JavaScript', items).find(({ item }) => item.id === id);
+
+    expect(command).toBeDefined();
+    command!.item.action();
+    expect(options.openSettingsPanel).toHaveBeenCalledExactlyOnceWith('Control', id);
+  });
+});
+
 describe('searchCommands', () => {
   let items: CommandItem[];
 

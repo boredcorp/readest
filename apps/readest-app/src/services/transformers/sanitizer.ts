@@ -1,4 +1,5 @@
 import DOMPurify from 'dompurify';
+import { canRunEmbeddedBookScripts, isTauriAppPlatform } from '@/services/environment';
 import type { Transformer } from './types';
 // import { diff } from '@/utils/diff';
 
@@ -10,8 +11,7 @@ export const sanitizerTransformer: Transformer = {
   name: 'sanitizer',
 
   transform: async (ctx) => {
-    const allowScript = ctx.viewSettings.allowScript;
-    if (allowScript) return ctx.content;
+    if (canRunEmbeddedBookScripts(ctx.viewSettings.allowScript)) return ctx.content;
 
     const result = ctx.content.replaceAll('&nbsp;', '&#160;');
 
@@ -43,6 +43,21 @@ export const sanitizerTransformer: Transformer = {
       },
       RETURN_DOM: true,
     });
+
+    if (!isTauriAppPlatform()) {
+      if (!(sanitized instanceof Element) || !sanitized.ownerDocument) {
+        throw new TypeError('Sanitized chapter has no document element');
+      }
+      const { ownerDocument } = sanitized;
+      const xhtmlNamespace = 'http://www.w3.org/1999/xhtml';
+      const head =
+        sanitized.querySelector('head') ?? ownerDocument.createElementNS(xhtmlNamespace, 'head');
+      if (!head.parentElement) sanitized.prepend(head);
+      const policy = ownerDocument.createElementNS(xhtmlNamespace, 'meta');
+      policy.setAttribute('http-equiv', 'Content-Security-Policy');
+      policy.setAttribute('content', "script-src 'none'");
+      head.prepend(policy);
+    }
 
     const serializer = new XMLSerializer();
     let serialized = serializer.serializeToString(sanitized);

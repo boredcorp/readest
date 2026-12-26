@@ -80,8 +80,11 @@ export const validateAndNormalizeDate = (dateInput: string): ValidationResult<st
       date = new Date(cleaned);
     }
 
-    // Check if date is valid
-    if (isNaN(date.getTime())) {
+    // Date silently rolls a day past the end of the month into the next month.
+    if (
+      isNaN(date.getTime()) ||
+      (cleaned.length === 10 && date.toISOString().slice(0, 10) !== cleaned)
+    ) {
       return {
         isValid: false,
         value: null,

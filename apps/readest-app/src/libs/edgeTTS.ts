@@ -285,7 +285,6 @@ export type EDGE_TTS_PROTOCOL = 'wss' | 'https';
 
 export class EdgeSpeechTTS {
   static voices = genVoiceList(EDGE_TTS_VOICES);
-  private static audioCache = new LRUCache<string, Blob>(200);
   private static audioUrlCache = new LRUCache<string, string>(200, (_, url) => {
     if (url.startsWith('blob:')) {
       URL.revokeObjectURL(url);
@@ -649,7 +648,6 @@ export class EdgeSpeechTTS {
       const arrayBuffer = await res.arrayBuffer();
       const blob = new Blob([arrayBuffer], { type: 'audio/mpeg' });
       const objectUrl = URL.createObjectURL(blob);
-      EdgeSpeechTTS.audioCache.set(cacheKey, blob);
       EdgeSpeechTTS.audioUrlCache.set(cacheKey, objectUrl);
       return objectUrl;
     } catch (error) {

@@ -615,17 +615,40 @@ describe('sanitizerTransformer', () => {
     ({ sanitizerTransformer } = await import('@/services/transformers/sanitizer'));
   });
 
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   test('has the correct name', () => {
     expect(sanitizerTransformer.name).toBe('sanitizer');
   });
 
-  test('returns content unchanged when allowScript is true', async () => {
-    const html = '<html><body><script>alert("xss")</script><p>Hello</p></body></html>';
+  test('honors the script preference in Tauri', async () => {
+    vi.stubEnv('NEXT_PUBLIC_APP_PLATFORM', 'tauri');
+    const html =
+      '<html><body><script type="application/json">{}</script><p>Hello</p></body></html>';
     const settings = { allowScript: true } as ViewSettings;
     const result = await sanitizerTransformer.transform(
       makeCtx({ content: html, viewSettings: settings }),
     );
     expect(result).toBe(html);
+  });
+
+  test.each(['web', undefined])('ignores a saved script preference in %s', async (platform) => {
+    vi.stubEnv('NEXT_PUBLIC_APP_PLATFORM', platform);
+    const html =
+      '<html><body><script type="application/json">{}</script><p>Hello</p></body></html>';
+    const settings = { allowScript: true } as ViewSettings;
+    const result = await sanitizerTransformer.transform(
+      makeCtx({ content: html, viewSettings: settings }),
+    );
+    expect(result).not.toContain('<script');
+    const head = new DOMParser()
+      .parseFromString(result, 'application/xhtml+xml')
+      .querySelector('head');
+    expect(head?.firstElementChild?.getAttribute('http-equiv')).toBe('Content-Security-Policy');
+    expect(head?.firstElementChild?.getAttribute('content')).toBe("script-src 'none'");
+    expect(result).toContain('<p>Hello</p>');
   });
 
   test('sanitizes content when allowScript is false', async () => {
