@@ -1532,6 +1532,130 @@ describe('LearningBored reader result panel', () => {
     expect(document.activeElement).toBe(replaceButton);
   });
 
+  async function openReport(board = createBoard(), redraw = board) {
+    vi.useFakeTimers();
+    const client = createClient({
+      getGeneration: vi.fn(async () => ({
+        id: 'generation-1',
+        status: 'completed' as const,
+        boardId: board.id,
+        board,
+      })),
+      rerenderBoard: vi.fn(async () => redraw),
+    });
+    renderPanel({ client });
+    await advancePoll();
+    fireEvent.click(screen.getByRole('button', { name: 'Report' }));
+    return client;
+  }
+
+  const reportTarget = () =>
+    screen.getByRole('combobox', { name: 'Which part of the Board?' }) as HTMLSelectElement;
+
+  it.each([
+    ['node-1', 'From your passage', 'Core signal', 'factually_wrong'],
+    ['node-2', 'Added help', 'Helpful bridge', 'scaffold_wrong'],
+  ])(
+    'reports %s by ID without copying claim text or provenance',
+    async (nodeId, marker, label, category) => {
+      const client = await openReport();
+      const target = reportTarget();
+      expect(target.value).toBe('');
+      fireEvent.change(target, { target: { value: nodeId } });
+      expect(target.selectedOptions[0]?.textContent).toContain(marker);
+      expect(target.selectedOptions[0]?.textContent).toContain(label);
+      const description = createBoard().outline.find((item) => item.id === nodeId)!.description;
+      expect(
+        document.getElementById(target.getAttribute('aria-describedby')!)?.textContent,
+      ).toContain(description);
+      fireEvent.change(screen.getByLabelText('What needs attention?'), {
+        target: { value: category },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Send report' }));
+      await flushProjectionEffects();
+      expect(client.submitFeedback).toHaveBeenCalledExactlyOnceWith({
+        generationId: 'generation-1',
+        boardId: 'board-1',
+        nodeId,
+        category,
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Report' }));
+      expect(reportTarget().value).toBe('');
+    },
+  );
+
+  it('excludes hidden help and synthetic outline entries, retaining general feedback and explicit comments', async () => {
+    const board = createBoard();
+    board.outline.push(
+      { ...board.outline[0]!, id: 'node-3', kind: 'figure', label: 'Signal diagram' },
+      { ...board.outline[0]!, id: 'group:1', kind: 'group' },
+      { ...board.outline[0]!, id: 'relationship:1', kind: 'relationship' },
+    );
+    const client = await openReport(board);
+    fireEvent.change(reportTarget(), { target: { value: 'node-2' } });
+    const toggle = screen.getByRole('checkbox', { name: 'Added help' });
+    fireEvent.click(toggle);
+    expect(Array.from(reportTarget().options, (option) => option.value)).toEqual([
+      '',
+      'node-1',
+      'node-3',
+    ]);
+    expect(reportTarget().value).toBe('');
+    fireEvent.click(toggle);
+    expect(reportTarget().value).toBe('');
+    fireEvent.change(screen.getByLabelText('Details (optional)'), {
+      target: { value: '  My own note  ' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Send report' }));
+    await flushProjectionEffects();
+    expect(client.submitFeedback).toHaveBeenCalledExactlyOnceWith({
+      generationId: 'generation-1',
+      boardId: 'board-1',
+      category: 'factually_wrong',
+      comment: 'My own note',
+    });
+  });
+
+  it('does not carry a selection or private details across Boards with reused node IDs', async () => {
+    const replacement = createBoard({
+      id: 'board-2',
+      kind: 'concept_map',
+      title: 'Replacement Board',
+    });
+    const client = await openReport(createBoard(), replacement);
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    vi.mocked(client.submitFeedback).mockReturnValueOnce(pending);
+    fireEvent.change(reportTarget(), { target: { value: 'node-1' } });
+    fireEvent.change(screen.getByLabelText('Details (optional)'), {
+      target: { value: 'Earlier Board only' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Send report' }));
+    expect(client.submitFeedback).toHaveBeenCalledExactlyOnceWith({
+      generationId: 'generation-1',
+      boardId: 'board-1',
+      nodeId: 'node-1',
+      category: 'factually_wrong',
+      comment: 'Earlier Board only',
+    });
+    fireEvent.change(screen.getByLabelText('Board shape'), { target: { value: 'concept_map' } });
+    await flushProjectionEffects();
+    expect(screen.getByRole('heading', { name: replacement.title })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Report' }).getAttribute('aria-expanded')).toBe(
+      'false',
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Report' }));
+    await act(async () => {
+      finish();
+      await pending;
+    });
+    expect(screen.queryByText('Thanks — your feedback was recorded.')).toBeNull();
+    expect(reportTarget().value).toBe('');
+    expect((screen.getByLabelText('Details (optional)') as HTMLTextAreaElement).value).toBe('');
+  });
+
   it('keeps feedback single-flight while a theme projection commits', async () => {
     vi.useFakeTimers();
     const board = createBoard();

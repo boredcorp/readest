@@ -682,6 +682,15 @@
   gap: var(--lb-space-3);
 }
 
+.reportForm {
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+
+.reportForm .select {
+  min-width: 0;
+}
+
 .replacementStatus {
   display: flex;
   align-items: flex-start;

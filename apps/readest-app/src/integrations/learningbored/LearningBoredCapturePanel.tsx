@@ -375,10 +375,13 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
   const presentationTheme = useLearningBoredPresentationTheme();
   const structuralOnly = isLearningBoredPrivateBetaProfile();
   const [machine, dispatch] = useReducer(panelMachineReducer, session, createInitialMachineState);
-  const [reportOpen, setReportOpen] = useState(false);
+  const [reportBoardId, setReportBoardId] = useState<string | null>(null);
+  const reportOpen = reportBoardId !== null && reportBoardId === machine.board?.id;
   const [reportCategory, setReportCategory] =
     useState<LearningBoredFeedbackCategory>('factually_wrong');
   const [reportComment, setReportComment] = useState('');
+  const [reportNodeId, setReportNodeId] = useState('');
+  const reportDescriptionId = useId();
   const [themeRefreshRevision, setThemeRefreshRevision] = useState(0);
   const [themeRefreshError, setThemeRefreshError] = useState<string | null>(null);
   const [figureRegenerationDraft, setFigureRegenerationDraft] =
@@ -399,7 +402,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
   const projectionRequestRef = useRef(0);
   const kindRerenderRequestRef = useRef(0);
   const themeRefreshFailuresRef = useRef({ theme: presentationTheme, count: 0 });
-  const feedbackInFlightRef = useRef(false);
+  const feedbackInFlightRef = useRef<symbol | null>(null);
   const figureReplacementTriggerRef = useRef<HTMLButtonElement | null>(null);
   const figureReplacementFocusReturnPendingRef = useRef(false);
   const reportCategoryRef = useRef<HTMLSelectElement>(null);
@@ -743,6 +746,29 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     if (reportOpen) reportCategoryRef.current?.focus();
   }, [reportOpen]);
 
+  useEffect(() => {
+    // Node IDs are local to a Board. Retire the draft and any late response together.
+    feedbackInFlightRef.current = null;
+    setFeedbackSubmitting(false);
+    setFeedbackMessage(null);
+    setFeedbackError(null);
+    setReportBoardId(null);
+    setReportComment('');
+    setReportNodeId('');
+    setReportCategory('factually_wrong');
+  }, [machine.board?.id, machine.generation?.id]);
+
+  // Only content and figure entries have canonical Board node IDs.
+  const reportTargets = machine.board?.outline.filter(
+    (item) =>
+      (item.kind === 'content' || item.kind === 'figure') &&
+      (showScaffold || item.provenance !== 'scaffold'),
+  );
+  const reportTarget = reportTargets?.find((item) => item.id === reportNodeId);
+  useEffect(() => {
+    if (reportNodeId && !reportTarget) setReportNodeId('');
+  }, [reportNodeId, reportTarget]);
+
   const handleCancel = async () => {
     const generationId = machine.generation?.id;
     if (!client || !generationId) return;
@@ -875,28 +901,34 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
   };
 
   const sendFeedback = async (category: LearningBoredFeedbackCategory, comment?: string) => {
-    if (!client || !machine.generation?.id || feedbackInFlightRef.current) return;
-    feedbackInFlightRef.current = true;
+    if (!client || !machine.generation?.id || !machine.board || feedbackInFlightRef.current) return;
+    if (reportNodeId && !reportTarget) return;
+    const request = Symbol();
+    feedbackInFlightRef.current = request;
     setFeedbackSubmitting(true);
     setFeedbackError(null);
     setFeedbackMessage(null);
     try {
       await client.submitFeedback({
         generationId: machine.generation.id,
-        ...(machine.board?.id || session.boardId
-          ? { boardId: machine.board?.id ?? session.boardId ?? undefined }
-          : {}),
+        boardId: machine.board.id,
+        ...(reportTarget ? { nodeId: reportTarget.id } : {}),
         category,
         ...(comment?.trim() ? { comment: comment.trim() } : {}),
       });
+      if (feedbackInFlightRef.current !== request) return;
       setFeedbackMessage(_('Thanks — your feedback was recorded.'));
-      setReportOpen(false);
+      setReportBoardId(null);
       setReportComment('');
+      setReportNodeId('');
     } catch {
+      if (feedbackInFlightRef.current !== request) return;
       setFeedbackError(_('Your feedback could not be sent. Please try again.'));
     } finally {
-      feedbackInFlightRef.current = false;
-      setFeedbackSubmitting(false);
+      if (feedbackInFlightRef.current === request) {
+        feedbackInFlightRef.current = null;
+        setFeedbackSubmitting(false);
+      }
     }
   };
 
@@ -993,7 +1025,11 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
             onReplaceFigure={structuralOnly ? undefined : openFigureRegeneration}
             onStartReview={client ? onStartReview : undefined}
             onOpenProgress={client ? onOpenProgress : undefined}
-            onReport={client ? () => setReportOpen((current) => !current) : undefined}
+            onReport={
+              client
+                ? () => setReportBoardId(reportOpen ? null : (machine.board?.id ?? null))
+                : undefined
+            }
             reportOpen={reportOpen}
             reportControlsId='learningbored-report-form'
             figureReplacement={
@@ -1033,6 +1069,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
                     {_('What needs attention?')}
                     <select
                       ref={reportCategoryRef}
+                      disabled={feedbackSubmitting}
                       className={learningBoredWorkSurfaceStyles['select']}
                       value={reportCategory}
                       onChange={(event) =>
@@ -1046,10 +1083,52 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
                       ))}
                     </select>
                   </label>
+                  {reportTargets?.length ? (
+                    <label className={learningBoredWorkSurfaceStyles['field']}>
+                      {_('Which part of the Board?')}
+                      <select
+                        className={learningBoredWorkSurfaceStyles['select']}
+                        value={reportTarget?.id ?? ''}
+                        disabled={feedbackSubmitting}
+                        aria-describedby={reportTarget ? reportDescriptionId : undefined}
+                        onChange={(event) => setReportNodeId(event.target.value)}
+                      >
+                        <option value=''>{_('Whole Board')}</option>
+                        {reportTargets.map((item, index) => (
+                          <option key={item.id} value={item.id}>
+                            {index + 1}.{' '}
+                            {item.provenance === 'scaffold'
+                              ? _('Added help')
+                              : _('From your passage')}{' '}
+                            — {item.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : null}
+                  {reportTarget ? (
+                    <div
+                      id={reportDescriptionId}
+                      className={learningBoredWorkSurfaceStyles['outlineItem']}
+                      data-provenance={reportTarget.provenance}
+                      aria-live='polite'
+                    >
+                      <strong>{reportTarget.label}</strong>
+                      {reportTarget.provenance === 'scaffold' ? (
+                        <span className={learningBoredWorkSurfaceStyles['scaffoldMarker']}>
+                          {_('Added to help — not from your document')}
+                        </span>
+                      ) : null}
+                      <span className={learningBoredWorkSurfaceStyles['outlineDescription']}>
+                        {reportTarget.description}
+                      </span>
+                    </div>
+                  ) : null}
                   <label className={learningBoredWorkSurfaceStyles['field']}>
                     {_('Details (optional)')}
                     <textarea
                       className={learningBoredWorkSurfaceStyles['textarea']}
+                      disabled={feedbackSubmitting}
                       maxLength={4_000}
                       value={reportComment}
                       onChange={(event) => setReportComment(event.target.value)}
