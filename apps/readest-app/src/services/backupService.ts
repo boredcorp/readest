@@ -13,7 +13,7 @@ const BOOK_EXTS = new Set(Object.values(EXTS));
 
 /**
  * Merge two BookConfigs: uses the config with higher reading progress as base,
- * then merges booknotes from both (deduplicating by id, latest updatedAt wins).
+ * then merges booknotes by id. Private deletions take precedence over edits.
  */
 export function mergeBookConfigs(
   current: Partial<BookConfig>,
@@ -27,12 +27,16 @@ export function mergeBookConfigs(
 
   // Merge booknotes from both configs
   const noteMap = new Map<string, BookNote>();
+  const preserveDeletions = getLearningBoredPrivateBetaPolicy().active;
   for (const note of current.booknotes ?? []) {
     noteMap.set(note.id, note);
   }
   for (const note of backup.booknotes ?? []) {
     const existing = noteMap.get(note.id);
-    if (!existing || (note.updatedAt || 0) > (existing.updatedAt || 0)) {
+    // Restoring an archive never intentionally re-creates a deleted private note.
+    if (preserveDeletions && existing && !!existing.deletedAt !== !!note.deletedAt) {
+      if (note.deletedAt) noteMap.set(note.id, note);
+    } else if (!existing || (note.updatedAt || 0) > (existing.updatedAt || 0)) {
       noteMap.set(note.id, note);
     }
   }
@@ -202,6 +206,37 @@ export async function restoreFromBackupZip(
   }
 }
 
+function decodeBookJson(data: Uint8Array | ArrayBuffer | string, config: boolean): string {
+  try {
+    const text =
+      typeof data === 'string' ? data : new TextDecoder('utf-8', { fatal: true }).decode(data);
+    const value: unknown = JSON.parse(text);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error();
+    if (
+      config &&
+      'progress' in value &&
+      value.progress != null &&
+      (!Array.isArray(value.progress) ||
+        value.progress.length !== 2 ||
+        !value.progress.every(Number.isFinite))
+    )
+      throw new Error();
+    if (
+      config &&
+      'booknotes' in value &&
+      (!Array.isArray(value.booknotes) ||
+        !value.booknotes.every(
+          (note: unknown) =>
+            note && typeof note === 'object' && 'id' in note && typeof note.id === 'string',
+        ))
+    )
+      throw new Error();
+    return text;
+  } catch {
+    throw new Error(config ? 'Invalid book configuration.' : 'Invalid book navigation.');
+  }
+}
+
 async function restoreEntries(
   appService: AppService,
   entries: Entry[],
@@ -265,6 +300,7 @@ async function restoreEntries(
 
     // Get all file entries for this book's directory
     let bookFileEntries = fileEntries.filter((e) => e.filename.startsWith(`${bookDir}/`));
+    const sidecars = new Map<string, string>();
     if (restore.isPrivate) {
       // A library row, cover or config cannot establish that the book is on
       // this device. Read the actual payload before writing any sidecars.
@@ -279,6 +315,23 @@ async function restoreEntries(
         booksSkipped++;
         continue;
       }
+      // Check the book's text files before replacing a local copy. Preserve the
+      // original JSON for new books so web reads see the same text as on save.
+      for (const entry of bookFileEntries) {
+        const config = entry.filename === bookDir + '/config.json';
+        if (!config && entry.filename !== bookDir + '/nav.json') continue;
+        const data = await entry.getData!(new Uint8ArrayWriter());
+        restore.check(bookDir);
+        let text = decodeBookJson(data, config);
+        if (config && existingBook && (await appService.exists(entry.filename, 'Books'))) {
+          // A read failure must not silently erase local notes or their deletions.
+          const current = await appService.readFile(entry.filename, 'Books', 'text');
+          restore.check(bookDir);
+          const local = JSON.parse(decodeBookJson(current, true));
+          text = JSON.stringify(mergeBookConfigs(local, JSON.parse(text)));
+        }
+        sidecars.set(entry.filename, text);
+      }
       if (!(await appService.exists(bookDir, 'Books'))) {
         await appService.createDir(bookDir, 'Books');
       }
@@ -291,30 +344,29 @@ async function restoreEntries(
       backupBook.downloadedAt = Date.now();
     }
 
-    if (existingBook) {
-      // Update: override book file and cover, merge config
-      for (const entry of bookFileEntries) {
-        const data = await entry.getData!(new Uint8ArrayWriter());
-
-        if (entry.filename.endsWith('/config.json')) {
-          // Merge config
-          let currentConfig: Partial<BookConfig> = {};
-          try {
-            const str = (await appService.readFile(entry.filename, 'Books', 'text')) as string;
-            currentConfig = JSON.parse(str);
-          } catch {
-            /* use empty config if current doesn't exist */
-          }
-
-          const backupConfig: Partial<BookConfig> = JSON.parse(new TextDecoder().decode(data));
-          const mergedConfig = mergeBookConfigs(currentConfig, backupConfig);
-          await restore.write(bookDir, entry.filename, JSON.stringify(mergedConfig));
-        } else {
-          // Override book file and cover image
-          await restore.write(bookDir, entry.filename, data.buffer as ArrayBuffer);
+    if (!existingBook && !restore.isPrivate && !(await appService.exists(bookDir, 'Books'))) {
+      await appService.createDir(bookDir, 'Books');
+    }
+    for (const entry of bookFileEntries) {
+      const { filename } = entry;
+      let data =
+        sidecars.get(filename) ??
+        ((await entry.getData!(new Uint8ArrayWriter())).buffer as ArrayBuffer);
+      if (typeof data !== 'string' && existingBook && filename.endsWith('/config.json')) {
+        let currentConfig: Partial<BookConfig> = {};
+        try {
+          const str = (await appService.readFile(filename, 'Books', 'text')) as string;
+          currentConfig = JSON.parse(str);
+        } catch {
+          /* use empty config if current doesn't exist */
         }
+        const backupConfig: Partial<BookConfig> = JSON.parse(new TextDecoder().decode(data));
+        data = JSON.stringify(mergeBookConfigs(currentConfig, backupConfig));
       }
+      await restore.write(bookDir, filename, data);
+    }
 
+    if (existingBook) {
       // Merge book metadata (timestamps, deletedAt reconciliation)
       const merged = mergeBookMetadata(existingBook, backupBook);
       // A backup cannot prove a new lifetime or the current cloud state.
@@ -328,14 +380,6 @@ async function restoreEntries(
       Object.assign(existingBook, merged);
       booksUpdated++;
     } else {
-      // Add new book: extract all files
-      if (!restore.isPrivate && !(await appService.exists(bookDir, 'Books'))) {
-        await appService.createDir(bookDir, 'Books');
-      }
-      for (const entry of bookFileEntries) {
-        const data = await entry.getData!(new Uint8ArrayWriter());
-        await restore.write(bookDir, entry.filename, data.buffer as ArrayBuffer);
-      }
       if (restore.isPrivate) backupBook.uploadedAt = null;
       currentBooks.push(backupBook);
       currentBooksMap.set(backupBook.hash, backupBook);

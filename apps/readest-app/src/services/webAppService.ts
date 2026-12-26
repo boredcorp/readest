@@ -125,21 +125,18 @@ const indexedDBFileSystem: FileSystem = {
       const store = transaction.objectStore('files');
       const request = store.get(fp);
 
-      request.onsuccess = async () => {
+      request.onsuccess = () => {
         if (request.result) {
           const content = request.result.content;
-          if (mode === 'text') resolve(content);
-          else {
-            if (content instanceof Blob) {
-              const arrayBuffer = await content.arrayBuffer();
-              resolve(arrayBuffer);
-            } else if (content instanceof ArrayBuffer) {
-              resolve(content);
-            } else if (typeof content === 'string') {
-              resolve(new TextEncoder().encode(content).buffer as ArrayBuffer);
-            } else {
-              reject(new Error('Unsupported content type in IndexedDB'));
-            }
+          // Previously restored ZIPs can contain binary copies of text files.
+          if (content instanceof Blob) {
+            resolve(mode === 'text' ? content.text() : content.arrayBuffer());
+          } else if (Object.prototype.toString.call(content) === '[object ArrayBuffer]') {
+            resolve(mode === 'text' ? new TextDecoder().decode(content) : content);
+          } else if (typeof content === 'string') {
+            resolve(mode === 'text' ? content : new TextEncoder().encode(content).buffer);
+          } else {
+            reject(new Error('Unsupported content type in IndexedDB'));
           }
         } else {
           reject(new Error(`File not found: ${fp}`));

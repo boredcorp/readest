@@ -665,6 +665,81 @@ describe('LearningBored reader result panel', () => {
     },
   );
 
+  it('reads an already completed generation after a lost response without another POST', async () => {
+    const createGeneration = vi
+      .fn<LearningBoredClient['createGeneration']>()
+      .mockRejectedValueOnce(new Error('Lost response'))
+      .mockResolvedValueOnce({ id: 'existing', status: 'completed' });
+    const getGeneration = vi.fn<LearningBoredClient['getGeneration']>().mockResolvedValue({
+      id: 'existing',
+      status: 'completed',
+      boardId: 'board-1',
+    });
+    const client = createClient({ createGeneration, getGeneration });
+    renderPanel({ session: createSession({ generationId: null }), client });
+    await screen.findByRole('alert');
+    fireEvent.click(screen.getByRole('button', { name: 'Board it' }));
+    await flushProjectionEffects();
+    expect(getGeneration).toHaveBeenCalledWith('existing', { signal: expect.any(AbortSignal) });
+    expect(getGeneration).toHaveBeenCalledOnce();
+    expect(client.getBoard).toHaveBeenCalledOnce();
+    expect(screen.getByText('How the fictional signal moves')).toBeTruthy();
+    expect(createGeneration).toHaveBeenCalledTimes(2);
+    expect(client.retryGeneration).not.toHaveBeenCalled();
+  });
+
+  it('retries only reads when an already completed retry cannot immediately load', async () => {
+    vi.useFakeTimers();
+    const getGeneration = vi
+      .fn<LearningBoredClient['getGeneration']>()
+      .mockResolvedValueOnce({ id: 'generation-1', status: 'failed' })
+      .mockRejectedValueOnce(new Error('temporary'))
+      .mockResolvedValueOnce({ id: 'retry', status: 'completed', boardId: 'board-1' });
+    const retryGeneration = vi.fn<LearningBoredClient['retryGeneration']>().mockResolvedValue({
+      id: 'retry',
+      status: 'completed',
+    });
+    const client = createClient({ getGeneration, retryGeneration });
+    const { onSessionPatch } = renderPanel({ client });
+    await advancePoll();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await flushProjectionEffects();
+    expect(onSessionPatch).toHaveBeenCalledWith(expect.objectContaining({ generationId: 'retry' }));
+    expect(getGeneration).toHaveBeenLastCalledWith('retry', { signal: expect.any(AbortSignal) });
+    fireEvent.click(screen.getByRole('button', { name: 'Reload Board' }));
+    await flushProjectionEffects();
+    expect(screen.getByText('How the fictional signal moves')).toBeTruthy();
+    await advancePoll();
+    expect(getGeneration).toHaveBeenCalledTimes(3);
+    expect(client.getBoard).toHaveBeenCalledOnce();
+    expect(client.createGeneration).not.toHaveBeenCalled();
+    expect(retryGeneration).toHaveBeenCalledOnce();
+  });
+
+  it('ignores a completed replay that resolves after the capture is closed', async () => {
+    let resolve!: (snapshot: LearningBoredGenerationSnapshot) => void;
+    const getGeneration = vi.fn<LearningBoredClient['getGeneration']>(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    );
+    const client = createClient({
+      createGeneration: async () => ({ id: 'existing', status: 'completed' }),
+      getGeneration,
+    });
+    const view = renderPanel({ session: createSession({ generationId: null }), client });
+    await flushProjectionEffects();
+    expect(getGeneration).toHaveBeenCalledOnce();
+    view.unmount();
+    expect(getGeneration.mock.calls[0]![1]?.signal?.aborted).toBe(true);
+    await act(async () => {
+      resolve({ id: 'existing', status: 'completed', boardId: 'board-1' });
+    });
+    expect(client.getBoard).not.toHaveBeenCalled();
+    expect(view.onSessionPatch).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps polling after a transient status error and recovers without overlapping requests', async () => {
     vi.useFakeTimers();
     let activeRequests = 0;

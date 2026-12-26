@@ -7,11 +7,11 @@ type BackupRecord = { book_hash: string; uploaded_at?: unknown };
 
 // Only an active book object proves a backup. A cover can survive a partial deletion.
 async function backedUpHashes(client: AccountClient, owner: string, hashes: string[]) {
-  const active = new Set<string>();
+  const active = new Map<string, string | undefined>();
   for (let i = 0; i < hashes.length; i += 50) {
     const { data, count, error } = await client
       .from('files')
-      .select('book_hash,file_key', { count: 'exact' })
+      .select('book_hash,file_key,created_at,updated_at', { count: 'exact' })
       .eq('user_id', owner)
       .is('deleted_at', null)
       .in('book_hash', hashes.slice(i, i + 50));
@@ -19,7 +19,11 @@ async function backedUpHashes(client: AccountClient, owner: string, hashes: stri
     for (const row of data) {
       const file = readerPermanentFile(owner, row.file_key);
       if (file?.hash && file.hash === row.book_hash && file.name !== 'cover.png') {
-        active.add(file.hash);
+        const stamp = row.updated_at ?? row.created_at ?? undefined;
+        const previous = active.get(file.hash);
+        if (!previous || (stamp && Date.parse(stamp) > Date.parse(previous))) {
+          active.set(file.hash, stamp);
+        }
       }
     }
   }
@@ -33,11 +37,20 @@ export async function reconcileBookBackups(
   books: BackupRecord[],
 ) {
   if (!getLearningBoredPrivateBetaPolicy().active) return;
-  const marked = books.filter((book) => book.uploaded_at);
-  const hashes = [...new Set(marked.map((book) => book.book_hash))];
+  // Metadata edits and upload receipts can reach the server in either order.
+  // Check even unmarked rows so an offline title edit cannot hide a valid file.
+  const hashes = [...new Set(books.map((book) => book.book_hash))];
   const active = await backedUpHashes(client, owner, hashes);
-  for (const book of marked) {
+  // Both file timestamps are nullable. A matching book receipt is a fallback
+  // only when the inventory independently confirms an active file.
+  for (const { book_hash, uploaded_at } of books) {
+    if (active.has(book_hash) && !active.get(book_hash) && typeof uploaded_at === 'string') {
+      active.set(book_hash, uploaded_at);
+    }
+  }
+  for (const book of books) {
     if (!active.has(book.book_hash)) book.uploaded_at = null;
+    else if (!book.uploaded_at) book.uploaded_at = active.get(book.book_hash) ?? null;
   }
 }
 

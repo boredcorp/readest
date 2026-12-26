@@ -166,6 +166,8 @@ export interface LearningBoredRecallQuestionPreview {
 export interface LearningBoredBoardResult {
   id: string;
   documentId: string;
+  /** Available only in explicitly requested, in-memory saved Board views. */
+  selectedText?: string;
   kind: LearningBoredBoardKind;
   title: string;
   titleSourceSpan: LearningBoredSourceSpan;
@@ -486,12 +488,12 @@ export interface LearningBoredClient {
   ): Promise<LearningBoredGenerationSnapshot>;
   getBoard(
     boardId: string,
-    input: { kind?: LearningBoredBoardKind; includeScaffold: boolean },
+    input: { kind?: LearningBoredBoardKind; includeScaffold: boolean; includeSource?: boolean },
     options?: LearningBoredClientOptions,
   ): Promise<LearningBoredBoardResult>;
   rerenderBoard(
     boardId: string,
-    input: { kind: LearningBoredBoardKind; includeScaffold: boolean },
+    input: { kind: LearningBoredBoardKind; includeScaffold: boolean; includeSource?: boolean },
     options?: LearningBoredClientOptions,
   ): Promise<LearningBoredBoardResult>;
   requestFigureRegeneration(

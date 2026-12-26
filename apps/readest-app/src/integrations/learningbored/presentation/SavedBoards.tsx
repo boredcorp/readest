@@ -24,6 +24,8 @@ export default function SavedBoards({ account, client, documentId, onClose }: Pr
   const [links, setLinks] = useState<Map<string, string> | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [board, setBoard] = useState<LearningBoredBoardResult | null>(null);
+  const [kind, setKind] = useState<LearningBoredBoardResult['kind'] | null>(null);
+  const [reshaping, setReshaping] = useState(false);
   const [help, setHelp] = useState(false);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -35,9 +37,16 @@ export default function SavedBoards({ account, client, documentId, onClose }: Pr
     const options = { signal: controller.signal };
     const load = async () => {
       if (selected) {
-        const result = await client.getBoard(selected, { includeScaffold: false }, options);
-        if (result.id !== selected || result.documentId !== documentId) throw new Error();
-        if (current()) setBoard(result);
+        const view = { includeScaffold: false, includeSource: true };
+        const result = kind
+          ? await client.rerenderBoard(selected, { ...view, kind }, options)
+          : await client.getBoard(selected, view, options);
+        if (result.id !== selected || result.documentId !== documentId || !result.selectedText)
+          throw new Error();
+        if (current()) {
+          setBoard(result);
+          setReshaping(false);
+        }
       } else {
         const mastery = await client.getDocumentMastery(documentId, options);
         if (mastery.documentId !== documentId) throw new Error();
@@ -52,10 +61,14 @@ export default function SavedBoards({ account, client, documentId, onClose }: Pr
       }
     };
     void load().catch(() => {
-      if (current()) setFailed(true);
+      if (current()) {
+        setBoard(null);
+        setReshaping(false);
+        setFailed(true);
+      }
     });
     return () => controller.abort();
-  }, [account, client, documentId, links, selected, retry]);
+  }, [account, client, documentId, links, selected, kind, retry]);
 
   return (
     <WorkSurface stageLabel='Saved Boards' theme={theme} translate={_} onClose={onClose}>
@@ -66,6 +79,8 @@ export default function SavedBoards({ account, client, documentId, onClose }: Pr
           onClick={() => {
             setSelected(null);
             setBoard(null);
+            setKind(null);
+            setReshaping(false);
             setHelp(false);
             setFailed(false);
           }}
@@ -90,7 +105,14 @@ export default function SavedBoards({ account, client, documentId, onClose }: Pr
       ) : board ? (
         <BoardSurface
           board={board}
-          selectedKind={board.kind}
+          passageText={board.selectedText}
+          selectedKind={kind ?? board.kind}
+          rerendering={reshaping}
+          onKindChange={(next) => {
+            if (next === (kind ?? board.kind) || !account.isCurrent()) return;
+            setReshaping(true);
+            setKind(next);
+          }}
           showScaffold={help}
           onScaffoldChange={setHelp}
           showActions={false}

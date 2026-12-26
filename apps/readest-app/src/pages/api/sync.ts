@@ -176,7 +176,9 @@ export async function POST(req: NextRequest) {
     if (records.length === 0) return { data: [] };
 
     const allAuthoritativeRecords: BookDataRecord[] = [];
-    const privateBooks = table === 'books' && getLearningBoredPrivateBetaPolicy().active;
+    const privateSync = getLearningBoredPrivateBetaPolicy().active;
+    const privateBooks = table === 'books' && privateSync;
+    const privateNotes = table === 'book_notes' && privateSync;
 
     // Process in batches
     for (let i = 0; i < records.length; i += BATCH_SIZE) {
@@ -272,6 +274,17 @@ export async function POST(req: NextRequest) {
               continue;
             }
             if (!imported && created) dbRec.created_at = new Date(created).toISOString();
+          }
+          // A deleted private note ID stays retired. A deliberately re-added
+          // bookmark has a new ID, even at the exact same reading position.
+          if (
+            privateNotes &&
+            (serverDeletedAt || (!clientDeletedAt && clientUpdatedAt <= serverUpdatedAt))
+          ) {
+            batchAuthoritativeRecords.push(serverData);
+            continue;
+          }
+          if (privateBooks || privateNotes) {
             // An offline removal can beat a later page turn. Other devices may
             // already have advanced their incremental cursor past both times.
             if (Boolean(clientDeletedAt) !== Boolean(serverDeletedAt)) {
@@ -281,14 +294,18 @@ export async function POST(req: NextRequest) {
             }
             // Do not upsert over a removal that committed after the initial read.
             let query = supabase
-              .from('books')
+              .from(table)
               .update(dbRec)
               .eq('user_id', user.id)
               .eq('book_hash', dbRec.book_hash);
+            if (privateNotes) query = query.eq('id', original.id);
             query = serverData.deleted_at
               ? query.eq('deleted_at', serverData.deleted_at)
               : query.is('deleted_at', null);
-            if (serverData.updated_at) query = query.eq('updated_at', serverData.updated_at);
+            query =
+              serverData.updated_at == null
+                ? query.is('updated_at', null)
+                : query.eq('updated_at', serverData.updated_at);
             const { data, error } = await query.select();
             if (error || data?.length !== 1) return { error: true };
             batchAuthoritativeRecords.push(data[0]);

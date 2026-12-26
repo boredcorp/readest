@@ -18,7 +18,7 @@ export type LearningBoredGenerationViewState =
     }
   | { kind: 'failed'; message: string; error?: string | null; retrying?: boolean }
   | { kind: 'cancelled'; error?: string | null; retrying?: boolean }
-  | { kind: 'unavailable' };
+  | { kind: 'unavailable'; error?: string | null };
 
 export interface LearningBoredGenerationStateProps {
   state: LearningBoredGenerationViewState;
@@ -166,10 +166,21 @@ export default function LearningBoredGenerationState({
     <section className={styles['section']} role='alert'>
       <h3 className={styles['stateHeading']}>{translate('The Board is not available yet')}</h3>
       <p className={styles['stateCopy']}>
-        {translate(
-          'The generation finished, but its result could not be loaded. Try again in a moment.',
-        )}
+        {state.error ??
+          translate(
+            'The generation finished, but its result could not be loaded. Try again in a moment.',
+          )}
       </p>
+      {onRetry ? (
+        <button
+          type='button'
+          className={`${styles['secondaryButton']} ${styles['fullWidth']}`}
+          onClick={onRetry}
+        >
+          <RotateCcw aria-hidden='true' />
+          {translate('Reload Board')}
+        </button>
+      ) : null}
     </section>
   );
 }

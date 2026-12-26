@@ -17,7 +17,12 @@ const book = file('Worksheet.pdf');
 const cover = file('cover.png');
 const uploaded = '2026-12-01T12:00:00.000Z';
 const row = { user_id: owner, book_hash: hash, title: 'Worksheet', uploaded_at: uploaded };
-let existing: typeof row & { created_at?: string; deleted_at?: string | null; updated_at?: string };
+let existing: Omit<typeof row, 'uploaded_at'> & {
+  uploaded_at: string | null;
+  created_at?: string;
+  deleted_at?: string | null;
+  updated_at?: string;
+};
 const push = (createdAt?: number) =>
   POST(
     new NextRequest(url, {
@@ -151,6 +156,39 @@ describe('private Reader backup reconciliation', () => {
     expect(filters).toHaveBeenCalledWith('files', 'user_id', owner);
     expect(filters).toHaveBeenCalledWith('files', 'deleted_at', null);
     expect(files).toHaveBeenCalledWith('book_hash', [hash]);
+  });
+
+  it('keeps an active upload when a later metadata edit arrives from an offline device', async () => {
+    existing.created_at = new Date(1).toISOString();
+    existing.updated_at = new Date(2).toISOString();
+    files.mockResolvedValue({ data: [{ ...book, updated_at: uploaded }], count: 1 });
+    const result = await push(1);
+    expect(result.status).toBe(200);
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ uploaded_at: uploaded }));
+    expect((await result.json()).books[0].uploaded_at).toBe(uploaded);
+  });
+
+  it('recovers a missing marker from a surviving file on pull, never from a cover', async () => {
+    existing.uploaded_at = null;
+    files.mockResolvedValueOnce({
+      data: [
+        { ...book, created_at: uploaded },
+        { ...cover, created_at: uploaded },
+      ],
+      count: 2,
+    });
+    expect((await (await pull()).json()).books[0].uploaded_at).toBe(uploaded);
+    expect((await (await pull()).json()).books[0].uploaded_at).toBeNull();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('keeps the existing receipt if a surviving file has no recorded dates', async () => {
+    existing.created_at = new Date(1).toISOString();
+    existing.updated_at = new Date(2).toISOString();
+    files.mockResolvedValue({ data: [{ ...book, created_at: null, updated_at: null }], count: 1 });
+    const result = await push(1);
+    expect(result.status).toBe(200);
+    expect((await result.json()).books[0].uploaded_at).toBe(uploaded);
   });
 
   it('cannot reassert a deleted backup via a newer metadata push', async () => {

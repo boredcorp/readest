@@ -118,6 +118,34 @@ it('does not extract private unlisted directories or retry them as explicit impo
   expect(service.saveLibraryBooks).not.toHaveBeenCalled();
 });
 
+it('preserves note deletions in either copy despite a later edit timestamp in the other', async () => {
+  const { service, restore } = fixture([book('a')], [book('a')]);
+  service.exists.mockResolvedValue(true);
+  const removed = { id: 'a', deletedAt: 20, updatedAt: 10 };
+  const archivedRemoval = { ...removed, id: 'b' };
+  service.readFile.mockResolvedValue(
+    JSON.stringify({ booknotes: [removed, { id: 'b', updatedAt: 30 }] }),
+  );
+  entries[3] = entry(
+    entries[3]!.filename,
+    JSON.stringify({
+      booknotes: [{ id: 'a', updatedAt: 30 }, archivedRemoval],
+    }),
+  );
+  await restore();
+  const saved = service.writeFile.mock.calls.find(([path]) => path.endsWith('/config.json'))!;
+  expect(JSON.parse(saved[2]).booknotes).toEqual([removed, archivedRemoval]);
+});
+
+it('does not overwrite an unreadable local config that could contain note deletions', async () => {
+  const { service, restore } = fixture([book('a')], [book('a')]);
+  service.exists.mockResolvedValue(true);
+  service.readFile.mockResolvedValue('{');
+  await expect(restore()).rejects.toThrow('Invalid book configuration');
+  expect(service.writeFile).not.toHaveBeenCalled();
+  expect(service.saveLibraryBooks).not.toHaveBeenCalled();
+});
+
 it('keeps current lifetimes and cloud markers instead of taking them from the archive', async () => {
   const active = { ...book('a'), createdAt: 12, updatedAt: 13, uploadedAt: null };
   const cloud = { ...book('b'), uploadedAt: 7 };

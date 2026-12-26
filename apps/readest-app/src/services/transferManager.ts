@@ -112,6 +112,7 @@ class TransferManager {
   private getLibrary: (() => Book[]) | null = null;
   private updateBook: UpdateBook | null = null;
   private queueRestoreFailed = false;
+  private lastQueueSnapshot: string | null = null;
   private _: TranslationFunc | null = null;
 
   private constructor() {}
@@ -151,6 +152,8 @@ class TransferManager {
       if (this.isInitialized && transferOwner()) void this.processQueue();
       return;
     }
+    if (typeof window !== 'undefined') window.removeEventListener('storage', this.onPauseChange);
+    this.lastQueueSnapshot = null;
     this.queueRevision++;
     this.isProcessing = false;
     for (const controller of this.abortControllers.values()) controller.abort();
@@ -394,22 +397,47 @@ class TransferManager {
     this.processQueue();
   }
 
+  private readonly onPauseChange = ({ key }: StorageEvent) => {
+    if (!transferOwner() || key !== queueKey() + ':paused') return;
+    if (!this.queuePaused()) void this.processQueue();
+  };
+
+  private queuePaused(): boolean {
+    const store = useTransferStore.getState();
+    if (!transferOwner()) return store.isQueuePaused;
+    // Another tab can pause while we wait for the book lock. Storage events
+    // update idle controls, but dispatch must verify the latest choice itself.
+    let paused = true;
+    try {
+      const value = localStorage.getItem(queueKey() + ':paused');
+      paused = value === null ? store.isQueuePaused : value !== 'false';
+    } catch {
+      // Hold pending work until the account can confirm resume.
+    }
+    if (paused !== store.isQueuePaused) useTransferStore.setState({ isQueuePaused: paused });
+    return paused;
+  }
+
   pauseQueue(): void {
-    if (transferOwner()) localStorage.setItem(queueKey() + ':paused', 'true');
+    const owner = transferOwner();
+    if (owner) localStorage.setItem(queueKey() + ':paused', 'true');
     useTransferStore.getState().pauseQueue();
-    this.persistQueue();
+    // A private pause has its own key. Do not overwrite another tab's jobs.
+    if (owner === undefined) this.persistQueue();
   }
 
   resumeQueue(): void {
-    if (transferOwner()) localStorage.setItem(queueKey() + ':paused', 'false');
+    const owner = transferOwner();
+    if (owner) localStorage.setItem(queueKey() + ':paused', 'false');
     useTransferStore.getState().resumeQueue();
     this.processQueue();
-    this.persistQueue();
+    // Keep history cleared while paused, unless another tab changed the queue.
+    this.persistQueue({ onlyIfUnchanged: !!owner });
   }
 
   private async processQueue(): Promise<void> {
     const store = useTransferStore.getState();
-    if (this.isProcessing || store.isQueuePaused || !store.getPendingTransfers().length) return;
+    if (this.isProcessing || this.queuePaused() || !store.getPendingTransfers().length) return;
 
     const revision = this.queueRevision;
     this.isProcessing = true;
@@ -456,7 +484,7 @@ class TransferManager {
           const current = useTransferStore.getState().transfers[transfer.id];
           if (
             owner !== transferOwner() ||
-            useTransferStore.getState().isQueuePaused ||
+            this.queuePaused() ||
             current?.status !== 'pending' ||
             current.copyAttempt !== transfer.copyAttempt
           )
@@ -819,6 +847,7 @@ class TransferManager {
       const key = queueKey();
       if (!key) return;
       const stored = localStorage.getItem(key);
+      this.lastQueueSnapshot = stored;
       let data: PersistedQueueData = { transfers: {}, isQueuePaused: false };
       if (stored) {
         try {
@@ -848,8 +877,7 @@ class TransferManager {
           )
             copy.status = 'cancelled';
         }
-        const paused = localStorage.getItem(key + ':paused');
-        if (paused !== null) data.isQueuePaused = paused === 'true';
+        if (typeof window !== 'undefined') window.addEventListener('storage', this.onPauseChange);
       }
 
       // Restore all transfers using the store's restore method
@@ -862,7 +890,7 @@ class TransferManager {
     }
   }
 
-  private persistQueue(): boolean {
+  private persistQueue({ onlyIfUnchanged = false } = {}): boolean {
     try {
       if (this.queueRestoreFailed || typeof localStorage === 'undefined') return false;
 
@@ -880,7 +908,10 @@ class TransferManager {
 
       const key = queueKey();
       if (!key) return false;
-      localStorage.setItem(key, JSON.stringify(data));
+      if (onlyIfUnchanged && localStorage.getItem(key) !== this.lastQueueSnapshot) return false;
+      const snapshot = JSON.stringify(data);
+      localStorage.setItem(key, snapshot);
+      this.lastQueueSnapshot = snapshot;
       return true;
     } catch {
       console.error('Failed to persist transfer queue.');

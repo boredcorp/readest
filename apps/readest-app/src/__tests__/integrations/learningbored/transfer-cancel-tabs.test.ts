@@ -34,7 +34,11 @@ async function openTab() {
     updateBook,
     (key) => key,
   );
-  return { queue, status: (id: string) => useTransferStore.getState().transfers[id]?.status };
+  return {
+    queue,
+    status: (id: string) => useTransferStore.getState().transfers[id]?.status,
+    paused: () => useTransferStore.getState().isQueuePaused,
+  };
 }
 
 async function pausedUpload() {
@@ -61,6 +65,79 @@ describe('cross-tab private upload cancellation', () => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it('holds a new automatic upload in a second open tab until an explicit shared resume', async () => {
+    const first = await openTab();
+    const second = await openTab();
+    first.queue.pauseQueue();
+    second.queue.queueAutoUpload(book, owner, (key) => key);
+    expect(uploadBook).not.toHaveBeenCalled();
+    expect(second.paused()).toBe(true);
+    first.queue.resumeQueue();
+    // Delivery can be out of order. Reread the current preference.
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: queueKey + ':paused', newValue: 'true' }),
+    );
+    expect(second.paused()).toBe(false);
+    await vi.waitFor(() => expect(uploadBook).toHaveBeenCalledOnce());
+  });
+
+  it('checks a pause that arrives while waiting for the book lock before dispatch', async () => {
+    const first = await openTab();
+    const second = await openTab();
+    const lock = Promise.withResolvers<void>();
+    vi.stubGlobal('navigator', {
+      locks: { request: (_key: string, run: () => Promise<void>) => lock.promise.then(run) },
+    });
+    const id = second.queue.queueUpload(book, 10, owner)!;
+    first.queue.pauseQueue();
+    lock.resolve();
+    await vi.waitFor(() => expect(second.paused()).toBe(true));
+    expect(second.status(id)).toBe('pending');
+    expect(uploadBook).not.toHaveBeenCalled();
+    second.queue.resumeQueue();
+    await vi.waitFor(() => expect(second.status(id)).toBe('completed'));
+    expect(uploadBook).toHaveBeenCalledOnce();
+  });
+
+  it('refreshes idle tabs on pause without applying another account’s events', async () => {
+    const first = await openTab();
+    const second = await openTab();
+    first.queue.pauseQueue();
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: queueKey + '2:paused', newValue: 'true' }),
+    );
+    expect(second.paused()).toBe(false);
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: queueKey + ':paused', newValue: 'true' }),
+    );
+    expect(second.paused()).toBe(true);
+  });
+
+  it('does not replace another tab’s pending queue when pausing or resuming', async () => {
+    const first = await openTab();
+    const second = await openTab();
+    second.queue.pauseQueue();
+    second.queue.queueUpload(book, 10, owner);
+    const pending = localStorage.getItem(queueKey);
+    first.queue.pauseQueue();
+    expect(localStorage.getItem(queueKey)).toBe(pending);
+    first.queue.resumeQueue();
+    expect(localStorage.getItem(queueKey)).toBe(pending);
+  });
+
+  it('holds a new dispatch when reading the shared pause fails', async () => {
+    const tab = await openTab();
+    const read = Storage.prototype.getItem;
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, key) {
+      if (key === queueKey + ':paused') throw new DOMException('Denied', 'SecurityError');
+      return read.call(this, key);
+    });
+    const id = tab.queue.queueUpload(book, 10, owner)!;
+    expect(tab.status(id)).toBe('pending');
+    expect(tab.paused()).toBe(true);
+    expect(uploadBook).not.toHaveBeenCalled();
   });
 
   it('prevents stale resume and reload, allowing only an individual retry of the stopped copy', async () => {

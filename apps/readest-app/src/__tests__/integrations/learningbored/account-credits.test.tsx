@@ -187,6 +187,8 @@ function studyAccount(availableChalk = CREDITS.availableChalk) {
         computedAt: document.createdAt,
         derivationVersion: '1.0.0',
       });
+    if (url.endsWith('/boards/board_one?includeSource=true'))
+      return Response.json({ ...saved, selectedText: 'Pollen now travels between flowers.' });
     if (url.endsWith('/boards/board_one')) return Response.json(saved);
     if (url.endsWith('/me/credits')) return Response.json({ ...CREDITS, availableChalk });
     if (url.includes('/review/next?')) {
@@ -275,6 +277,33 @@ describe('Return to practice from Account', () => {
     await act(() => vi.dynamicImportSettled());
     return screen.findAllByRole('button', { name: /^Open Board/ });
   }
+
+  it('checks original words and changes a saved layout at zero Chalk without a local capture', async () => {
+    const account = studyAccount(0);
+    fireEvent.click((await viewSavedBoards())[0]!);
+    fireEvent.click(await screen.findByRole('button', { name: 'The orchard cycle' }));
+    expect(screen.getByLabelText('From your passage').textContent).toBe('Pollen now');
+    const shape = screen.getByRole('combobox', { name: 'Board shape' }) as HTMLSelectElement;
+    expect(shape.disabled).toBe(false);
+    fireEvent.change(shape, { target: { value: 'process_flow' } });
+    await waitFor(() => {
+      expect(shape.disabled).toBe(false);
+      expect(shape.value).toBe('process_flow');
+    });
+    expect(
+      account.transport.mock.calls.filter(([url]) => String(url).includes('/boards/')),
+    ).toHaveLength(2);
+    for (const [url, init] of account.transport.mock.calls) {
+      expect(init?.method).toBe('GET');
+      if (String(url).includes('/boards/'))
+        expect(String(url)).toMatch(/board_one\?includeSource=true$/);
+    }
+    expect(screen.queryByText('Board it')).toBeNull();
+    expect(JSON.stringify(localStorage)).not.toContain('Pollen now');
+    account.switchUser();
+    expect(screen.queryByText('The orchard cycle')).toBeNull();
+    expect(screen.queryByLabelText('From your passage')).toBeNull();
+  });
 
   it('reads a saved Board with zero Chalk, no questions and no capture through GETs alone', async () => {
     const account = studyAccount(0);

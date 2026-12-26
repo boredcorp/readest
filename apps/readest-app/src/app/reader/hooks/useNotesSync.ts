@@ -2,6 +2,8 @@ import { useCallback, useEffect } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useSync } from '@/hooks/useSync';
 import { getBookLookupMetaHash, matchesSyncedBook } from '@/integrations/learningbored/book';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
+import { removeBookNoteOverlays } from '@/app/reader/utils/annotatorUtil';
 import { BookNote, FIXED_LAYOUT_FORMATS } from '@/types/book';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useReaderStore } from '@/store/readerStore';
@@ -17,6 +19,7 @@ export const useNotesSync = (bookKey: string) => {
   const { getView } = useReaderStore();
 
   const config = getConfig(bookKey);
+  const privateNotes = getLearningBoredPrivateBetaPolicy().active;
 
   const populateXPointersForPush = async (notes: BookNote[]): Promise<BookNote[]> => {
     const bookData = getBookData(bookKey);
@@ -28,7 +31,7 @@ export const useNotesSync = (bookKey: string) => {
 
     const enriched: BookNote[] = [];
     for (const note of notes) {
-      if (note.cfi && !note.xpointer0) {
+      if (note.cfi && !note.xpointer0 && !(privateNotes && note.deletedAt)) {
         try {
           const contents = view.renderer.getContents();
           const primaryIndex = view.renderer.primaryIndex;
@@ -44,7 +47,8 @@ export const useNotesSync = (bookKey: string) => {
               ...note,
               xpointer0: xpResult.pos0 || xpResult.xpointer,
               xpointer1: xpResult.pos1,
-              updatedAt: Date.now(),
+              // Converting an existing position is not a new edit.
+              updatedAt: privateNotes ? note.updatedAt : Date.now(),
             });
             continue;
           }
@@ -60,12 +64,16 @@ export const useNotesSync = (bookKey: string) => {
   const convertXPointersOnPull = async (notes: BookNote[]): Promise<BookNote[]> => {
     const bookData = getBookData(bookKey);
     const book = bookData?.book;
-    if (!book || FIXED_LAYOUT_FORMATS.has(book.format)) return notes.filter((n) => n.cfi);
+    if (!book || FIXED_LAYOUT_FORMATS.has(book.format)) {
+      return notes.filter((n) => n.cfi || (privateNotes && n.deletedAt));
+    }
 
     const view = getView(bookKey);
     const converted: BookNote[] = [];
     for (const note of notes) {
-      if (note.xpointer0 && !note.cfi) {
+      if (privateNotes && note.deletedAt) {
+        converted.push(note);
+      } else if (note.xpointer0 && !note.cfi) {
         try {
           let cfi: string | undefined;
           if (note.xpointer1) {
@@ -98,7 +106,12 @@ export const useNotesSync = (bookKey: string) => {
                 // Page resolution failed — keep original page
               }
             }
-            converted.push({ ...note, cfi, page, updatedAt: Date.now() });
+            converted.push({
+              ...note,
+              cfi,
+              page,
+              updatedAt: privateNotes ? note.updatedAt : Date.now(),
+            });
           }
         } catch {
           // Conversion failed — discard note
@@ -162,11 +175,9 @@ export const useNotesSync = (bookKey: string) => {
   }, [config?.booknotes, handleAutoSync]);
 
   useEffect(() => {
-    const processNewNote = (note: BookNote) => {
-      const config = getConfig(bookKey);
-      const oldNotes = config?.booknotes ?? [];
-      const existingNote = oldNotes.find((oldNote) => oldNote.id === note.id);
+    const processNewNote = (note: BookNote, existingNote?: BookNote) => {
       if (existingNote) {
+        if (privateNotes && existingNote.deletedAt && !note.deletedAt) return existingNote;
         if (
           existingNote.updatedAt < note.updatedAt ||
           (existingNote.deletedAt ?? 0) < (note.deletedAt ?? 0)
@@ -187,18 +198,26 @@ export const useNotesSync = (bookKey: string) => {
       if (!newNotes.length) return;
       // Convert xpointer-only notes (from KOReader) to CFI
       const convertedNotes = await convertXPointersOnPull(newNotes);
-      convertedNotes.forEach((note) => {
-        if (note.cfi) {
-          const index = getIndexFromCfi(note.cfi);
-          if (!note.deletedAt && index === view?.renderer.primaryIndex) {
-            view.addAnnotation(note);
-          }
+      const oldNotes = getConfig(bookKey)?.booknotes ?? [];
+      const byId = new Map(oldNotes.map((note) => [note.id, note]));
+      const merged = convertedNotes.map((incoming) => {
+        const previous = byId.get(incoming.id);
+        const resolved = processNewNote(incoming, previous);
+        const note = privateNotes ? resolved : incoming;
+        if (privateNotes && note.deletedAt && previous?.cfi && !previous.deletedAt) {
+          removeBookNoteOverlays(view, previous);
+        } else if (
+          !note.deletedAt &&
+          note.cfi &&
+          getIndexFromCfi(note.cfi) === view?.renderer.primaryIndex
+        ) {
+          view?.addAnnotation(note);
         }
+        return resolved;
       });
-      const oldNotes = config.booknotes ?? [];
       const mergedNotes = [
         ...oldNotes.filter((oldNote) => !convertedNotes.some((n) => n.id === oldNote.id)),
-        ...convertedNotes.map(processNewNote),
+        ...merged,
       ];
       setConfig(bookKey, { booknotes: mergedNotes });
     };

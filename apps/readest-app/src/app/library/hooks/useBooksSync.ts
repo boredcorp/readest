@@ -139,6 +139,20 @@ export const useBooksSync = () => {
           : { ...matchingBook, ...oldBook, syncedAt: Date.now() };
         if (owner) {
           mergedBook.deletedAt = (useRemote ? matchingBook : oldBook).deletedAt ?? null;
+          // The same bytes can have different imported filenames on different devices.
+          // Sync presentation metadata without moving the device's backing file.
+          if (oldBook.downloadedAt && !oldBook.deletedAt) {
+            mergedBook.sourceTitle = oldBook.sourceTitle || oldBook.title;
+            mergedBook.format = oldBook.format;
+          }
+          if (
+            !mergedBook.deletedAt &&
+            !mergedBook.uploadedAt &&
+            matchingBook.uploadedAt &&
+            oldBook.syncedAt !== null
+          ) {
+            mergedBook.uploadedAt = matchingBook.uploadedAt;
+          }
           // A stale pull does not acknowledge a pending removal or reimport.
           if (!useRemote && Boolean(oldBook.deletedAt) !== Boolean(matchingBook.deletedAt)) {
             mergedBook.syncedAt = oldBook.syncedAt ?? null;

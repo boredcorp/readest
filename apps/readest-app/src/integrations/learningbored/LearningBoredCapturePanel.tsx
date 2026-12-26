@@ -344,6 +344,18 @@ function isActiveGeneration(status: LearningBoredGenerationStatus): boolean {
   return !isLearningBoredTerminalStatus(status);
 }
 
+function isRemovedStudyMaterial(error: unknown): boolean {
+  // Only an API not_found confirms absence. An HTTP error from a proxy can be transient.
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'status' in error &&
+    error.status === 404 &&
+    'code' in error &&
+    error.code === 'not_found'
+  );
+}
+
 interface FigureRegenerationDraft {
   figure: LearningBoredBoardFigure;
   issue: LearningBoredFigureRegenerationIssue;
@@ -438,6 +450,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
         );
       }
 
+      if (signal?.aborted) return false;
       dispatch({ type: 'snapshot_received', snapshot, board });
 
       const latestSession = latestSessionRef.current;
@@ -599,7 +612,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
             ? { pageLabel: session.passage.location.pageLabel }
             : {}),
           location: session.passage.location,
-          ...(session.kind ? { requestedBoardKind: session.kind } : {}),
+          // session.kind is a free display choice. It must never change the generation fingerprint.
           recallItemTarget: 6,
           allowFigures: !structuralOnly,
           allowScaffold: true,
@@ -617,16 +630,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     } finally {
       if (operationControllerRef.current === controller) operationControllerRef.current = null;
     }
-  }, [
-    _,
-    applySnapshot,
-    client,
-    document,
-    machine.operation,
-    session.kind,
-    session.passage,
-    structuralOnly,
-  ]);
+  }, [_, applySnapshot, client, document, machine.operation, session.passage, structuralOnly]);
 
   useEffect(() => {
     if (
@@ -656,6 +660,38 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     startGeneration,
   ]);
 
+  // A replayed create or retry can return a completed ID without its Board.
+  // Keep the ID in the session while resolving it so a failed read only needs a GET.
+  const completedId =
+    machine.generation?.status === 'completed' && !machine.board && !machine.error
+      ? machine.generation.id
+      : null;
+  useEffect(() => {
+    if (!client || !completedId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const load = async () => {
+      try {
+        const snapshot = await client.getGeneration(completedId, { signal });
+        if (signal.aborted) return;
+        if (
+          snapshot.id !== completedId ||
+          snapshot.status !== 'completed' ||
+          !(snapshot.boardId || snapshot.board)
+        ) {
+          throw new Error('Expected the completed Board.');
+        }
+        await applySnapshot(snapshot, signal);
+      } catch (error) {
+        if (signal.aborted) return;
+        if (isRemovedStudyMaterial(error)) onClear();
+        else dispatch({ type: 'operation_failed', message: _('The Board could not be loaded.') });
+      }
+    };
+    void load();
+    return () => controller.abort();
+  }, [_, applySnapshot, client, completedId, onClear]);
+
   useEffect(() => {
     const generation = machine.generation;
     if (
@@ -671,11 +707,17 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     const poller = startLearningBoredPoller({
       request: (signal) => client.getGeneration(generation.id, { signal }),
       onResult: (snapshot, signal) => applySnapshot(snapshot, signal),
-      onError: () =>
+      onError: (error) => {
+        if (isRemovedStudyMaterial(error)) {
+          poller.stop();
+          onClear();
+          return;
+        }
         dispatch({
           type: 'poll_failed',
           message: _('The latest status could not be loaded. LearningBored will keep trying.'),
-        }),
+        });
+      },
     });
     return poller.stop;
   }, [
@@ -685,6 +727,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     machine.generation?.id,
     machine.generation?.status,
     machine.operation,
+    onClear,
   ]);
 
   const figureRegenerationActive = isActiveFigureRegeneration(figureRegeneration);
@@ -1224,7 +1267,15 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
       ) : null}
 
       {status === 'completed' && !machine.board ? (
-        <LearningBoredGenerationState state={{ kind: 'unavailable' }} translate={_} />
+        completedId && client ? (
+          <p role='status'>{_('Loading Board…')}</p>
+        ) : (
+          <LearningBoredGenerationState
+            state={{ kind: 'unavailable', error: machine.error }}
+            onRetry={client ? () => dispatch({ type: 'clear_error' }) : undefined}
+            translate={_}
+          />
+        )
       ) : null}
     </LearningBoredWorkSurfaceShell>
   );

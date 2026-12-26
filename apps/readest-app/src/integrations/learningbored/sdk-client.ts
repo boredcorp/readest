@@ -261,6 +261,7 @@ function mapBoard(board: SdkBoard, rendered: SdkRenderedBoard): LearningBoredBoa
   return {
     id: board.id,
     documentId: board.documentId,
+    ...(board.selectedText === undefined ? {} : { selectedText: board.selectedText }),
     kind: rendered.effectiveKind,
     title: board.title,
     titleSourceSpan: rendered.outline.titleSourceSpan,
@@ -451,7 +452,7 @@ export function createLearningBoredSdkClient(
 ): LearningBoredClient {
   const loadRenderedBoard = async (
     boardId: string,
-    input: { kind?: LearningBoredBoardResult['kind']; includeScaffold: boolean },
+    input: Parameters<LearningBoredClient['getBoard']>[1],
     requestOptions?: LearningBoredClientOptions,
   ): Promise<LearningBoredBoardResult> => {
     const sdk = createSdk(options, requestOptions?.signal);
@@ -461,6 +462,7 @@ export function createLearningBoredSdkClient(
       () =>
         sdk.getRenderedBoard(boardId, {
           ...(input.kind ? { kind: input.kind } : {}),
+          ...(input.includeSource ? { includeSource: true } : {}),
           widthPx: STUDY_PANEL_WIDTH_PX,
           includeScaffold: true,
           ...(options.getLocalRenderThemeId ? { themeId: options.getLocalRenderThemeId() } : {}),
