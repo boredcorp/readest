@@ -3,6 +3,7 @@ import { RsvpWord, RsvpState, RsvpPosition, RsvpStopPosition, RsvpStartChoice } 
 import { containsCJK, splitTextIntoWords, getHyphenParts } from './utils';
 import { compare as compareCFI } from 'foliate-js/epubcfi.js';
 import { XCFI } from '@/utils/xcfi';
+import { bindSpeedReadingPositionKey } from '@/integrations/learningbored/speed-reading-position';
 
 const DEFAULT_WPM = 300;
 const MIN_WPM = 100;
@@ -19,6 +20,7 @@ const SPLIT_HYPHENS_KEY = 'readest_rsvp_split_hyphens';
 export class RSVPController extends EventTarget {
   private view: FoliateView;
   private bookId: string; // Book hash without session suffix, for persistent storage
+  private readonly positionKey: () => string | null;
   private currentCfi: string | null = null;
 
   private state: RsvpState = {
@@ -42,8 +44,8 @@ export class RSVPController extends EventTarget {
     super();
     this.view = view;
     // Extract book ID (hash) from bookKey format: "{hash}-{sessionId}"
-    // Use only the hash for persistent position storage across sessions
     this.bookId = bookKey.split('-')[0] || bookKey;
+    this.positionKey = bindSpeedReadingPositionKey(`${POSITION_KEY_PREFIX}${this.bookId}`);
     this.loadSettings();
   }
 
@@ -177,7 +179,8 @@ export class RSVPController extends EventTarget {
   }
 
   private loadPositionFromStorage(): RsvpPosition | null {
-    const stored = localStorage.getItem(`${POSITION_KEY_PREFIX}${this.bookId}`);
+    const key = this.positionKey();
+    const stored = key && localStorage.getItem(key);
     if (stored) {
       try {
         return JSON.parse(stored) as RsvpPosition;
@@ -201,16 +204,18 @@ export class RSVPController extends EventTarget {
       cfi,
       wordText: currentWord.text,
     };
-    localStorage.setItem(`${POSITION_KEY_PREFIX}${this.bookId}`, JSON.stringify(position));
+    const key = this.positionKey();
+    if (key) localStorage.setItem(key, JSON.stringify(position));
   }
 
   private clearPositionFromStorage(): void {
-    localStorage.removeItem(`${POSITION_KEY_PREFIX}${this.bookId}`);
+    const key = this.positionKey();
+    if (key) localStorage.removeItem(key);
   }
 
   seedPosition(position: RsvpPosition): void {
-    const storageKey = `${POSITION_KEY_PREFIX}${this.bookId}`;
-    if (!localStorage.getItem(storageKey)) {
+    const storageKey = this.positionKey();
+    if (storageKey && !localStorage.getItem(storageKey)) {
       localStorage.setItem(storageKey, JSON.stringify(position));
     }
   }

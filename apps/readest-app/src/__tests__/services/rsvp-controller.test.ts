@@ -1,4 +1,5 @@
-import { describe, test, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, test, expect, vi } from 'vitest';
+import { updateTransferSession } from '@/integrations/learningbored/transfer-account';
 import { RSVPController } from '@/services/rsvp/RSVPController';
 import { FoliateView } from '@/types/view';
 
@@ -46,6 +47,118 @@ function createMockView(primaryIndex: number, docs: Document[]): FoliateView {
 }
 
 describe('RSVPController', () => {
+  describe('speed reading recovery', () => {
+    const legacyKey = 'readest_rsvp_pos_moon';
+    const legacy = { cfi: 'unowned', wordText: 'legacy' };
+    const create = (key = 'moon-session') =>
+      new RSVPController(createMockView(0, [makeDoc('Silver orbit')]), key);
+
+    function signIn(id: string, token = 'fictional-' + id) {
+      localStorage.setItem('user', JSON.stringify({ id }));
+      localStorage.setItem('token', token);
+      updateTransferSession({ user: { id }, access_token: token });
+    }
+
+    beforeEach(() => {
+      vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+      localStorage.clear();
+    });
+
+    afterEach(() => {
+      updateTransferSession(null);
+      localStorage.clear();
+      vi.unstubAllEnvs();
+    });
+
+    test('resumes only the current learner’s position in the same book across sessions', () => {
+      localStorage.setItem(legacyKey, JSON.stringify(legacy));
+      signIn('cedar');
+      const cedar = create();
+      expect(cedar.getStoredPosition()).toBeNull();
+      cedar.start();
+      cedar.skipForward(1);
+      cedar.stop();
+      const saved = cedar.getStoredPosition();
+      expect(saved?.wordText).toBe('orbit');
+      expect(create('other-session').getStoredPosition()).toBeNull();
+
+      signIn('elm');
+      const elm = create('moon-another');
+      const choice = vi.fn();
+      elm.addEventListener('rsvp-start-choice', choice);
+      elm.requestStart();
+      expect(choice).toHaveBeenCalledWith(
+        expect.objectContaining({
+          detail: expect.objectContaining({ hasSavedPosition: false }),
+        }),
+      );
+      const synced = { cfi: 'elm-place', wordText: 'Silver' };
+      elm.seedPosition(synced);
+      expect(elm.getStoredPosition()).toEqual(synced);
+      signIn('cedar');
+      expect(create('moon-again').getStoredPosition()).toEqual(saved);
+      expect(localStorage.getItem(legacyKey)).toBe(JSON.stringify(legacy));
+    });
+
+    test('a stale controller cannot read, seed, overwrite or clear another account’s position', () => {
+      signIn('cedar');
+      const stale = create();
+      stale.start();
+      signIn('elm');
+      const current = create();
+      stale.seedPosition(legacy);
+      expect(current.getStoredPosition()).toBeNull();
+      const synced = { cfi: 'elm-place', wordText: 'orbit' };
+      current.seedPosition(synced);
+      stale.stop();
+      expect(stale.getStoredPosition()).toBeNull();
+      expect(current.getStoredPosition()).toEqual(synced);
+      stale.startFromBeginning();
+      stale.stop();
+      expect(current.getStoredPosition()).toEqual(synced);
+      signIn('cedar');
+      expect(create().getStoredPosition()).toBeNull();
+    });
+
+    test('only an established session can save a position, including after a token refresh', () => {
+      const guest = create();
+      guest.seedPosition(legacy);
+      expect(guest.getStoredPosition()).toBeNull();
+      signIn('cedar');
+      guest.seedPosition(legacy);
+      const cedar = create();
+      expect(cedar.getStoredPosition()).toBeNull();
+      cedar.start();
+      localStorage.setItem('token', 'fictional-renewed');
+      cedar.stop();
+      signIn('cedar', 'fictional-renewed');
+      expect(cedar.getStoredPosition()).toBeNull();
+      cedar.start();
+      cedar.stop();
+      expect(cedar.getStoredPosition()?.wordText).toBe('Silver');
+      cedar.start();
+      cedar.skipForward(1);
+      updateTransferSession(null);
+      cedar.stop();
+      expect(cedar.getStoredPosition()).toBeNull();
+      signIn('cedar');
+      expect(create().getStoredPosition()?.wordText).toBe('Silver');
+      expect(localStorage.getItem(legacyKey)).toBeNull();
+    });
+
+    test('ordinary Reader keeps its existing per-book position', () => {
+      vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', undefined);
+      vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_ENABLED', undefined);
+      localStorage.setItem(legacyKey, JSON.stringify(legacy));
+      const reader = create();
+      expect(reader.getStoredPosition()).toEqual(legacy);
+      reader.startFromBeginning();
+      expect(localStorage.getItem(legacyKey)).toBeNull();
+      reader.stop();
+      expect(create().getStoredPosition()?.wordText).toBe('Silver');
+    });
+  });
+
   describe('start()', () => {
     test('extracts words from primary spine document only', () => {
       const ch1Doc = makeDoc('Hello world');
