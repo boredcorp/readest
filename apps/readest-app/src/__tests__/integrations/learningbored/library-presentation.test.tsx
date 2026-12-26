@@ -93,6 +93,9 @@ describe('LearningBored library presentation isolation', () => {
     expect(notice.textContent).toContain('including PDFs');
     expect(notice.textContent).toContain('by default');
     expect(notice.textContent).toContain('private cloud storage');
+    expect(notice.textContent).toMatch(
+      /uploads off.*book details, reading progress, highlights and notes/u,
+    );
     expect(screen.queryByText('Private to your account')).toBeNull();
     expect(screen.getByText('Cloud files are private to your account')).toBeTruthy();
     expect(screen.getByRole('button', { name: empty ? 'Import Books' : 'Add book' })).toBeTruthy();
@@ -110,6 +113,7 @@ describe('LearningBored library presentation isolation', () => {
     expect(notice).toContain('after sign-out');
     expect(notice).toContain('separate browser profile');
     expect(notice).toContain('Auto Upload Books to Cloud');
+    expect(notice).toMatch(/uploads off.*book details, reading progress, highlights and notes/u);
     ask.mockResolvedValueOnce(true);
     expect(await confirmLearningBoredImport({ ask }, (text) => text)).toBe(true);
   });
@@ -126,6 +130,8 @@ describe('LearningBored library presentation isolation', () => {
     const source = (path: string) =>
       readFileSync(resolve(import.meta.dirname, '../../..', path), 'utf8');
     const library = source('app/library/page.tsx');
+    const settings = source('app/library/components/SettingsMenu.tsx');
+    expect(settings).toMatch(/Auto Upload Books to Cloud[^]*?getLearningBoredSyncNotice\(_\)/u);
     expect(library).toContain('await importBooks(selectedFiles, groupId)');
     expect(library).toContain('importBooks(result.files, groupId)');
     expect(library).toContain('importBooks(toImportFiles, undefined)');

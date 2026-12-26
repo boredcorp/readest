@@ -146,17 +146,12 @@ export function useSync(bookKey?: string) {
       }
       return records?.filter((rec) => !rec.deleted_at).length || 0;
     } catch (err: unknown) {
-      console.error(err);
-      if (err instanceof Error) {
-        if (err.message.includes('Not authenticated') && settings.keepLogin) {
-          settings.keepLogin = false;
-          setSettings(settings);
-          navigateToLogin(router);
-        }
-        setSyncError(err.message || `Error pulling ${type}`);
-      } else {
-        setSyncError(`Error pulling ${type}`);
+      if (err instanceof Error && err.message === 'Not authenticated' && settings.keepLogin) {
+        settings.keepLogin = false;
+        setSettings(settings);
+        navigateToLogin(router);
       }
+      setSyncError(`Error pulling ${type}`);
       return 0;
     } finally {
       setSyncing(false);
@@ -172,13 +167,8 @@ export function useSync(bookKey?: string) {
       const result = await syncClient.pushChanges(payload);
       setSyncResult(result);
       return true;
-    } catch (err: unknown) {
-      console.error(err);
-      if (err instanceof Error) {
-        setSyncError(err.message || 'Error pushing changes');
-      } else {
-        setSyncError('Error pushing changes');
-      }
+    } catch {
+      setSyncError('Error pushing changes');
       return false;
     } finally {
       setSyncing(false);

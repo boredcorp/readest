@@ -98,6 +98,19 @@ const LearningBoredComprehensionPrompt: React.FC<LearningBoredComprehensionPromp
         ) {
           return;
         }
+        // A prior submission already succeeded. Read its outcome instead of retrying the write.
+        if (
+          typeof submitError === 'object' &&
+          submitError !== null &&
+          'status' in submitError &&
+          submitError.status === 409 &&
+          'code' in submitError &&
+          submitError.code === 'comprehension_already_recorded'
+        ) {
+          setLoading(true);
+          setLoadRevision((revision) => revision + 1);
+          return;
+        }
         setError(translateRef.current('Your answer could not be saved. Please try again.'));
       } finally {
         if (submissionControllerRef.current === controller) {

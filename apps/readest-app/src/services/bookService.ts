@@ -23,6 +23,7 @@ import {
   getMetadataHash,
 } from '@/utils/book';
 import type { BookNav } from '@/services/nav';
+import { getBookLookupMetaHash } from '@/integrations/learningbored/book';
 import { partialMD5, md5 } from '@/utils/md5';
 import { getBaseFilename, getFilename } from '@/utils/path';
 import { BookDoc, DocumentLoader, EXTS } from '@/libs/document';
@@ -147,7 +148,7 @@ export async function mergeBooks(
   book: Book,
   lookupIndex?: BookLookupIndex,
 ): Promise<string | undefined> {
-  if (!book.metaHash) return undefined;
+  if (!getBookLookupMetaHash(book.metaHash)) return undefined;
 
   const metaKey = `${book.metaHash}:${book.format}`;
   const duplicates = lookupIndex
@@ -293,7 +294,7 @@ export async function importBook(
 
     // Aggregate all books with same metaHash and format, deduplicating into one entry
     let bestConfigData: string | undefined;
-    if (!transient && metaHash) {
+    if (!transient && getBookLookupMetaHash(metaHash)) {
       if (!existingBook) {
         const metaKey = `${metaHash}:${format}`;
         const firstMatch = lookupIndex

@@ -93,7 +93,7 @@ export default function StudyDocumentManager({ client, account }: Props) {
       }
       await client.deleteDocument(selected.id);
       if (!account.isCurrent()) return;
-      const cleared = clearDeletedStudyDocument(account, selected);
+      const cleared = await clearDeletedStudyDocument(account, selected);
       if (!current()) return;
       setDocuments((rows) => rows?.filter((row) => row.id !== selected.id) ?? null);
       setMessage(

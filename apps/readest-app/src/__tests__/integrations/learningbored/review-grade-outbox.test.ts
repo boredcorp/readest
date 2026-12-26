@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type {
   LearningBoredDueReviewItem,
@@ -6,6 +6,7 @@ import type {
 } from '@/integrations/learningbored/client';
 import {
   clearLearningBoredReviewGradeOutbox,
+  createAccountGradeOutbox,
   createLearningBoredReviewGradeOutboxEntry,
   readLearningBoredReviewGradeOutbox,
   writeLearningBoredReviewGradeOutbox,
@@ -69,9 +70,66 @@ function request(clientRequestId = 'request-fictional'): LearningBoredSubmitRevi
 describe('LearningBored review grade outbox', () => {
   beforeEach(() => localStorage.clear());
 
-  afterEach(() => localStorage.clear());
+  afterEach(() => {
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  });
 
-  it('clears only the deleted document’s recovery and grade for the current account', () => {
+  function installLocks() {
+    let tail = Promise.resolve();
+    const request = vi.fn((_name: string, operation: () => unknown) => {
+      const current = tail.then(operation);
+      tail = current.then(() => {});
+      return current;
+    });
+    vi.stubGlobal('navigator', { locks: { request } });
+    return request;
+  }
+
+  it('serializes competing reservations, pruning and late clears across tabs', async () => {
+    const lock = installLocks();
+    const storage = () => createStudyStorage('current', () => true);
+    const first = createAccountGradeOutbox(storage());
+    const second = createAccountGradeOutbox(storage());
+    const a = createLearningBoredReviewGradeOutboxEntry(dueItem(), undefined, request('a'));
+    const b = createLearningBoredReviewGradeOutboxEntry(dueItem(), undefined, request('b'));
+    storage().setItem('learningbored.review-grade-outbox.v1', '{');
+    const attempts = [first.read(), first.write(a), second.write(b)];
+    expect(storage().getItem('learningbored.review-grade-outbox.v1')).toBe('{');
+    expect(await Promise.all(attempts)).toEqual([
+      { status: 'empty' },
+      { status: 'stored' },
+      { status: 'conflict', entry: a },
+    ]);
+    expect(await second.write(a)).toEqual({ status: 'stored' });
+    expect(await first.clear('a')).toEqual({ status: 'cleared' });
+    expect(await second.write(b)).toEqual({ status: 'stored' });
+    expect(await first.clear('a')).toEqual({ status: 'conflict', entry: b });
+    expect(await first.clearDocument('other')).toEqual({ status: 'cleared' });
+    expect(await second.read()).toEqual({ status: 'available', entry: b });
+    expect(lock).toHaveBeenCalledTimes(9);
+    expect(new Set(lock.mock.calls.map(([name]) => name)).size).toBe(1);
+  });
+
+  it('fails closed without exclusive access or if the owner changed while waiting', async () => {
+    let current = true;
+    const storage = createStudyStorage('current', () => current);
+    const outbox = createAccountGradeOutbox(storage);
+    const entry = createLearningBoredReviewGradeOutboxEntry(dueItem(), undefined, request());
+    vi.stubGlobal('navigator', {});
+    expect(await outbox.write(entry)).toEqual({ status: 'unavailable' });
+    const lock = installLocks();
+    lock.mockRejectedValueOnce(new Error('blocked'));
+    expect(await outbox.write(entry)).toEqual({ status: 'unavailable' });
+    const queued = outbox.write(entry);
+    current = false;
+    expect(await queued).toEqual({ status: 'unavailable' });
+    current = true;
+    expect(await outbox.read()).toEqual({ status: 'empty' });
+  });
+
+  it('clears only the deleted document’s recovery and grade for the current account', async () => {
+    installLocks();
     const isCurrent = () => true;
     const storage = createStudyStorage('current', isCurrent);
     const other = createStudyStorage('other', isCurrent);
@@ -88,7 +146,7 @@ describe('LearningBored review grade outbox', () => {
       expect(writeLearningBoredReviewGradeOutbox(entry, Date.now(), owner).status).toBe('stored');
     }
 
-    expect(clearDeletedStudyDocument(account, document)).toBe(true);
+    expect(await clearDeletedStudyDocument(account, document)).toBe(true);
     expect(storage.getItem(key)).toBeNull();
     expect(storage.getItem(legacy)).toBeNull();
     expect(storage.getItem(unrelated)).toBe('keep');
@@ -101,7 +159,8 @@ describe('LearningBored review grade outbox', () => {
     });
   });
 
-  it('keeps an unrelated grade and rejects stale or unverifiable cleanup', () => {
+  it('keeps an unrelated grade and rejects stale or unverifiable cleanup', async () => {
+    installLocks();
     const storage = createStudyStorage('current', () => true);
     const account = { revision: 1, storage, isCurrent: () => true };
     const entry = createLearningBoredReviewGradeOutboxEntry(dueItem(), undefined, request());
@@ -109,11 +168,15 @@ describe('LearningBored review grade outbox', () => {
     const key = getLearningBoredReaderSessionStorageKey('book-a');
     storage.setItem(key, 'capture');
     const document = { id: 'document-other', readerBookId: 'book-a' };
-    expect(clearDeletedStudyDocument({ ...account, isCurrent: () => false }, document)).toBe(false);
+    expect(await clearDeletedStudyDocument({ ...account, isCurrent: () => false }, document)).toBe(
+      false,
+    );
     expect(storage.getItem(key)).toBe('capture');
     const blocked = { ...account, storage: { ...storage, removeItem: () => {} } };
-    expect(clearDeletedStudyDocument(blocked, document)).toBe(false);
-    expect(clearDeletedStudyDocument(account, { ...document, readerBookId: null })).toBe(true);
+    expect(await clearDeletedStudyDocument(blocked, document)).toBe(false);
+    expect(await clearDeletedStudyDocument(account, { ...document, readerBookId: null })).toBe(
+      true,
+    );
     expect(storage.getItem(key)).toBe('capture');
     expect(readLearningBoredReviewGradeOutbox(Date.now(), storage)).toEqual({
       status: 'available',

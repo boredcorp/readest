@@ -15,6 +15,7 @@ import {
 } from './client';
 import {
   clearLearningBoredReviewGradeOutbox,
+  createAccountGradeOutbox,
   createLearningBoredReviewGradeOutboxEntry,
   readLearningBoredReviewGradeOutbox,
   writeLearningBoredReviewGradeOutbox,
@@ -625,14 +626,10 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
   const _ = useLearningBoredTranslation();
   const account = useContext(StudyAccountContext);
   // Both entry points must reconcile exactly the same learner's saved grade.
-  const outboxStore = useMemo<LearningBoredReviewOutboxStore>(() => {
+  const outboxStore = useMemo(() => {
     if (suppliedStore) return suppliedStore;
     if (!account) return defaultLearningBoredReviewOutboxStore;
-    return {
-      read: () => readLearningBoredReviewGradeOutbox(Date.now(), account.storage),
-      write: (entry) => writeLearningBoredReviewGradeOutbox(entry, Date.now(), account.storage),
-      clear: (id) => clearLearningBoredReviewGradeOutbox(id, Date.now(), account.storage),
-    };
+    return createAccountGradeOutbox(account.storage);
   }, [account, suppliedStore]);
   const [items, setItems] = useState<LearningBoredDueReviewItem[]>([]);
   const [queue, setQueue] = useState<LearningBoredReviewQueueSummary | null>(null);
@@ -654,6 +651,7 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
   const translateRef = useRef(_);
   translateRef.current = _;
   const pendingActionRef = useRef<PendingAction>(null);
+  const reviewSignal = useRef<AbortSignal | null>(null);
   const pendingGradeRef = useRef<LearningBoredReviewGradeOutboxEntry | null>(null);
   const shownAtRef = useRef(Date.now());
   const questionRef = useRef<HTMLHeadingElement>(null);
@@ -682,6 +680,19 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
     pendingGradeRef.current = null;
     setPendingGrade(null);
   }, []);
+
+  const holdConflictingGrade = useCallback(
+    (entry: LearningBoredReviewGradeOutboxEntry) => {
+      holdPendingGrade(entry);
+      setGradeRecovery('retry');
+      setError(
+        translateRef.current(
+          'A previous grade is still awaiting confirmation. Confirm it before grading another question.',
+        ),
+      );
+    },
+    [holdPendingGrade],
+  );
 
   const loadQueue = useCallback(
     async (
@@ -762,6 +773,7 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
   const submitGrade = useCallback(
     async (entry: LearningBoredReviewGradeOutboxEntry, mode: GradeSubmissionMode) => {
       if (!startAction('grade')) return;
+      const signal = reviewSignal.current;
       setError(null);
       setGradeRecovery(null);
       try {
@@ -777,9 +789,10 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
         ) {
           throw new Error('The grade response did not match the submitted request.');
         }
-        const cleared = outboxStore.clear(entry.request.clientRequestId);
+        const cleared = await outboxStore.clear(entry.request.clientRequestId);
+        if (signal?.aborted || (account && !account.isCurrent())) return;
+        if (cleared.status === 'conflict') return holdConflictingGrade(cleared.entry);
         if (cleared.status !== 'cleared') {
-          if (cleared.status === 'conflict') holdPendingGrade(cleared.entry);
           setGradeRecovery('retry');
           setError(
             _(
@@ -826,9 +839,10 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
       } catch (gradeError) {
         if (gradeError instanceof Error && gradeError.name === 'AbortError') return;
         if (isDefinitiveGradeFailure(gradeError)) {
-          const cleared = outboxStore.clear(entry.request.clientRequestId);
+          const cleared = await outboxStore.clear(entry.request.clientRequestId);
+          if (signal?.aborted || (account && !account.isCurrent())) return;
+          if (cleared.status === 'conflict') return holdConflictingGrade(cleared.entry);
           if (cleared.status === 'cleared') releasePendingGrade();
-          else if (cleared.status === 'conflict') holdPendingGrade(cleared.entry);
           setGradeRecovery('reload');
           setError(
             _(
@@ -849,10 +863,11 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
     },
     [
       _,
+      account,
       advancePast,
       client,
       finishAction,
-      holdPendingGrade,
+      holdConflictingGrade,
       items.length,
       loadQueue,
       outboxStore,
@@ -864,7 +879,7 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
   );
 
   const grade = useCallback(
-    (value: LearningBoredReviewGrade) => {
+    async (value: LearningBoredReviewGrade) => {
       if (
         !current ||
         !answer ||
@@ -889,20 +904,16 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
       };
       const entry = createLearningBoredReviewGradeOutboxEntry(current, documentId, input);
       holdPendingGrade(entry);
-      const stored = outboxStore.write(entry);
+      const signal = reviewSignal.current;
+      const reservation = outboxStore.write(entry);
+      const stored = reservation instanceof Promise ? await reservation : reservation;
+      if (signal?.aborted || (account && !account.isCurrent())) return;
       if (stored.status === 'stored') {
         void submitGrade(entry, 'initial');
         return;
       }
       if (stored.status === 'conflict') {
-        holdPendingGrade(stored.entry);
-        setGradeRecovery('retry');
-        setError(
-          _(
-            'A previous grade is still awaiting confirmation. Confirm it before grading another question.',
-          ),
-        );
-        return;
+        return holdConflictingGrade(stored.entry);
       }
       setGradeRecovery('persist');
       setError(
@@ -913,10 +924,12 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
     },
     [
       _,
+      account,
       answer,
       current,
       documentId,
       gradeRecovery,
+      holdConflictingGrade,
       holdPendingGrade,
       outboxStore,
       selectedOptionId,
@@ -1021,20 +1034,16 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
   const completedCount = reviewedCount + removedCount;
   const remainingCount = Math.max(0, (queue?.dueNow ?? 0) + (queue?.newAvailable ?? 0));
 
-  const retryPendingGrade = useCallback(() => {
+  const retryPendingGrade = useCallback(async () => {
     const entry = pendingGradeRef.current;
-    if (!entry) return;
+    if (!entry || !startAction('grade')) return;
+    const signal = reviewSignal.current;
     if (entry.expiresAt <= Date.now()) {
-      const cleared = outboxStore.clear(entry.request.clientRequestId);
+      const cleared = await outboxStore.clear(entry.request.clientRequestId);
+      finishAction();
+      if (signal?.aborted || (account && !account.isCurrent())) return;
       if (cleared.status === 'conflict') {
-        holdPendingGrade(cleared.entry);
-        setGradeRecovery('retry');
-        setError(
-          _(
-            'A previous grade is still awaiting confirmation. Confirm it before grading another question.',
-          ),
-        );
-        return;
+        return holdConflictingGrade(cleared.entry);
       }
       if (cleared.status === 'unavailable') {
         setError(
@@ -1050,7 +1059,10 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
       return;
     }
 
-    const stored = outboxStore.write(entry);
+    const reservation = outboxStore.write(entry);
+    const stored = reservation instanceof Promise ? await reservation : reservation;
+    finishAction();
+    if (signal?.aborted || (account && !account.isCurrent())) return;
     if (stored.status === 'unavailable') {
       setError(
         _(
@@ -1060,24 +1072,31 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
       return;
     }
     if (stored.status === 'conflict') {
-      holdPendingGrade(stored.entry);
-      setGradeRecovery('retry');
-      setError(
-        _(
-          'A previous grade is still awaiting confirmation. Confirm it before grading another question.',
-        ),
-      );
-      return;
+      return holdConflictingGrade(stored.entry);
     }
     void submitGrade(entry, gradeRecovery === 'persist' ? 'retry-storage' : 'reconcile');
-  }, [_, gradeRecovery, holdPendingGrade, outboxStore, releasePendingGrade, submitGrade]);
+  }, [
+    _,
+    account,
+    finishAction,
+    gradeRecovery,
+    holdConflictingGrade,
+    outboxStore,
+    releasePendingGrade,
+    startAction,
+    submitGrade,
+  ]);
 
-  const reloadQueue = useCallback(() => {
+  const reloadQueue = useCallback(async () => {
     const entry = pendingGradeRef.current;
     if (entry) {
-      const cleared = outboxStore.clear(entry.request.clientRequestId);
+      if (!startAction('grade')) return;
+      const signal = reviewSignal.current;
+      const cleared = await outboxStore.clear(entry.request.clientRequestId);
+      finishAction();
+      if (signal?.aborted || (account && !account.isCurrent())) return;
+      if (cleared.status === 'conflict') return holdConflictingGrade(cleared.entry);
       if (cleared.status !== 'cleared') {
-        if (cleared.status === 'conflict') holdPendingGrade(cleared.entry);
         setGradeRecovery('reload');
         setError(
           _(
@@ -1100,7 +1119,16 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
     setGradeRecovery(null);
     setStatusMessage(_('Reloading the review queue.'));
     void loadQueue(undefined, { resetProgress: true });
-  }, [_, holdPendingGrade, loadQueue, outboxStore, releasePendingGrade]);
+  }, [
+    _,
+    account,
+    finishAction,
+    holdConflictingGrade,
+    loadQueue,
+    outboxStore,
+    releasePendingGrade,
+    startAction,
+  ]);
 
   const continueQueue = useCallback(() => {
     setAnswer(null);
@@ -1111,9 +1139,12 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
 
   useEffect(() => {
     const controller = new AbortController();
+    reviewSignal.current = controller.signal;
     const initialize = async () => {
       let preserveError = false;
-      const stored = outboxStore.read();
+      const result = outboxStore.read();
+      const stored = result instanceof Promise ? await result : result;
+      if (controller.signal.aborted || (account && !account.isCurrent())) return;
       if (stored.status === 'unavailable') {
         preserveError = true;
         setError(
@@ -1137,13 +1168,16 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
           ) {
             throw new Error('The grade response did not match the submitted request.');
           }
-          const cleared = outboxStore.clear(entry.request.clientRequestId);
+          const cleared = await outboxStore.clear(entry.request.clientRequestId);
+          if (controller.signal.aborted) return;
           if (cleared.status === 'cleared') {
             releasePendingGrade();
             setGradeRecovery(null);
             setStatusMessage(translateRef.current('Your previous grade was confirmed.'));
+          } else if (cleared.status === 'conflict') {
+            holdConflictingGrade(cleared.entry);
+            preserveError = true;
           } else {
-            if (cleared.status === 'conflict') holdPendingGrade(cleared.entry);
             preserveError = true;
             setError(
               translateRef.current(
@@ -1155,15 +1189,19 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
           if (gradeError instanceof Error && gradeError.name === 'AbortError') return;
           preserveError = true;
           if (isDefinitiveGradeFailure(gradeError)) {
-            const cleared = outboxStore.clear(entry.request.clientRequestId);
-            if (cleared.status === 'cleared') releasePendingGrade();
-            else if (cleared.status === 'conflict') holdPendingGrade(cleared.entry);
-            setGradeRecovery('reload');
-            setError(
-              translateRef.current(
-                'A previously pending question changed or is no longer available. Reload the queue before continuing.',
-              ),
-            );
+            const cleared = await outboxStore.clear(entry.request.clientRequestId);
+            if (controller.signal.aborted) return;
+            if (cleared.status === 'conflict') {
+              holdConflictingGrade(cleared.entry);
+            } else {
+              if (cleared.status === 'cleared') releasePendingGrade();
+              setGradeRecovery('reload');
+              setError(
+                translateRef.current(
+                  'A previously pending question changed or is no longer available. Reload the queue before continuing.',
+                ),
+              );
+            }
           } else {
             setGradeRecovery('retry');
             setError(
@@ -1181,7 +1219,15 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
     };
     void initialize();
     return () => controller.abort();
-  }, [client, holdPendingGrade, loadQueue, outboxStore, releasePendingGrade]);
+  }, [
+    account,
+    client,
+    holdConflictingGrade,
+    holdPendingGrade,
+    loadQueue,
+    outboxStore,
+    releasePendingGrade,
+  ]);
 
   const recovery: LearningBoredReviewRecoveryView | null = error
     ? {

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Book } from '@/types/book';
 import { getMetadataHash } from '@/utils/book';
 
@@ -130,6 +130,41 @@ describe('importBook metaHash deduplication', () => {
     fs.removeDir.mockResolvedValue(undefined);
     fs.readFile.mockResolvedValue('{}');
   });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each([true, false])(
+    'keeps private documents separate across import and reimport (indexed: %s)',
+    async (indexed) => {
+      vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+      setupMockBookDoc();
+      const books: Book[] = [];
+      const options = indexed ? { lookupIndex: buildBookLookupIndex(books) } : {};
+      const firstFile = new File(['first content'], 'worksheet.epub');
+      const secondFile = new File(['second content'], 'worksheet.epub');
+      mockPartialMD5.mockImplementation(async (file: File) =>
+        file === firstFile ? 'first' : 'second',
+      );
+      const first = await service.importBook(firstFile, books, options);
+      const fs = service.getFs();
+      fs.exists.mockImplementation(async (path: string) => path.startsWith('first'));
+      fs.readFile.mockResolvedValue('{"progress":[5,8],"booknotes":[{"id":"private"}]}');
+
+      const second = await service.importBook(secondFile, books, options);
+      expect(second?.metaHash).toBeTruthy();
+      expect(second?.metaHash).toBe(first?.metaHash);
+      expect(books.map((book) => book.hash)).toEqual(['first', 'second']);
+
+      fs.exists.mockResolvedValue(true);
+      expect(await service.importBook(firstFile, books, options)).toBe(first);
+      expect(books).toEqual([first, second]);
+      expect(books.every((book) => !book.deletedAt)).toBe(true);
+      expect(fs.removeDir).not.toHaveBeenCalled();
+      expect(fs.readFile).not.toHaveBeenCalledWith('first/config.json', 'Books', 'text');
+    },
+  );
 
   it('should detect metaHash match and override existing book with new hash', async () => {
     const metaHash = getMetadataHash(TEST_METADATA);

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useSync } from '@/hooks/useSync';
+import { getBookLookupMetaHash, matchesSyncedBook } from '@/integrations/learningbored/book';
 import { BookConfig, FIXED_LAYOUT_FORMATS } from '@/types/book';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useReaderStore } from '@/store/readerStore';
@@ -41,9 +42,7 @@ export const useProgressSync = (bookKey: string) => {
   const pullConfig = async (bookKey: string) => {
     const book = getBookData(bookKey)?.book;
     if (!user || !book) return;
-    const bookHash = bookKey.split('-')[0]!;
-    const metaHash = book.metaHash;
-    await syncConfigs([], bookHash, metaHash, 'pull');
+    await syncConfigs([], book.hash, getBookLookupMetaHash(book.metaHash), 'pull');
   };
 
   const syncConfig = async () => {
@@ -116,11 +115,7 @@ export const useProgressSync = (bookKey: string) => {
     const book = getBookData(bookKey)?.book;
     if (!syncedConfigs || syncedConfigs.length === 0 || !config || !book) return;
 
-    const bookHash = bookKey.split('-')[0]!;
-    const metaHash = book.metaHash;
-    const syncedConfig = syncedConfigs.filter(
-      (c) => c.bookHash === bookHash || c.metaHash === metaHash,
-    )[0];
+    const syncedConfig = syncedConfigs.find((candidate) => matchesSyncedBook(candidate, book));
     if (syncedConfig) {
       const configCFI = config?.location;
       let remoteCFILocation = syncedConfig.location;

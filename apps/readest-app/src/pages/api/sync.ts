@@ -1,6 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { NextRequest, NextResponse } from 'next/server';
-import { PostgrestError } from '@supabase/supabase-js';
 import { createSupabaseClient } from '@/utils/supabase';
 import { BookDataRecord } from '@/types/book';
 import { transformBookConfigToDB } from '@/utils/transform';
@@ -10,6 +9,7 @@ import { runMiddleware, corsAllMethods } from '@/utils/cors';
 import { SyncData, SyncRecord, SyncResult, SyncType } from '@/libs/sync';
 import { validateUserAndToken } from '@/utils/access';
 import { DBBook, DBBookConfig } from '@/types/records';
+import { reconcileBookBackups } from '@/integrations/learningbored/backup-state';
 
 const transformsToDB = {
   books: transformBookToDB,
@@ -25,7 +25,13 @@ const DBSyncTypeMap = {
 
 type TableName = keyof typeof transformsToDB;
 
-type DBError = { table: TableName; error: PostgrestError };
+const SYNC_FAILURE = 'Reader sync failed.';
+
+function syncFailure(operation: 'pull' | 'push') {
+  // Database errors can include the entire failing row, including passage and note text.
+  console.error(SYNC_FAILURE, operation);
+  return NextResponse.json({ error: SYNC_FAILURE }, { status: 500 });
+}
 
 export async function GET(req: NextRequest) {
   const { user, token } = await validateUserAndToken(req.headers.get('authorization'));
@@ -53,11 +59,6 @@ export async function GET(req: NextRequest) {
 
   try {
     const results: SyncResult = { books: [], configs: [], notes: [] };
-    const errors: Record<TableName, DBError | null> = {
-      books: null,
-      book_notes: null,
-      book_configs: null,
-    };
 
     const queryTables = async (table: TableName, dedupeKeys?: (keyof BookDataRecord)[]) => {
       const PAGE_SIZE = 1000;
@@ -83,10 +84,8 @@ export async function GET(req: NextRequest) {
         query = query.or(`updated_at.gt.${sinceIso},deleted_at.gt.${sinceIso}`);
         query = query.order('updated_at', { ascending: false });
 
-        console.log('Querying table:', table, 'since:', sinceIso, 'offset:', offset);
-
         const { data, error } = await query;
-        if (error) throw { table, error } as DBError;
+        if (error) throw new Error(SYNC_FAILURE);
 
         if (data && data.length > 0) {
           allRecords = allRecords.concat(data);
@@ -117,7 +116,8 @@ export async function GET(req: NextRequest) {
     };
 
     if (!typeParam || typeParam === 'books') {
-      await queryTables('books').catch((err) => (errors['books'] = err));
+      await queryTables('books');
+      await reconcileBookBackups(supabase, user.id, results.books ?? []);
       // TODO: Remove this hotfix for the initial race condition for books sync
       if (results.books?.length === 0 && since.getTime() < 1000) {
         const dummyHash = '00000000000000000000000000000000';
@@ -140,19 +140,10 @@ export async function GET(req: NextRequest) {
       }
     }
     if (!typeParam || typeParam === 'configs') {
-      await queryTables('book_configs').catch((err) => (errors['book_configs'] = err));
+      await queryTables('book_configs');
     }
     if (!typeParam || typeParam === 'notes') {
-      await queryTables('book_notes', ['id']).catch((err) => (errors['book_notes'] = err));
-    }
-
-    const dbErrors = Object.values(errors).filter((err) => err !== null);
-    if (dbErrors.length > 0) {
-      console.error('Errors occurred:', dbErrors);
-      const errorMsg = dbErrors
-        .map((err) => `${err.table}: ${err.error.message || 'Unknown error'}`)
-        .join('; ');
-      return NextResponse.json({ error: errorMsg }, { status: 500 });
+      await queryTables('book_notes', ['id']);
     }
 
     const response = NextResponse.json(results, { status: 200 });
@@ -160,10 +151,8 @@ export async function GET(req: NextRequest) {
     response.headers.set('Pragma', 'no-cache');
     response.headers.delete('ETag');
     return response;
-  } catch (error: unknown) {
-    console.error(error);
-    const errorMessage = (error as PostgrestError).message || 'Unknown error';
-    return NextResponse.json({ error: errorMessage }, { status: 500 });
+  } catch {
+    return syncFailure('pull');
   }
 }
 
@@ -221,7 +210,13 @@ export async function POST(req: NextRequest) {
         .or(orConditions);
 
       if (fetchError) {
-        return { error: fetchError.message };
+        return { error: true };
+      }
+      if (table === 'books') {
+        await reconcileBookBackups(supabase, user.id, [
+          ...dbRecords.map(({ db }) => db),
+          ...(serverRecords ?? []),
+        ]);
       }
 
       // Create lookup map
@@ -271,8 +266,7 @@ export async function POST(req: NextRequest) {
           .select();
 
         if (insertError) {
-          console.log(`Failed to insert ${table} records:`, JSON.stringify(toInsert));
-          return { error: insertError.message };
+          return { error: true };
         }
         batchAuthoritativeRecords.push(...(inserted || []));
       }
@@ -287,8 +281,7 @@ export async function POST(req: NextRequest) {
           .select();
 
         if (updateError) {
-          console.log(`Failed to update ${table} records:`, JSON.stringify(toUpdate));
-          return { error: updateError.message };
+          return { error: true };
         }
         batchAuthoritativeRecords.push(...(updated || []));
       }
@@ -306,9 +299,7 @@ export async function POST(req: NextRequest) {
       upsertRecords('book_notes', ['book_hash', 'id'], notes as BookDataRecord[]),
     ]);
 
-    if (booksResult?.error) throw new Error(booksResult.error);
-    if (configsResult?.error) throw new Error(configsResult.error);
-    if (notesResult?.error) throw new Error(notesResult.error);
+    if (booksResult.error || configsResult.error || notesResult.error) return syncFailure('push');
 
     return NextResponse.json(
       {
@@ -318,10 +309,8 @@ export async function POST(req: NextRequest) {
       },
       { status: 200 },
     );
-  } catch (error: unknown) {
-    console.error(error);
-    const errorMessage = (error as PostgrestError).message || 'Unknown error';
-    return NextResponse.json({ error: errorMessage }, { status: 500 });
+  } catch {
+    return syncFailure('push');
   }
 }
 
@@ -330,13 +319,12 @@ const handler = async (req: NextApiRequest, res: NextApiResponse) => {
     return res.status(400).json({ error: 'Invalid request URL' });
   }
 
-  const protocol = process.env['PROTOCOL'] || 'http';
-  const host = process.env['HOST'] || 'localhost:3000';
-  const url = new URL(req.url, `${protocol}://${host}`);
-
-  await runMiddleware(req, res, corsAllMethods);
-
   try {
+    const protocol = process.env['PROTOCOL'] || 'http';
+    const host = process.env['HOST'] || 'localhost:3000';
+    const url = new URL(req.url, `${protocol}://${host}`);
+    await runMiddleware(req, res, corsAllMethods);
+
     let response: Response;
 
     if (req.method === 'GET') {
@@ -367,9 +355,9 @@ const handler = async (req: NextApiRequest, res: NextApiResponse) => {
     const buffer = Buffer.from(arrayBuffer);
 
     res.send(buffer);
-  } catch (error) {
-    console.error('Error processing request:', error);
-    res.status(500).json({ error: 'Internal Server Error' });
+  } catch {
+    console.error(SYNC_FAILURE);
+    res.status(500).json({ error: SYNC_FAILURE });
   }
 };
 

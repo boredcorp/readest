@@ -257,6 +257,40 @@ describe('private Reader downloads during removal', () => {
     expect(useLibraryStore.getState().getBookByHash(book.hash)?.uploadedAt).toBeNull();
   });
 
+  it('does not import a metadata-only record on another device after cloud removal', async () => {
+    syncedBooks = [{ ...book, uploadedAt: null, updatedAt: 4 }];
+    useLibraryStore.getState().setLibrary([]);
+    renderHook(() => useBooksSync());
+    await vi.waitFor(() => expect(save).toHaveBeenCalled());
+    expect(useLibraryStore.getState().library).toEqual([]);
+    expect(fetchFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps a newer local edit without reviving an earlier backup or fetching its cover', async () => {
+    syncedBooks = [{ ...book, uploadedAt: null, updatedAt: 4 }];
+    useLibraryStore
+      .getState()
+      .setLibrary([{ ...book, title: 'Edited', updatedAt: 5, downloadedAt: 2 }]);
+    renderHook(() => useBooksSync());
+    await vi.waitFor(() => expect(save).toHaveBeenCalled());
+    expect(useLibraryStore.getState().getBookByHash(olive)).toMatchObject({
+      title: 'Edited',
+      downloadedAt: 2,
+      uploadedAt: null,
+    });
+    expect(fetchFile).not.toHaveBeenCalled();
+  });
+
+  it('does not undo a subsequent re-upload when the removal arrives late', async () => {
+    syncedBooks = [{ ...book, uploadedAt: null, updatedAt: 4 }];
+    useLibraryStore
+      .getState()
+      .setLibrary([{ ...book, updatedAt: 5, uploadedAt: 5, coverDownloadedAt: 2 }]);
+    renderHook(() => useBooksSync());
+    await vi.waitFor(() => expect(save).toHaveBeenCalled());
+    expect(useLibraryStore.getState().getBookByHash(olive)?.uploadedAt).toBe(5);
+  });
+
   it('leaves local files intact for cloud-only removal', async () => {
     files.add(olive + '/cover.png');
     files.add(olive + '/book.epub');

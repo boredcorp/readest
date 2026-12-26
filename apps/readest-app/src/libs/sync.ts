@@ -55,8 +55,7 @@ export class SyncClient {
     );
 
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(`Failed to pull changes: ${error.error || res.statusText}`);
+      throw new Error(res.status === 403 ? 'Not authenticated' : 'Reader sync failed.');
     }
 
     const result = await res.json();
@@ -87,8 +86,7 @@ export class SyncClient {
     );
 
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(`Failed to push changes: ${error.error || res.statusText}`);
+      throw new Error(res.status === 403 ? 'Not authenticated' : 'Reader sync failed.');
     }
 
     const result = await res.json();

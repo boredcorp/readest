@@ -1,0 +1,161 @@
+// @vitest-environment node
+import { NextRequest } from 'next/server';
+import type { NextApiRequest, NextApiResponse } from 'next';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildReaderPermanentStorageKey } from '@/integrations/learningbored/permanent-storage-key';
+import purge from '@/pages/api/storage/purge';
+import { GET, POST } from '@/pages/api/sync';
+import { transformBookFromDB } from '@/utils/transform';
+
+const owner = '11111111-1111-4111-8111-111111111111';
+const hash = 'a'.repeat(32);
+const file = (name: string) => ({
+  book_hash: hash,
+  file_key: buildReaderPermanentStorageKey(owner, `Readest/Books/${hash}/${name}`),
+});
+const book = file('Worksheet.pdf');
+const cover = file('cover.png');
+const uploaded = '2026-12-01T12:00:00.000Z';
+const row = { user_id: owner, book_hash: hash, title: 'Worksheet', uploaded_at: uploaded };
+const rpc = vi.fn();
+const update = vi.fn();
+const upsert = vi.fn();
+const files = vi.fn();
+const filters = vi.fn();
+const from = vi.fn();
+vi.mock('@/utils/access', () => ({
+  validateUserAndToken: async () => ({ user: { id: owner }, token: 'fixture' }),
+}));
+vi.mock('@/utils/supabase', () => ({
+  createSupabaseAdminClient: () => ({ rpc }),
+  createSupabaseClient: () => ({ from }),
+}));
+vi.mock('@/utils/cors', () => ({ corsAllMethods: {}, runMiddleware: vi.fn() }));
+vi.mock('@/utils/object', () => ({ deleteObject: vi.fn() }));
+vi.mock('@/integrations/learningbored/upload-session-server', () => ({
+  deletePrivateReaderObject: vi.fn(),
+  ReaderUploadError: class extends Error {
+    constructor(
+      readonly status: number,
+      message: string,
+    ) {
+      super(message);
+    }
+  },
+}));
+
+async function remove(key: string) {
+  const json = vi.fn();
+  await purge(
+    { method: 'DELETE', headers: {}, body: { fileKeys: [key] } } as NextApiRequest,
+    { status: () => ({ json }) } as unknown as NextApiResponse,
+  );
+  return json.mock.calls[0]![0];
+}
+const url = 'https://reader.invalid/api/sync?since=0&type=books';
+const pull = () => GET(new NextRequest(url));
+
+describe('private Reader backup reconciliation', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    rpc
+      .mockResolvedValueOnce({
+        data: { attemptId: owner, sessionId: null, objectKey: book.file_key },
+      })
+      .mockResolvedValue({ data: true });
+    files.mockResolvedValue({ data: [cover], count: 1 });
+    update.mockReturnValue({ error: null });
+    upsert.mockImplementation((records) => ({ select: async () => ({ data: records }) }));
+    from.mockImplementation((table: string) => {
+      const query = {
+        select: () => query,
+        range: () => query,
+        or: () => query,
+        order: () => query,
+        eq: (field: string, value: string) => {
+          filters(table, field, value);
+          return query;
+        },
+        is: (field: string, value: unknown) => {
+          filters(table, field, value);
+          return query;
+        },
+        in: files,
+        not: () => update.mock.results.at(-1)?.value,
+        upsert,
+        update: (patch: unknown) => {
+          update(patch);
+          return query;
+        },
+        data: [{ ...row }],
+      };
+      return query;
+    });
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('clears remote backup metadata without a local book and rejects a stale replica on pull', async () => {
+    expect((await remove(book.file_key)).success).toEqual([book.file_key]);
+    expect(update).toHaveBeenCalledWith({ uploaded_at: null, updated_at: expect.any(String) });
+    expect(filters).toHaveBeenCalledWith('books', 'user_id', owner);
+    expect(filters).toHaveBeenCalledWith('books', 'book_hash', hash);
+    const next = await (await pull()).json();
+    const synced = transformBookFromDB(next.books[0]);
+    expect(synced.uploadedAt).toBeNull();
+    expect(synced.title).toBe('Worksheet');
+    expect(filters).toHaveBeenCalledWith('files', 'user_id', owner);
+    expect(filters).toHaveBeenCalledWith('files', 'deleted_at', null);
+    expect(files).toHaveBeenCalledWith('book_hash', [hash]);
+  });
+
+  it('cannot reassert a deleted backup via a newer metadata push', async () => {
+    const body = JSON.stringify({
+      books: [{ hash, title: 'Renamed', uploadedAt: 123, updatedAt: 999 }],
+    });
+    const result = await POST(new NextRequest(url, { method: 'POST', body }));
+    expect(result.status).toBe(200);
+    expect(upsert.mock.calls[0]![0][0]).toMatchObject({ title: 'Renamed', uploaded_at: null });
+    expect((await result.json()).books[0].uploaded_at).toBeNull();
+  });
+
+  it('preserves a surviving book when deleting its cover or a previous filename', async () => {
+    files.mockResolvedValue({ data: [book], count: 1 });
+    await remove(cover.file_key);
+    await remove(file('Other.pdf').file_key);
+    expect(update).not.toHaveBeenCalled();
+    expect((await (await pull()).json()).books[0].uploaded_at).toBe(uploaded);
+  });
+
+  it('does not settle incomplete evidence and repairs a confirmed absence on retry', async () => {
+    files.mockResolvedValueOnce({ data: [cover], count: 2 });
+    expect((await remove(book.file_key)).success).toEqual([]);
+    expect(update).not.toHaveBeenCalled();
+    const missing = { error: { code: 'LB005' } };
+    rpc
+      .mockResolvedValueOnce(missing)
+      .mockResolvedValueOnce({ data: [], count: 0 })
+      .mockResolvedValueOnce(missing);
+    expect((await remove(book.file_key)).success).toEqual([book.file_key]);
+    expect(update).toHaveBeenCalledOnce();
+  });
+
+  it('leaves normal Readest sync independent of private storage', async () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', undefined);
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_ENABLED', 'false');
+    expect((await (await pull()).json()).books[0].uploaded_at).toBe(uploaded);
+    expect(files).not.toHaveBeenCalled();
+  });
+
+  it('keeps cleanup pending on a failed metadata write after a durable provider receipt', async () => {
+    update.mockReturnValueOnce({ error: { code: '08006' } });
+    expect((await remove(book.file_key)).pending).toEqual([book.file_key]);
+    expect(rpc).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the original marker when the provider receipt is pending', async () => {
+    rpc.mockResolvedValue({ data: false });
+    expect((await remove(book.file_key)).pending).toEqual([book.file_key]);
+    expect(update).not.toHaveBeenCalled();
+  });
+});

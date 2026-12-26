@@ -55,7 +55,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       const failed: Array<{ fileKey: string; error: string }> = [];
       for (const fileKey of [...new Set(fileKeys as string[])]) {
         try {
-          ((await deletePrivateReaderFile(user.id, fileKey)) ? success : pending).push(fileKey);
+          ((await deletePrivateReaderFile(user.id, fileKey, token)) ? success : pending).push(
+            fileKey,
+          );
         } catch (error) {
           // A lost response can leave the retry looking up an already removed file.
           // Only the owner-scoped absence after the upload checks settles it.

@@ -2,11 +2,20 @@ import type { AppService } from '@/types/system';
 import { getLearningBoredPrivateBetaPolicy } from '../private-beta-policy';
 import type { LearningBoredTranslationFunc } from './context';
 
+export function getLearningBoredSyncNotice(translate: LearningBoredTranslationFunc) {
+  return translate(
+    'Even with automatic file uploads off, Reader can still sync book details, reading progress, highlights and notes to your account when you’re signed in.',
+  );
+}
+
 export function getLearningBoredImportNotice(translate: LearningBoredTranslationFunc) {
   if (!getLearningBoredPrivateBetaPolicy().active) return null;
-  return translate(
-    'When signed in, Reader uploads each full book and cover to private cloud storage by default, including PDFs.',
-  );
+  return [
+    translate(
+      'When signed in, Reader uploads each full book and cover to private cloud storage by default, including PDFs.',
+    ),
+    getLearningBoredSyncNotice(translate),
+  ].join(' ');
 }
 
 // Ask once per user-initiated batch, before any book is imported or queued.

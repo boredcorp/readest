@@ -1,9 +1,6 @@
 import { Sha256 } from '@aws-crypto/sha256-js';
 import type { LearningBoredDocumentSummary } from './client';
-import {
-  clearLearningBoredReviewGradeOutbox,
-  readLearningBoredReviewGradeOutbox,
-} from './review-grade-outbox';
+import { createAccountGradeOutbox } from './review-grade-outbox';
 import {
   clearLearningBoredReaderSession,
   getLearningBoredReaderSessionStorageKey,
@@ -60,28 +57,17 @@ export function subscribeToStudyDocumentRemoval(account: StudyAccount, listener:
 }
 
 /** Call only after the owner-scoped API has confirmed removal. */
-export function clearDeletedStudyDocument(
+export async function clearDeletedStudyDocument(
   account: StudyAccount,
   document: RemovedDocument,
-): boolean {
+): Promise<boolean> {
   if (!account.isCurrent()) return false;
   const { storage } = account;
   const { readerBookId, id } = document;
   if (readerBookId) clearLearningBoredReaderSession(readerBookId, account);
 
-  // Inspect without pruning expired or malformed records we cannot attribute to this document.
-  const now = Date.now();
-  const grade = readLearningBoredReviewGradeOutbox(now, {
-    ...storage,
-    removeItem: () => {},
-  });
-  let verified = grade.status !== 'unavailable';
-  if (grade.status === 'available' && grade.entry.occurrence.documentId === id) {
-    verified =
-      clearLearningBoredReviewGradeOutbox(grade.entry.request.clientRequestId, now, storage)
-        .status === 'cleared';
-  }
   if (!account.isCurrent()) return false;
+  const gradeCleanup = createAccountGradeOutbox(storage).clearDocument(id);
   for (const listener of listeners.get(account) ?? []) {
     listener((bookId, documentId) => (documentId ? documentId === id : bookId === readerBookId));
   }
@@ -94,7 +80,8 @@ export function clearDeletedStudyDocument(
     );
     storage.removeItem(REMOVAL_SIGNAL);
     return (
-      verified &&
+      (await gradeCleanup).status === 'cleared' &&
+      account.isCurrent() &&
       (!readerBookId ||
         (storage.getItem(getLearningBoredReaderSessionStorageKey(readerBookId)) === null &&
           storage.getItem(getLegacyLearningBoredReaderSessionStorageKey(readerBookId)) === null))

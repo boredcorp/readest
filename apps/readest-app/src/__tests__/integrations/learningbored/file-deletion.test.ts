@@ -12,7 +12,9 @@ vi.mock('@/integrations/learningbored/upload-session-server', () => ({
     }
   },
 }));
-import { deletePrivateReaderFile } from '@/integrations/learningbored/file-deletion';
+import { deletePrivateReaderFile as removeFile } from '@/integrations/learningbored/file-deletion';
+
+const deletePrivateReaderFile = (owner: string, key: string) => removeFile(owner, key, 'fixture');
 
 const owner = '11111111-1111-4111-8111-111111111111';
 const id = '22222222-2222-4222-8222-222222222222';

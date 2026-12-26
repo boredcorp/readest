@@ -20,6 +20,10 @@ import {
   writeLearningBoredReviewGradeOutbox,
 } from '@/integrations/learningbored/review-grade-outbox';
 import { LearningBoredPresentationThemeProvider } from '@/integrations/learningbored/presentation/context';
+import {
+  createStudyStorage,
+  StudyAccountContext,
+} from '@/integrations/learningbored/study-storage';
 
 const REQUEST_ID = '00000000-0000-4000-8000-000000000006';
 
@@ -254,6 +258,40 @@ describe('LearningBored review panel', () => {
     cleanup();
     localStorage.clear();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('does not send a private grade before reservation or after a queued account change', async () => {
+    let active = true;
+    const isCurrent = () => active;
+    const storage = createStudyStorage('current', isCurrent);
+    const account = { revision: 1, storage, isCurrent };
+    const request = vi.fn(async (_key: string, operation: () => unknown) => operation());
+    vi.stubGlobal('navigator', { locks: { request } });
+    const client = createClient([dueItem('recall-one', 'Which fictional component moves?')]);
+    render(
+      <StudyAccountContext.Provider value={account}>
+        <LearningBoredReviewPanel client={client} onClose={vi.fn()} />
+      </StudyAccountContext.Provider>,
+    );
+    await beginReview();
+    fireEvent.keyDown(window, { key: ' ', code: 'Space' });
+    await screen.findByText('The inner fictional rotor moves.');
+    await waitForGradesReady();
+    let release!: () => void;
+    const turn = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    request.mockImplementationOnce((_key, operation) => turn.then(operation));
+    fireEvent.keyDown(window, { key: '3', code: 'Digit3' });
+    fireEvent.keyDown(window, { key: '4', code: 'Digit4' });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(client.submitReviewGrade).not.toHaveBeenCalled();
+    active = false;
+    release();
+    await request.mock.results[1]?.value;
+    expect(localStorage.length).toBe(0);
+    expect(client.submitReviewGrade).not.toHaveBeenCalled();
   });
 
   it('does not present a false mobile drag affordance', async () => {
@@ -792,6 +830,45 @@ describe('LearningBored review panel', () => {
         delivery: 'recovered',
       }),
     );
+  });
+
+  it('keeps a second tab’s pending grade when a previous recovery is rejected', async () => {
+    const item = dueItem('recall-one', 'Which fictional component moves?');
+    const grade = (clientRequestId: string) =>
+      createLearningBoredReviewGradeOutboxEntry(item, undefined, {
+        clientRequestId,
+        recallItemId: item.recallItem.id,
+        reviewOccurrence: { state: 'new', dueAt: null, reps: 0, lapses: 0 },
+        grade: 'good',
+        elapsedMs: 420,
+      });
+    const second = grade('another-tab');
+    const outboxStore: LearningBoredReviewOutboxStore = {
+      read: () => ({ status: 'available', entry: grade(REQUEST_ID) }),
+      clear: vi.fn<LearningBoredReviewOutboxStore['clear']>(() => ({
+        status: 'conflict',
+        entry: second,
+      })),
+      write: () => ({ status: 'stored' }),
+    };
+    const submitReviewGrade = vi
+      .fn<LearningBoredClient['submitReviewGrade']>()
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Removed'), { status: 404, code: 'not_found' }),
+      )
+      .mockRejectedValueOnce(new Error('Offline'));
+    const client = createClient([item], { submitReviewGrade });
+    render(
+      <LearningBoredReviewPanel client={client} onClose={vi.fn()} outboxStore={outboxStore} />,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry grade' }));
+    await waitFor(() =>
+      expect(submitReviewGrade).toHaveBeenLastCalledWith({
+        ...second.request,
+        delivery: 'recovered',
+      }),
+    );
+    expect(outboxStore.clear).toHaveBeenCalledExactlyOnceWith(REQUEST_ID);
   });
 
   it('reloads the queue instead of retrying a definitive grade rejection forever', async () => {

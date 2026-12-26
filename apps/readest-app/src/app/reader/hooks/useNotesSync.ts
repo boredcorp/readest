@@ -1,6 +1,7 @@
 import { useCallback, useEffect } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useSync } from '@/hooks/useSync';
+import { getBookLookupMetaHash, matchesSyncedBook } from '@/integrations/learningbored/book';
 import { BookNote, FIXED_LAYOUT_FORMATS } from '@/types/book';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useReaderStore } from '@/store/readerStore';
@@ -137,13 +138,15 @@ export const useNotesSync = (bookKey: string) => {
     throttle(
       () => {
         const book = getBookData(bookKey)?.book;
+        if (!book) return;
+        const metaHash = getBookLookupMetaHash(book.metaHash);
         const newNotes = getNewNotes();
         if (newNotes.notes?.length) {
           populateXPointersForPush(newNotes.notes).then((enriched) => {
-            syncNotes(enriched, book?.hash, book?.metaHash, 'both');
+            syncNotes(enriched, book.hash, metaHash, 'both');
           });
         } else {
-          syncNotes(newNotes.notes, book?.hash, book?.metaHash, 'both');
+          syncNotes(newNotes.notes, book.hash, metaHash, 'both');
         }
       },
       SYNC_NOTES_INTERVAL_SEC * 1000,
@@ -179,9 +182,8 @@ export const useNotesSync = (bookKey: string) => {
       if (!syncedNotes?.length || !config) return;
       const view = getView(bookKey);
       const book = getBookData(bookKey)?.book;
-      const newNotes = syncedNotes.filter(
-        (note) => note.bookHash === book?.hash || note.metaHash === book?.metaHash,
-      );
+      if (!book) return;
+      const newNotes = syncedNotes.filter((note) => matchesSyncedBook(note, book));
       if (!newNotes.length) return;
       // Convert xpointer-only notes (from KOReader) to CFI
       const convertedNotes = await convertXPointersOnPull(newNotes);

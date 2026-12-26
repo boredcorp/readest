@@ -83,10 +83,14 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   useThemeStore.setState({ isDarkMode: false });
 });
 
 function studyAccount(availableChalk = CREDITS.availableChalk) {
+  vi.stubGlobal('navigator', {
+    locks: { request: async (_name: string, operation: () => unknown) => operation() },
+  });
   vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
   const isCurrent = vi.fn(() => true);
   const account = {

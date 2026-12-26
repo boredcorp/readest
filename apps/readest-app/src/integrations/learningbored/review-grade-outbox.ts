@@ -348,3 +348,40 @@ export function clearLearningBoredReviewGradeOutbox(
 
   return storage && removeAndVerify(storage) ? { status: 'cleared' } : { status: 'unavailable' };
 }
+
+// All private tabs share the same origin lock. Keep account identifiers out of the
+// lock name and hold it only for synchronous storage operations, never an API call.
+async function withGradeLock<T>(operation: () => T): Promise<T | { status: 'unavailable' }> {
+  try {
+    if (!navigator.locks) return { status: 'unavailable' };
+    return await navigator.locks.request(STORAGE_KEY, operation);
+  } catch {
+    return { status: 'unavailable' };
+  }
+}
+
+export function createAccountGradeOutbox(storage: StudyStorage) {
+  return {
+    // Reading can prune a malformed or expired record, so it needs the same lock.
+    read: () => withGradeLock(() => readLearningBoredReviewGradeOutbox(Date.now(), storage)),
+    write: (entry: LearningBoredReviewGradeOutboxEntry) =>
+      withGradeLock(() => writeLearningBoredReviewGradeOutbox(entry, Date.now(), storage)),
+    clear: (id: string) =>
+      withGradeLock(() => clearLearningBoredReviewGradeOutbox(id, Date.now(), storage)),
+    clearDocument: (documentId: string) =>
+      withGradeLock<LearningBoredReviewGradeOutboxClearResult>(() => {
+        const now = Date.now();
+        // Do not prune an invalid record that cannot be attributed to this document.
+        const grade = readLearningBoredReviewGradeOutbox(now, { ...storage, removeItem: () => {} });
+        if (grade.status === 'unavailable') return grade;
+        if (grade.status === 'available' && grade.entry.occurrence.documentId === documentId) {
+          return clearLearningBoredReviewGradeOutbox(
+            grade.entry.request.clientRequestId,
+            now,
+            storage,
+          );
+        }
+        return { status: 'cleared' };
+      }),
+  };
+}

@@ -31,7 +31,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     }
 
     if (getLearningBoredPrivateBetaPolicy().active) {
-      const complete = await deletePrivateReaderFile(user.id, fileKey);
+      const complete = await deletePrivateReaderFile(user.id, fileKey, token);
       return res.status(complete ? 200 : 202).json({
         state: complete ? 'deleted' : 'cleanup_pending',
         message: complete

@@ -107,15 +107,23 @@ export const useBooksSync = () => {
 
     // Process old books first so that when we update the library the order is preserved
     syncedBooks.sort((a, b) => a.updatedAt - b.updatedAt);
-    const bookHashesInSynced = new Set(syncedBooks.map((book) => book.hash));
-    const oldBooks = library.filter((book) => bookHashesInSynced.has(book.hash));
+    const syncedByHash = new Map(syncedBooks.map((book) => [book.hash, book]));
+    const oldBooks = library.filter((book) => syncedByHash.has(book.hash));
+    // A newer local edit can win the metadata merge, but cannot restore an older backup.
+    const backupRemoved = (book: Book, remote: Book) =>
+      owner && remote.uploadedAt === null && book.uploadedAt && book.uploadedAt <= remote.updatedAt;
     const oldBooksNeedsDownload = oldBooks.filter((book) => {
-      return !book.deletedAt && book.uploadedAt && !book.coverDownloadedAt;
+      return (
+        !book.deletedAt &&
+        book.uploadedAt &&
+        !book.coverDownloadedAt &&
+        !backupRemoved(book, syncedByHash.get(book.hash)!)
+      );
     });
 
     const processOldBook = async (oldBook: Book) => {
       if (owner && oldBook.deletedAt) return oldBook;
-      const matchingBook = syncedBooks.find((newBook) => newBook.hash === oldBook.hash);
+      const matchingBook = syncedByHash.get(oldBook.hash);
       if (matchingBook) {
         if (!matchingBook.deletedAt && matchingBook.uploadedAt && !oldBook.coverDownloadedAt) {
           oldBook.coverImageUrl = await appService?.generateCoverImageUrl(oldBook);
@@ -124,6 +132,7 @@ export const useBooksSync = () => {
           matchingBook.updatedAt >= oldBook.updatedAt
             ? { ...oldBook, ...matchingBook, syncedAt: Date.now() }
             : { ...matchingBook, ...oldBook, syncedAt: Date.now() };
+        if (backupRemoved(oldBook, matchingBook)) mergedBook.uploadedAt = null;
         return mergedBook;
       }
       return oldBook;

@@ -33,6 +33,7 @@ import MenuItem from '@/components/MenuItem';
 import Quota from '@/components/Quota';
 import Menu from '@/components/Menu';
 import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
+import { getLearningBoredSyncNotice } from '@/integrations/learningbored/presentation/import-privacy';
 
 const privateBetaPolicy = getLearningBoredPrivateBetaPolicy();
 
@@ -361,6 +362,11 @@ const SettingsMenu: React.FC<SettingsMenuProps> = ({ onPullLibrary, setIsDropdow
         toggled={isAutoUpload}
         onClick={toggleAutoUploadBooks}
       />
+      {privateBetaPolicy.active && (
+        <p className='text-base-content whitespace-normal px-3 pb-2 text-start text-sm' role='note'>
+          {getLearningBoredSyncNotice(_)}
+        </p>
+      )}
 
       {isTauriAppPlatform() && !appService?.isMobile && (
         <MenuItem
