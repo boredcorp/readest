@@ -64,6 +64,13 @@ function stats(usagePercentage: number) {
 
 const deleted = { success: ['cedar.epub'], failed: [], deletedCount: 1, failedCount: 0 };
 
+function twoPages() {
+  const first = { ...inventory('cedar.epub'), total: 2, totalPages: 2 };
+  const second = { ...inventory('moon.epub'), page: 2, total: 2, totalPages: 2 };
+  vi.mocked(listFiles).mockResolvedValueOnce(first);
+  return { first, second };
+}
+
 async function selectBook() {
   await screen.findByText('cedar.epub');
   fireEvent.click(screen.getByLabelText('Select all files'));
@@ -82,16 +89,127 @@ describe('private Reader cloud inventory', () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
     updateTransferSession(null);
     localStorage.clear();
     vi.unstubAllEnvs();
     vi.resetAllMocks();
   });
 
+  it('discards page one selection and confirmation before deleting on an equally sized page', async () => {
+    const { second } = twoPages();
+    vi.mocked(listFiles).mockResolvedValueOnce(second);
+    vi.mocked(purgeFiles).mockResolvedValueOnce({ ...deleted, success: ['moon.epub'] });
+    render(<StorageManager />);
+    await selectBook();
+    fireEvent.click(screen.getByText('Next'));
+    await screen.findByText('moon.epub');
+    expect(screen.queryByText('Confirm')).toBeNull();
+    expect(screen.getByLabelText<HTMLInputElement>('Select all files').checked).toBe(false);
+    expect(screen.getByText<HTMLButtonElement>('Delete Selected').disabled).toBe(true);
+    expect(purgeFiles).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByLabelText('Select all files'));
+    fireEvent.click(screen.getByText('Delete Selected'));
+    fireEvent.click(screen.getByText('Confirm'));
+    await waitFor(() => expect(listFiles).toHaveBeenCalledTimes(3));
+    expect(purgeFiles).toHaveBeenCalledExactlyOnceWith(['moon.epub'], true, 'cedar');
+  });
+
+  it('closes confirmations and clears selection on sort and while a search is debounced', async () => {
+    render(<StorageManager />);
+    await selectBook();
+    vi.mocked(listFiles).mockResolvedValueOnce(inventory('sorted.epub'));
+    fireEvent.change(screen.getByLabelText('Sort files'), { target: { value: 'file_key-asc' } });
+    await screen.findByText('sorted.epub');
+    expect(screen.queryByText('Confirm')).toBeNull();
+    expect(screen.getByText<HTMLButtonElement>('Delete Selected').disabled).toBe(true);
+    fireEvent.click(screen.getByLabelText('Select all files'));
+    fireEvent.click(screen.getByText('Delete Selected'));
+    expect(screen.getByText('Confirm')).toBeTruthy();
+
+    vi.useFakeTimers();
+    fireEvent.change(screen.getByLabelText('Search files'), { target: { value: 'cedar' } });
+    expect(screen.queryByText('Confirm')).toBeNull();
+    expect(screen.getByLabelText<HTMLInputElement>('Select all files').disabled).toBe(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(screen.getByText('cedar.epub')).toBeTruthy();
+    expect(screen.getByLabelText<HTMLInputElement>('Select all files').checked).toBe(false);
+    expect(purgeFiles).not.toHaveBeenCalled();
+  });
+
+  it('keeps the newest page and its selection when an older page arrives last', async () => {
+    const { first, second } = twoPages();
+    const late = Promise.withResolvers<ReturnType<typeof inventory>>();
+    vi.mocked(listFiles).mockReturnValueOnce(late.promise).mockResolvedValueOnce(first);
+    render(<StorageManager />);
+    await screen.findByText('cedar.epub');
+    fireEvent.click(screen.getByText('Next'));
+    fireEvent.click(screen.getByText('Previous'));
+    await selectBook();
+    await act(async () => late.resolve(second));
+    expect(screen.queryByText('moon.epub')).toBeNull();
+    expect(screen.getByText('cedar.epub')).toBeTruthy();
+    expect(screen.getByText('Confirm')).toBeTruthy();
+    expect(purgeFiles).not.toHaveBeenCalled();
+  });
+
+  it('ignores a stale error and keeps selection disabled until the current page arrives', async () => {
+    const { first } = twoPages();
+    const late = Promise.withResolvers<ReturnType<typeof inventory>>();
+    const current = Promise.withResolvers<ReturnType<typeof inventory>>();
+    vi.mocked(listFiles).mockReturnValueOnce(late.promise).mockReturnValueOnce(current.promise);
+    render(<StorageManager />);
+    await screen.findByText('cedar.epub');
+    fireEvent.click(screen.getByText('Next'));
+    fireEvent.click(screen.getByText('Previous'));
+    await act(async () => late.reject(new Error('Outdated response')));
+    expect(eventDispatcher.dispatch).not.toHaveBeenCalled();
+    expect(screen.getByLabelText<HTMLInputElement>('Select all files').disabled).toBe(true);
+    expect(screen.getByText<HTMLButtonElement>('Delete Selected').disabled).toBe(true);
+    await act(async () => current.resolve(first));
+    expect(screen.getByLabelText<HTMLInputElement>('Select all files').disabled).toBe(false);
+  });
+
+  it('discards the outgoing page as soon as a new search starts', async () => {
+    twoPages();
+    const late = Promise.withResolvers<ReturnType<typeof inventory>>();
+    vi.mocked(listFiles).mockReturnValueOnce(late.promise);
+    render(<StorageManager />);
+    await screen.findByText('cedar.epub');
+    fireEvent.click(screen.getByText('Next'));
+    fireEvent.change(screen.getByLabelText('Search files'), { target: { value: 'cedar' } });
+    await act(async () => late.reject(new Error('Outdated response')));
+    expect(eventDispatcher.dispatch).not.toHaveBeenCalled();
+    expect(screen.getByLabelText<HTMLInputElement>('Select all files').disabled).toBe(true);
+  });
+
+  it('cannot purge an old page after the requested page fails to load', async () => {
+    twoPages();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.mocked(listFiles).mockRejectedValueOnce(new Error('Unavailable'));
+    render(<StorageManager />);
+    await selectBook();
+    fireEvent.click(screen.getByText('Next'));
+    await waitFor(() => expect(eventDispatcher.dispatch).toHaveBeenCalledOnce());
+    expect(screen.queryByText('cedar.epub')).toBeNull();
+    expect(screen.queryByText('Confirm')).toBeNull();
+    expect(screen.getByLabelText<HTMLInputElement>('Select all files').disabled).toBe(true);
+    expect(purgeFiles).not.toHaveBeenCalled();
+  });
+
   it('discards files, search, statistics and confirmations on direct account replacement', async () => {
     const view = render(<StorageManager />);
     await screen.findByText('cedar.epub');
+    vi.useFakeTimers();
     fireEvent.change(screen.getByLabelText('Search files'), { target: { value: 'cedar' } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    vi.useRealTimers();
     await selectBook();
     authenticate('elm');
     vi.mocked(listFiles).mockResolvedValue(inventory('elm.epub'));

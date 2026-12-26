@@ -34,8 +34,9 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
   const { appService } = useEnv();
   const { libraryLoaded } = useLibrary();
   const { safeAreaInsets } = useThemeStore();
-  const [loading, setLoading] = useState(false);
-  const [filesLoaded, setFilesLoaded] = useState(false);
+  const [fileStatus, setFileStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [deleting, setDeleting] = useState(false);
+  const [revision, setRevision] = useState(0);
   const [files, setFiles] = useState<FileRecord[]>([]);
   const [stats, setStats] = useState<StorageStats | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set());
@@ -48,56 +49,69 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
   const [showConfirmDelete, setShowConfirmDelete] = useState(false);
   const [expandedBooks, setExpandedBooks] = useState<Set<string>>(new Set());
 
-  const loadFiles = useCallback(async () => {
-    if (!isCurrent()) return;
-    setLoading(true);
-    try {
-      const params: ListFilesParams = {
-        page: currentPage,
-        pageSize: 20,
-        sortBy,
-        sortOrder,
-      };
-
-      if (searchQuery.trim()) {
-        params.search = searchQuery.trim();
-      }
-
-      const response = await listFiles(params, owner);
-      if (!isCurrent()) return;
-      setFiles(response.files);
-      setTotalPages(response.totalPages);
-      setFilesLoaded(true);
-    } catch (error) {
-      if (!isCurrent()) return;
-      console.error('Failed to load files:', error);
-      eventDispatcher.dispatch('toast', {
-        type: 'info',
-        message: _('Failed to load files'),
-      });
-    } finally {
-      if (isCurrent()) setLoading(false);
-    }
-  }, [currentPage, sortBy, sortOrder, searchQuery, _, owner, isCurrent]);
-
-  const loadStats = useCallback(async () => {
-    if (!isCurrent()) return;
-    setLoading(true);
-    try {
-      const statsData = await getStorageStats(owner);
-      if (isCurrent()) setStats(statsData);
-    } catch (error) {
-      if (!isCurrent()) return;
-      console.error('Failed to load stats:', error);
-    } finally {
-      if (isCurrent()) setLoading(false);
-    }
-  }, [owner, isCurrent]);
+  const pendingSearch = searchInput !== searchQuery;
+  const loading = fileStatus === 'loading' || pendingSearch || deleting;
+  const updateSelection = useCallback((keys: Set<string>) => {
+    setSelectedFiles(keys);
+    setShowConfirmDelete(false);
+  }, []);
 
   useEffect(() => {
-    loadFiles();
-    loadStats();
-  }, [loadFiles, loadStats]);
+    if (pendingSearch || !isCurrent()) return;
+    let active = true;
+    updateSelection(new Set());
+    setFileStatus('loading');
+    setFiles([]);
+    const params: ListFilesParams = { page: currentPage, pageSize: 20, sortBy, sortOrder };
+    if (searchQuery.trim()) params.search = searchQuery.trim();
+
+    listFiles(params, owner)
+      .then((response) => {
+        if (!active || !isCurrent()) return;
+        setFiles(response.files);
+        setTotalPages(response.totalPages);
+        setFileStatus('ready');
+      })
+      .catch((error) => {
+        if (!active || !isCurrent()) return;
+        setFileStatus('error');
+        console.error('Failed to load files:', error);
+        eventDispatcher.dispatch('toast', {
+          type: 'info',
+          message: _('Failed to load files'),
+        });
+      });
+    return () => {
+      active = false;
+    };
+  }, [
+    currentPage,
+    sortBy,
+    sortOrder,
+    searchQuery,
+    pendingSearch,
+    _,
+    owner,
+    isCurrent,
+    revision,
+    updateSelection,
+  ]);
+
+  // Stats are independent of pagination and must never enable file actions.
+  useEffect(() => {
+    if (!isCurrent()) return;
+    let active = true;
+    getStorageStats(owner)
+      .then((data) => {
+        if (active && isCurrent()) setStats(data);
+      })
+      .catch((error) => {
+        if (active && isCurrent()) console.error('Failed to load stats:', error);
+      });
+    return () => {
+      active = false;
+    };
+  }, [owner, isCurrent, revision]);
 
   // Group files by book_hash
   const groupedFiles = React.useMemo(() => {
@@ -145,11 +159,7 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
   };
 
   const handleSelectAll = (checked: boolean) => {
-    if (checked) {
-      setSelectedFiles(new Set(files.map((f) => f.file_key)));
-    } else {
-      setSelectedFiles(new Set());
-    }
+    updateSelection(new Set(checked ? files.map((f) => f.file_key) : []));
   };
 
   const handleSelectBook = (bookFiles: FileRecord[], checked: boolean) => {
@@ -164,7 +174,7 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
       }
     });
 
-    setSelectedFiles(newSelected);
+    updateSelection(newSelected);
   };
 
   const handleSelectFile = (fileKey: string, checked: boolean) => {
@@ -174,7 +184,7 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
     } else {
       newSelected.delete(fileKey);
     }
-    setSelectedFiles(newSelected);
+    updateSelection(newSelected);
   };
 
   const isBookSelected = (bookFiles: FileRecord[]): boolean => {
@@ -188,14 +198,17 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
     return selectedCount > 0 && selectedCount < allBookFiles.length;
   };
 
+  const selectedKeys = files.map((file) => file.file_key).filter((key) => selectedFiles.has(key));
+  const canDelete =
+    !loading && selectedKeys.length > 0 && selectedKeys.length === selectedFiles.size;
+
   const handleDeleteSelected = async () => {
-    if (!isCurrent() || selectedFiles.size === 0) return;
+    if (!isCurrent() || !showConfirmDelete || !canDelete) return;
     if (!libraryLoaded || !appService) return;
 
-    setLoading(true);
+    setDeleting(true);
     try {
-      const fileKeys = Array.from(selectedFiles);
-      const result = await purgeFiles(fileKeys, true, owner);
+      const result = await purgeFiles(selectedKeys, true, owner);
       if (!isCurrent()) return;
 
       const removed = new Set([...result.success, ...(result.pending ?? [])]);
@@ -220,10 +233,8 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
           await appService.saveLibraryBooks(updated);
           if (!isCurrent()) return;
         }
-        await loadFiles();
-        await loadStats();
-        if (!isCurrent()) return;
-        setSelectedFiles(new Set());
+        updateSelection(new Set());
+        setRevision((value) => value + 1);
       }
       if (result.deletedCount > 0) {
         eventDispatcher.dispatch('toast', {
@@ -252,7 +263,7 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
       });
     } finally {
       if (isCurrent()) {
-        setLoading(false);
+        setDeleting(false);
         setShowConfirmDelete(false);
       }
     }
@@ -268,9 +279,10 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
   );
 
   useEffect(() => {
+    if (!pendingSearch) return;
     handleSearchChange(searchInput);
     return handleSearchChange.cancel;
-  }, [searchInput, handleSearchChange]);
+  }, [pendingSearch, searchInput, handleSearchChange]);
 
   const formatFileSize = (bytes: number): string => {
     if (bytes === 0) return '0 B';
@@ -293,7 +305,7 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
     return bookFiles.reduce((sum, file) => sum + file.file_size, 0);
   };
 
-  const isAllSelected = files.length > 0 && selectedFiles.size === files.length;
+  const isAllSelected = files.length > 0 && files.every((file) => selectedFiles.has(file.file_key));
 
   return (
     <div className='flex flex-col gap-6'>
@@ -360,9 +372,12 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
               aria-label={_('Search files')}
               placeholder={_('Search files...')}
               value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
+              onChange={(e) => {
+                updateSelection(new Set());
+                setSearchInput(e.target.value);
+              }}
               className='input input-bordered input-sm w-full sm:w-64'
-              disabled={loading}
+              disabled={deleting}
             />
 
             <select
@@ -373,7 +388,7 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
                 setSortBy(newSortBy as ListFilesParams['sortBy']);
                 setSortOrder(newSortOrder as 'asc' | 'desc');
               }}
-              disabled={loading}
+              disabled={deleting || pendingSearch}
               className='select select-bordered select-sm'
             >
               <option value='created_at-desc'>{_('Newest First')}</option>
@@ -389,12 +404,12 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
         {/* Actions Bar */}
         <div className='bg-base-200 border-base-300 flex items-center justify-between border-b p-4'>
           <span className='text-base-content text-sm'>
-            {_('{{count}} selected', { count: selectedFiles.size })}
+            {_('{{count}} selected', { count: selectedKeys.length })}
           </span>
           <button
             onClick={() => setShowConfirmDelete(true)}
             className='btn btn-error btn-sm'
-            disabled={loading || selectedFiles.size === 0}
+            disabled={!canDelete}
           >
             {_('Delete Selected')}
           </button>
@@ -416,7 +431,7 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
                         checked={isAllSelected}
                         onChange={(e) => handleSelectAll(e.target.checked)}
                         className='checkbox checkbox-sm'
-                        disabled={!filesLoaded || loading}
+                        disabled={!files.length || loading}
                       />
                     </label>
                   </div>
@@ -427,7 +442,7 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
               </tr>
             </thead>
             <tbody>
-              {!filesLoaded ? (
+              {fileStatus === 'loading' ? (
                 <>
                   {[...Array(5)].map((_, i) => (
                     <tr key={i}>
@@ -449,6 +464,12 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
                     </tr>
                   ))}
                 </>
+              ) : fileStatus === 'error' ? (
+                <tr>
+                  <td colSpan={4} className='text-center'>
+                    {_('Failed to load files')}
+                  </td>
+                </tr>
               ) : groupedFiles.size === 0 ? (
                 <tr>
                   <td colSpan={4} className='text-center'>
@@ -584,7 +605,7 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
         <div className='border-base-300 flex items-center justify-between border-t p-4'>
           <button
             onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-            disabled={currentPage === 1}
+            disabled={deleting || pendingSearch || currentPage === 1}
             className='btn btn-sm'
           >
             {_('Previous')}
@@ -594,7 +615,7 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
           </span>
           <button
             onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-            disabled={currentPage === totalPages}
+            disabled={deleting || pendingSearch || currentPage === totalPages}
             className='btn btn-sm'
           >
             {_('Next')}
@@ -603,7 +624,7 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
       </div>
 
       {/* Confirm Delete Modal */}
-      {showConfirmDelete && (
+      {showConfirmDelete && canDelete && (
         <div
           className={clsx('fixed bottom-0 left-0 right-0 z-50 flex justify-center')}
           style={{
@@ -613,7 +634,7 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
           <Alert
             title={_('Confirm Deletion')}
             message={_('Are you sure to delete {{count}} selected file(s)?', {
-              count: selectedFiles.size,
+              count: selectedKeys.length,
             })}
             onCancel={() => {
               setShowConfirmDelete(false);
