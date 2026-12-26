@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { Book } from '@/types/book';
 import { type CloudPart, isUnfinishedRemoval } from '@/integrations/learningbored/cloud-deletion';
 
 export type TransferType = 'upload' | 'download' | 'delete';
@@ -29,6 +30,8 @@ export interface TransferItem {
   priority: number; // Lower = higher priority
   isBackground: boolean;
   remaining?: CloudPart[];
+  removalTarget?: Pick<Book, 'sourceTitle' | 'format' | 'deletedAt'>;
+  copyAfter?: string;
 }
 
 interface TransferState {
@@ -48,6 +51,7 @@ interface TransferState {
     type: TransferType,
     priority?: number,
     isBackground?: boolean,
+    copyAfter?: string,
   ) => string;
   removeTransfer: (transferId: string) => void;
   updateTransferProgress: (
@@ -93,6 +97,31 @@ const generateTransferId = (): string => {
   return `${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
 };
 
+export function createTransfer(
+  bookHash: string,
+  bookTitle: string,
+  type: TransferType,
+  priority = 10,
+  isBackground = false,
+): TransferItem {
+  return {
+    id: generateTransferId(),
+    bookHash,
+    bookTitle,
+    type,
+    status: 'pending',
+    progress: 0,
+    totalBytes: 0,
+    transferredBytes: 0,
+    transferSpeed: 0,
+    retryCount: 0,
+    maxRetries: 3,
+    createdAt: Date.now(),
+    priority,
+    isBackground,
+  };
+}
+
 export const useTransferStore = create<TransferState>((set, get) => ({
   transfers: {},
   isQueuePaused: false,
@@ -102,24 +131,10 @@ export const useTransferStore = create<TransferState>((set, get) => ({
 
   setIsTransferQueueOpen: (isOpen) => set({ isTransferQueueOpen: isOpen }),
 
-  addTransfer: (bookHash, bookTitle, type, priority = 10, isBackground = false) => {
-    const id = generateTransferId();
-    const transfer: TransferItem = {
-      id,
-      bookHash,
-      bookTitle,
-      type,
-      status: 'pending',
-      progress: 0,
-      totalBytes: 0,
-      transferredBytes: 0,
-      transferSpeed: 0,
-      retryCount: 0,
-      maxRetries: 3,
-      createdAt: Date.now(),
-      priority,
-      isBackground,
-    };
+  addTransfer: (bookHash, bookTitle, type, priority = 10, isBackground = false, copyAfter) => {
+    const transfer = createTransfer(bookHash, bookTitle, type, priority, isBackground);
+    if (copyAfter) transfer.copyAfter = copyAfter;
+    const { id } = transfer;
 
     set((state) => ({
       transfers: { ...state.transfers, [id]: transfer },

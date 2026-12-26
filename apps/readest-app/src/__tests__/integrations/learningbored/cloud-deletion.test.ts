@@ -143,6 +143,184 @@ describe('private Reader book removal', () => {
     expect(paths()).toEqual(['book.epub', 'cover.png']);
   });
 
+  it('refuses removal before cancelling copies or reporting queued when storage is full', () => {
+    queue.pauseQueue();
+    const copy = queue.queueDownload(book, 10, owner)!;
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Full', 'QuotaExceededError');
+    });
+    try {
+      expect(() => queue.prepareRemoval(book, owner, 'both')).toThrow();
+      expect(queue.queueDelete(book, 1, false, owner)).toBeNull();
+      expect(Object.keys(transfers())).toEqual([copy]);
+      expect(transfers()[copy]?.status).toBe('pending');
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it('recovers a full removal after interruption before the first local write', async () => {
+    local.add('book.epub');
+    local.add('cover.png');
+    queue.prepareRemoval(book, owner, 'both');
+    expect(send).not.toHaveBeenCalled();
+    signIn(other);
+    expect(transfers()).toEqual({});
+    send.mockImplementation(async () => deleted());
+    signIn(owner);
+    await vi.waitFor(() => expect(Object.values(transfers())[0]?.status).toBe('completed'));
+    expect(paths()).toEqual(['book.epub', 'cover.png']);
+    expect(book.deletedAt).toBeTruthy();
+    expect(local.size).toBe(0);
+  });
+
+  it('recovers a paused removal after a stale tab rewrites its entire queue', async () => {
+    const snapshot = 'readest_transfer_queue:v2:' + owner;
+    queue.pauseQueue();
+    queue.queueUpload(book, 10, owner);
+    const stale = JSON.parse(localStorage.getItem(snapshot)!);
+    const id = queue.queueDelete(book, 1, false, owner)!;
+    const pending = localStorage.getItem(snapshot)!;
+    localStorage.setItem(snapshot, JSON.stringify({ ...stale, isQueuePaused: false }));
+    signIn(other);
+    signIn(owner);
+    expect(useTransferStore.getState().isQueuePaused).toBe(true);
+    expect(transfers()[id]?.status).toBe('pending');
+    expect(queue.queueDownload(book, 1, owner)).toBeNull();
+    send.mockImplementation(async () => deleted());
+    queue.resumeQueue();
+    await vi.waitFor(() => expect(transfers()[id]?.status).toBe('completed'));
+    expect(upload).not.toHaveBeenCalled();
+    expect(paths()).toEqual(['book.epub', 'cover.png']);
+    localStorage.setItem(snapshot, pending);
+    signIn(other);
+    signIn(owner);
+    expect(transfers()[id]).toBeUndefined();
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('retains the unresolved cover if the normal queue is lost between retries', async () => {
+    send
+      .mockResolvedValueOnce(deleted())
+      .mockResolvedValueOnce(Response.json({ state: 'cleanup_pending' }, { status: 202 }));
+    const id = queue.queueDelete(book, 1, false, owner)!;
+    await vi.waitFor(() => expect(transfers()[id]?.status).toBe('cleanup_pending'));
+    localStorage.setItem('readest_transfer_queue:v2:' + owner, '{');
+    signIn(other);
+    signIn(owner);
+    expect(transfers()[id]?.remaining).toEqual(['cover']);
+    expect(transfers()[id]?.status).toBe('cleanup_pending');
+    send.mockResolvedValueOnce(deleted());
+    queue.retryTransfer(id);
+    await vi.waitFor(() => expect(transfers()[id]?.status).toBe('completed'));
+    expect(paths()).toEqual(['book.epub', 'cover.png', 'cover.png']);
+  });
+
+  it('rejects a stale paused upload even after settlement and allows a new upload', async () => {
+    queue.pauseQueue();
+    const snapshot = 'readest_transfer_queue:v2:' + owner;
+    const copy = queue.queueUpload(book, 10, owner)!;
+    const stale = localStorage.getItem(snapshot)!;
+    const id = queue.queueDelete(book, 1, false, owner)!;
+    send.mockImplementation(async () => deleted());
+    queue.resumeQueue();
+    await vi.waitFor(() => expect(transfers()[id]?.status).toBe('completed'));
+    signIn(other);
+    localStorage.setItem(snapshot, stale);
+    signIn(owner);
+    await vi.waitFor(() => expect(transfers()[copy]).toBeUndefined());
+    expect(upload).not.toHaveBeenCalled();
+    expect(queue.queueUpload(book, 1, owner)).toBeTruthy();
+    await vi.waitFor(() => expect(upload).toHaveBeenCalledOnce());
+  });
+
+  it('rechecks pause after waiting behind a transfer in another tab', async () => {
+    const gate = Promise.withResolvers<void>();
+    const lockReleased = Promise.withResolvers<void>();
+    const request = vi.fn(async (_: string, run: () => Promise<void>) => {
+      await gate.promise;
+      await run();
+      lockReleased.resolve();
+    });
+    vi.stubGlobal('navigator', { locks: { request } });
+    send.mockImplementation(async () => deleted());
+    const id = queue.queueDelete(book, 1, false, owner)!;
+    expect(request).toHaveBeenCalledOnce();
+    queue.pauseQueue();
+    gate.resolve();
+    await lockReleased.promise;
+    expect(send).not.toHaveBeenCalled();
+    expect(transfers()[id]?.status).toBe('pending');
+    queue.resumeQueue();
+    await vi.waitFor(() => expect(transfers()[id]?.status).toBe('completed'));
+    expect(paths()).toEqual(['book.epub', 'cover.png']);
+  });
+
+  it('preserves a stronger request that arrived while cloud cleanup was running', async () => {
+    const gate = Promise.withResolvers<void>();
+    local.add('book.epub');
+    send.mockImplementation(async () => {
+      await gate.promise;
+      return deleted();
+    });
+    const id = queue.queueDelete(book, 1, false, owner)!;
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    queue.prepareRemoval(book, owner, 'both');
+    gate.resolve();
+    await vi.waitFor(() => expect(transfers()[id]?.status).toBe('completed'));
+    signIn(other);
+    signIn(owner);
+    await vi.waitFor(() => expect(local.size).toBe(0));
+    expect(book.deletedAt).toBeTruthy();
+    expect(paths()).toEqual(['book.epub', 'cover.png']);
+  });
+
+  it('keeps the previous queue intact if migrating a removal runs out of storage', async () => {
+    signIn(other);
+    const snapshot = 'readest_transfer_queue:v2:' + owner;
+    const old = JSON.stringify({
+      transfers: {
+        legacy: {
+          id: 'legacy',
+          bookHash: book.hash,
+          bookTitle: book.title,
+          type: 'delete',
+          status: 'pending',
+          remaining: ['cover'],
+          priority: 1,
+          retryCount: 0,
+          maxRetries: 3,
+        },
+      },
+      isQueuePaused: true,
+    });
+    localStorage.setItem(snapshot, old);
+    const original = Storage.prototype.setItem;
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+      this: Storage,
+      key,
+      value,
+    ) {
+      if (key !== 'user' && key !== 'token' && key !== snapshot)
+        throw new DOMException('Full', 'QuotaExceededError');
+      original.call(this, key, value);
+    });
+    try {
+      signIn(owner);
+    } finally {
+      write.mockRestore();
+    }
+    queue.pauseQueue();
+    expect(localStorage.getItem(snapshot)).toBe(old);
+    signIn(other);
+    signIn(owner);
+    send.mockResolvedValueOnce(deleted());
+    queue.resumeQueue();
+    await vi.waitFor(() => expect(transfers()['legacy']?.status).toBe('completed'));
+    expect(paths()).toEqual(['cover.png']);
+  });
+
   it('refuses to upload a cover alone or to resurrect a deleted book', async () => {
     local.add('cover.png');
     await expect(uploadBook(fs, async () => '', book)).rejects.toThrow();

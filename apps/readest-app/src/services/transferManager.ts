@@ -11,6 +11,16 @@ import {
   reconcileDeletions,
 } from '@/integrations/learningbored/cloud-deletion';
 import {
+  checkpointRemoval,
+  lastRemoval,
+  readRemoval,
+  removalBook,
+  reserveRemoval,
+  restoreRemovals,
+  runBookTransfer,
+  settleRemoval,
+} from '@/integrations/learningbored/removal-journal';
+import {
   type TransferSession,
   transferOwner,
   updateTransferSession,
@@ -33,9 +43,11 @@ function canQueue(subject?: string) {
 
 function canCopy(book: Book, subject?: string) {
   if (!canQueue(subject)) return false;
-  if (!transferOwner()) return true;
+  const owner = transferOwner();
+  if (!owner) return true;
   return (
     !book.deletedAt &&
+    !readRemoval(owner, book.hash) &&
     !Object.values(useTransferStore.getState().transfers).some(
       (item) => item.bookHash === book.hash && isUnfinishedRemoval(item),
     )
@@ -45,7 +57,6 @@ function canCopy(book: Book, subject?: string) {
 interface PersistedQueueData {
   transfers: Record<string, TransferItem>;
   isQueuePaused: boolean;
-  uncertainUploads?: string[];
 }
 
 type UpdateBook = (book: Book, resolve?: (current: Book) => Book | undefined) => Promise<void>;
@@ -59,9 +70,7 @@ class TransferManager {
   private isInitialized = false;
   private getLibrary: (() => Book[]) | null = null;
   private updateBook: UpdateBook | null = null;
-  // An upload may have published only the cover or lost a response. These
-  // owner-scoped hashes survive a retry or dismissal of the visible history.
-  private uncertainUploads = new Set<string>();
+  private queueRestoreFailed = false;
   private _: TranslationFunc | null = null;
 
   private constructor() {}
@@ -105,7 +114,6 @@ class TransferManager {
     this.isProcessing = false;
     for (const controller of this.abortControllers.values()) controller.abort();
     this.abortControllers.clear();
-    this.uncertainUploads.clear();
     useTransferStore.setState({
       transfers: {},
       isQueuePaused: false,
@@ -147,7 +155,15 @@ class TransferManager {
       return existing.id;
     }
 
-    const transferId = store.addTransfer(book.hash, book.title, 'upload', priority);
+    const owner = transferOwner();
+    const transferId = store.addTransfer(
+      book.hash,
+      book.title,
+      'upload',
+      priority,
+      false,
+      owner ? lastRemoval(owner, book.hash) : undefined,
+    );
     this.persistQueue();
     this.processQueue();
     return transferId;
@@ -167,7 +183,15 @@ class TransferManager {
       return existing.id;
     }
 
-    const transferId = store.addTransfer(book.hash, book.title, 'download', priority);
+    const owner = transferOwner();
+    const transferId = store.addTransfer(
+      book.hash,
+      book.title,
+      'download',
+      priority,
+      false,
+      owner ? lastRemoval(owner, book.hash) : undefined,
+    );
     this.persistQueue();
     this.processQueue();
     return transferId;
@@ -187,24 +211,31 @@ class TransferManager {
 
     const store = useTransferStore.getState();
 
-    const existing = store.getTransferByBookHash(book.hash, 'delete');
-    if (existing) {
-      return existing.id;
-    }
-
     if (transferOwner()) {
-      this.prepareRemoval(book, subject);
-      const previous = Object.values(store.transfers).find(
-        (item) =>
-          item.bookHash === book.hash && item.type === 'delete' && item.status !== 'completed',
-      );
-      if (previous) {
-        this.retryTransfer(previous.id);
-        return previous.id;
+      let job: TransferItem | undefined;
+      try {
+        job = this.prepareRemoval(
+          book,
+          subject,
+          book.deletedAt ? 'both' : 'cloud',
+          priority,
+          isBackground,
+        );
+      } catch {
+        return null;
       }
+      if (!job) return null;
+      const { transfers } = useTransferStore.getState();
+      const previous = transfers[job.id];
+      if (previous?.status === 'in_progress' || previous?.status === 'pending') return job.id;
+      useTransferStore.setState({ transfers: { ...transfers, [job.id]: job } });
+      this.reconcileQueue(false);
+      this.retryTransfer(job.id);
+      return job.id;
     }
+    const existing = store.getTransferByBookHash(book.hash, 'delete');
+    if (existing) return existing.id;
     const transferId = store.addTransfer(book.hash, book.title, 'delete', priority, isBackground);
-    if (transferOwner()) this.reconcileQueue(false);
     this.persistQueue();
     this.processQueue();
     return transferId;
@@ -212,8 +243,19 @@ class TransferManager {
 
   // Stop conflicting copies before the first local write. The processing
   // batch waits for any in-flight operations before dispatching deletion.
-  prepareRemoval(book: Book, subject?: string, scope: 'local' | 'cloud' = 'cloud') {
+  prepareRemoval(
+    book: Book,
+    subject?: string,
+    scope: 'local' | 'cloud' | 'both' = 'cloud',
+    priority = 1,
+    background = false,
+  ) {
     if (!canQueue(subject) || !this.isReady()) throw new Error('Cannot queue removal');
+    const owner = transferOwner();
+    const job =
+      owner && scope !== 'local'
+        ? reserveRemoval(owner, book, scope === 'both', priority, background)
+        : undefined;
     const store = useTransferStore.getState();
     for (const copy of Object.values(store.transfers)) {
       if (copy.bookHash !== book.hash || copy.type === 'delete' || copy.status === 'completed')
@@ -224,6 +266,7 @@ class TransferManager {
       if (scope === 'local') store.removeTransfer(copy.id);
     }
     if (scope === 'local') this.persistQueue();
+    return job;
   }
 
   queueBatchUploads(books: Book[], priority: number = 10, subject?: string): string[] {
@@ -262,11 +305,13 @@ class TransferManager {
   }
 
   pauseQueue(): void {
+    if (transferOwner()) localStorage.setItem(queueKey() + ':paused', 'true');
     useTransferStore.getState().pauseQueue();
     this.persistQueue();
   }
 
   resumeQueue(): void {
+    if (transferOwner()) localStorage.setItem(queueKey() + ':paused', 'false');
     useTransferStore.getState().resumeQueue();
     this.processQueue();
     this.persistQueue();
@@ -314,7 +359,30 @@ class TransferManager {
 
     const toProcess = sortedPending.slice(0, availableSlots);
 
-    await Promise.all(toProcess.map((transfer) => this.executeTransfer(transfer, owner)));
+    await Promise.all(
+      toProcess.map((transfer) => {
+        if (!owner) return this.executeTransfer(transfer, owner);
+        return runBookTransfer(owner, transfer.bookHash, async () => {
+          if (
+            owner !== transferOwner() ||
+            useTransferStore.getState().isQueuePaused ||
+            useTransferStore.getState().transfers[transfer.id]?.status !== 'pending'
+          )
+            return;
+          const job = readRemoval(owner, transfer.bookHash);
+          if (
+            transfer.type === 'delete'
+              ? job?.id !== transfer.id
+              : job || lastRemoval(owner, transfer.bookHash) !== transfer.copyAfter
+          ) {
+            store.removeTransfer(transfer.id);
+            this.persistQueue();
+            return;
+          }
+          await this.executeTransfer(job ?? transfer, owner);
+        });
+      }),
+    );
 
     // Check if more items to process
     const newStore = useTransferStore.getState();
@@ -328,6 +396,8 @@ class TransferManager {
     const current = transfers[id];
     if (!current) return;
     useTransferStore.setState({ transfers: { ...transfers, [id]: { ...current, remaining } } });
+    const owner = transferOwner();
+    if (owner) checkpointRemoval(owner, { ...current, remaining });
     this.persistQueue();
   }
 
@@ -368,7 +438,12 @@ class TransferManager {
       const source = library.find((b) => b.hash === transfer.bookHash);
       // Cloud services update timestamps. Keep them private to this operation
       // until the initiating account is still current at completion.
-      const book = owner && source ? { ...source } : source;
+      const book =
+        owner && transfer.type === 'delete'
+          ? removalBook(transfer, source)
+          : owner && source
+            ? { ...source }
+            : source;
 
       if (!book) {
         throw new Error(_('Book not found in library'));
@@ -380,10 +455,7 @@ class TransferManager {
         return;
       }
       if (transfer.type === 'upload') {
-        if (owner) {
-          this.uncertainUploads.add(book.hash);
-          if (!this.persistQueue()) throw new Error('Could not save cloud cleanup state');
-        }
+        if (owner && !this.persistQueue()) throw new Error('Could not save cloud cleanup state');
         await this.appService.uploadBook(book, progressHandler);
         book.uploadedAt = Date.now();
       } else if (transfer.type === 'download') {
@@ -412,7 +484,18 @@ class TransferManager {
         // can win during either the network request or the asynchronous save.
         const resolve = (current: Book) => {
           if (stopped()) return;
-          if (transfer.type === 'delete') return { ...current, uploadedAt: null };
+          if (transfer.type === 'delete') {
+            return book.deletedAt
+              ? {
+                  ...current,
+                  uploadedAt: null,
+                  downloadedAt: null,
+                  coverDownloadedAt: null,
+                  deletedAt: current.deletedAt || book.deletedAt,
+                }
+              : { ...current, uploadedAt: null };
+          }
+          if (readRemoval(owner, current.hash)) return;
           if (current.deletedAt) return;
           return {
             ...current,
@@ -435,7 +518,14 @@ class TransferManager {
         await this.updateBook(book);
       }
       if (stopped()) return;
-      if (owner && transfer.type !== 'download') this.uncertainUploads.delete(book.hash);
+      if (owner && transfer.type === 'delete') {
+        const pending = settleRemoval(owner, transfer, !!book.deletedAt);
+        if (pending) {
+          const { transfers } = useTransferStore.getState();
+          useTransferStore.setState({ transfers: { ...transfers, [pending.id]: pending } });
+          return;
+        }
+      }
       useTransferStore.getState().setTransferStatus(transfer.id, 'completed');
 
       const successMessages = {
@@ -526,6 +616,20 @@ class TransferManager {
         currentStore.setTransferStatus(transfer.id, 'pending');
       }
       currentStore.setActiveCount(Math.max(0, currentStore.getActiveTransfers().length));
+      const job = useTransferStore.getState().transfers[transfer.id];
+      if (
+        owner &&
+        owner === transferOwner() &&
+        job?.type === 'delete' &&
+        job.status !== 'completed'
+      ) {
+        try {
+          checkpointRemoval(owner, job);
+        } catch {
+          // The original reservation remains recoverable if a progress write fails.
+          console.error('Failed to save cloud removal progress');
+        }
+      }
       this.persistQueue();
 
       // Continue processing
@@ -534,45 +638,54 @@ class TransferManager {
   }
 
   private loadPersistedQueue(): void {
+    this.queueRestoreFailed = false;
     try {
       if (typeof localStorage === 'undefined') return;
 
       const key = queueKey();
       if (!key) return;
       const stored = localStorage.getItem(key);
-      if (!stored) return;
-
-      const data: PersistedQueueData = JSON.parse(stored);
-      const store = useTransferStore.getState();
-      if (transferOwner()) {
-        this.uncertainUploads = new Set(data.uncertainUploads);
-        // Recover evidence from older queues before history can be cleared.
-        for (const item of Object.values(data.transfers)) {
-          if (item.type === 'upload' && item.startedAt && item.status !== 'completed') {
-            this.uncertainUploads.add(item.bookHash);
-          }
+      let data: PersistedQueueData = { transfers: {}, isQueuePaused: false };
+      if (stored) {
+        try {
+          const parsed = JSON.parse(stored);
+          if (parsed?.transfers && typeof parsed.transfers === 'object') data = parsed;
+        } catch {
+          console.error('Could not restore transfer history');
         }
+      }
+      const store = useTransferStore.getState();
+      const owner = transferOwner();
+      if (owner) {
+        restoreRemovals(owner, data.transfers);
+        const paused = localStorage.getItem(key + ':paused');
+        if (paused !== null) data.isQueuePaused = paused === 'true';
       }
 
       // Restore all transfers using the store's restore method
       // This preserves the original IDs and handles in_progress -> pending conversion
       store.restoreTransfers(data.transfers, data.isQueuePaused);
     } catch (error) {
+      // Do not replace a legacy queue if there wasn't room to migrate it.
+      this.queueRestoreFailed = true;
       console.error('Failed to load transfer queue:', error);
     }
   }
 
   private persistQueue(): boolean {
     try {
-      if (typeof localStorage === 'undefined') return false;
+      if (this.queueRestoreFailed || typeof localStorage === 'undefined') return false;
 
       const store = useTransferStore.getState();
 
       // Persist all transfers including completed (for history)
       const data: PersistedQueueData = {
-        transfers: store.transfers,
+        transfers: transferOwner()
+          ? Object.fromEntries(
+              Object.entries(store.transfers).filter(([, job]) => !isUnfinishedRemoval(job)),
+            )
+          : store.transfers,
         isQueuePaused: store.isQueuePaused,
-        ...(this.uncertainUploads.size && { uncertainUploads: [...this.uncertainUploads] }),
       };
 
       const key = queueKey();

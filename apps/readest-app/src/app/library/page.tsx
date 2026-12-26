@@ -791,7 +791,7 @@ const LibraryPageContent = ({
 
       try {
         const scope = removalScope(deleteAction, user?.id);
-        if (scope === 'queue') transferManager.prepareRemoval(book, user?.id);
+        if (scope === 'queue') transferManager.prepareRemoval(book, user?.id, deleteAction);
         if (deleteAction === 'local' && transferOwner())
           transferManager.prepareRemoval(book, user?.id, 'local');
         // Handle local deletion immediately
