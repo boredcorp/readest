@@ -43,18 +43,28 @@ export async function reconcileBookBackups(
 
 // Account storage works without a local library. Advance the row timestamp so
 // incremental pulls on other devices also receive the change.
-export async function clearRemovedBackup(owner: string, fileKey: string, token: string) {
+export async function clearRemovedBackup(
+  owner: string,
+  fileKey: string,
+  token: string,
+  remainingBookHashes?: Set<string>,
+) {
   const file = readerPermanentFile(owner, fileKey);
   if (!file?.hash || file.name === 'cover.png') return true;
   try {
     const client = createSupabaseClient(token);
-    if ((await backedUpHashes(client, owner, [file.hash])).has(file.hash)) return true;
+    if ((await backedUpHashes(client, owner, [file.hash])).has(file.hash)) {
+      remainingBookHashes?.add(file.hash);
+      return true;
+    }
     const { error } = await client
       .from('books')
       .update({ uploaded_at: null, updated_at: new Date().toISOString() })
       .eq('user_id', owner)
       .eq('book_hash', file.hash)
       .not('uploaded_at', 'is', null);
+    // A later key in this same purge may have removed the surviving copy.
+    if (!error) remainingBookHashes?.delete(file.hash);
     return !error;
   } catch {
     return false;

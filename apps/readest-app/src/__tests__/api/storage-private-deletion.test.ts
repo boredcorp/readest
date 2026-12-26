@@ -1,6 +1,9 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildReaderPermanentStorageKey } from '@/integrations/learningbored/permanent-storage-key';
 const mocks = vi.hoisted(() => ({
+  owner: 'owner',
+  active: true,
   deleteFile: vi.fn(),
   deleteBookFiles: vi.fn(),
   sign: vi.fn(),
@@ -10,10 +13,10 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('@/utils/cors', () => ({ corsAllMethods: {}, runMiddleware: vi.fn() }));
 vi.mock('@/utils/access', () => ({
-  validateUserAndToken: vi.fn(async () => ({ user: { id: 'owner' }, token: 'fictional' })),
+  validateUserAndToken: vi.fn(async () => ({ user: { id: mocks.owner }, token: 'fictional' })),
 }));
 vi.mock('@/integrations/learningbored/private-beta-policy', () => ({
-  getLearningBoredPrivateBetaPolicy: () => ({ active: true }),
+  getLearningBoredPrivateBetaPolicy: () => ({ active: mocks.active }),
 }));
 vi.mock('@/integrations/learningbored/file-deletion', () => ({
   deletePrivateReaderFile: mocks.deleteFile,
@@ -48,7 +51,10 @@ vi.mock('@/utils/supabase', () => ({
           filters[key] = value;
           return query;
         }),
-        in: vi.fn(() => query),
+        in: vi.fn((key: string, value: string[]) => {
+          filters[key] = value;
+          return query;
+        }),
         order: vi.fn(() => query),
         range: vi.fn(() => query),
         // biome-ignore lint/suspicious/noThenProperty: Supabase query builders are thenable.
@@ -83,6 +89,8 @@ const request = (method: string, query: Record<string, string> = {}, body?: unkn
 describe('private Reader deletion and hidden file access', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.owner = 'owner';
+    mocks.active = true;
     mocks.rows = [];
     mocks.queries = [];
   });
@@ -159,13 +167,76 @@ describe('private Reader deletion and hidden file access', () => {
     }
   });
 
-  it('filters tombstoned files from exact and fallback download queries before signing', async () => {
+  const owner = '11111111-1111-4111-8111-111111111111';
+  const other = '22222222-2222-4222-8222-222222222222';
+  const hash = 'a'.repeat(32);
+  const file = (name: string, user = owner, id = hash) =>
+    buildReaderPermanentStorageKey(user, `Readest/Books/${id}/${name}`);
+  const oldKey = file('Original.pdf');
+  const sibling = {
+    user_id: owner,
+    file_key: file('Renamed 参考.PDF'),
+    book_hash: hash,
+    storage_object_key: owner + '/attempt',
+  };
+  it.each(['GET', 'POST'])(
+    'downloads a surviving private filename by hash via %s',
+    async (method) => {
+      mocks.owner = owner;
+      mocks.rows = [sibling];
+      mocks.sign.mockResolvedValueOnce('fixture');
+      const { res, result } = response();
+      await downloadHandler(request(method, { fileKey: oldKey }, { fileKeys: [oldKey] }), res);
+      expect(result).toEqual({
+        status: 200,
+        body:
+          method === 'GET' ? { downloadUrl: 'fixture' } : { downloadUrls: { [oldKey]: 'fixture' } },
+      });
+      expect(mocks.sign).toHaveBeenCalledExactlyOnceWith(sibling.storage_object_key, 1800);
+      expect(mocks.queries.map((q) => q.filters)).toEqual([
+        { user_id: owner, file_key: [oldKey], deleted_at: null },
+        { user_id: owner, book_hash: [hash], deleted_at: null },
+      ]);
+    },
+  );
+
+  it.each([
+    [oldKey, file('Other.epub')],
+    [oldKey, file('Other.pdf', other)],
+    [oldKey, file('Other.pdf', owner, 'b'.repeat(32))],
+    [file('Other.pdf', other), sibling.file_key],
+    [file('cover.png'), file('Other.png')],
+    [file('Other.png'), file('cover.png')],
+    [owner + '/Readest/Books/' + hash + '/Original.pdf', sibling.file_key],
+  ])('does not sign unrelated or noncanonical private aliases %#', async (requested, candidate) => {
+    mocks.owner = owner;
+    mocks.rows = [{ ...sibling, file_key: candidate }];
     const { res, result } = response();
-    await downloadHandler(request('GET', { fileKey: 'owner/Readest/Books/hash/book.epub' }), res);
+    await downloadHandler(request('GET', { fileKey: requested }), res);
+    expect(result.status).toBe(404);
+    expect(mocks.sign).not.toHaveBeenCalled();
+  });
+
+  it('retains the upstream path fallback outside the private profile', async () => {
+    mocks.active = false;
+    const fileKey = 'owner/Readest/Books/hash/book.epub';
+    const alias = 'owner/Readest/Books/hash/renamed.epub';
+    mocks.rows = [{ user_id: 'owner', file_key: alias, book_hash: 'hash' }];
+    mocks.sign.mockResolvedValueOnce('fixture');
+    const { res, result } = response();
+    await downloadHandler(request('GET', { fileKey }), res);
+    expect(result).toEqual({ status: 200, body: { downloadUrl: 'fixture' } });
+    expect(mocks.sign).toHaveBeenCalledExactlyOnceWith(alias, 1800);
+  });
+
+  it('filters tombstoned files from exact and fallback download queries before signing', async () => {
+    mocks.owner = owner;
+    const { res, result } = response();
+    await downloadHandler(request('GET', { fileKey: oldKey }), res);
     expect(result.status).toBe(404);
     expect(mocks.queries).toHaveLength(2);
     for (const { filters } of mocks.queries)
-      expect(filters).toMatchObject({ user_id: 'owner', deleted_at: null });
+      expect(filters).toMatchObject({ user_id: owner, deleted_at: null });
     expect(mocks.sign).not.toHaveBeenCalled();
   });
   it('filters tombstoned files from both list and related-book queries', async () => {

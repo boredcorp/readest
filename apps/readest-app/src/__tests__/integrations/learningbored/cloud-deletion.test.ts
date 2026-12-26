@@ -773,6 +773,36 @@ describe('private Reader book removal', () => {
     expect(upload).not.toHaveBeenCalled();
   });
 
+  it('keeps a loaded book backed up until the last filename is confirmed removed', async () => {
+    book.hash = 'c'.repeat(32);
+    const original = { ...book };
+    const first = inventoryFile('Grove.epub');
+    const second = inventoryFile('Orchard.epub');
+    for (const file of [first, second]) {
+      send.mockResolvedValueOnce(
+        Response.json({
+          success: [file.file_key],
+          pending: [],
+          failed: [],
+          deletedCount: 1,
+          pendingCount: 0,
+          failedCount: 0,
+          remainingBookHashes: file === first ? [book.hash] : [],
+        }),
+      );
+      await queue.queueFileRemovals([file], owner);
+      await vi.waitFor(() => {
+        expect(send).toHaveBeenCalledTimes(file === first ? 1 : 2);
+        expect(Object.values(transfers()).every((job) => job.status === 'completed')).toBe(true);
+      });
+      if (file === first) expect(book).toEqual(original);
+    }
+    expect(book.uploadedAt).toBeNull();
+    expect(
+      send.mock.calls.map(([, options]) => JSON.parse(String(options?.body)).fileKeys),
+    ).toEqual([[first.file_key], [second.file_key]]);
+  });
+
   it('deletes only the selected cover, preserves the cloud book and refuses foreign keys', async () => {
     book.hash = 'b'.repeat(32);
     const cover = inventoryFile('cover.png');

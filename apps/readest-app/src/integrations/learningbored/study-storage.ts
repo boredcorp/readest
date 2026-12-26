@@ -28,7 +28,7 @@ export function createStudyStorage(subject: string, isCurrent: () => boolean): S
   };
 }
 
-function clearOtherCaptures(subject: string | null, previous?: string | null) {
+export function clearOtherCaptures(subject: string | null, previous?: string | null) {
   const keep = subject && prefixFor(subject);
   // A delayed sign-out event should remove only the outgoing account's captures.
   // Another tab may already have saved a selection for the incoming account.

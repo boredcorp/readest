@@ -505,7 +505,12 @@ export async function importBook(
     } else if (privateImport && previous) {
       if (saveBook && !transient) {
         existingBook.deletedAt = null;
-        existingBook.createdAt = existingBook.updatedAt = Date.now();
+        existingBook.createdAt = existingBook.updatedAt = Math.max(
+          Date.now(),
+          (previous.createdAt ?? 0) + 1,
+          (previous.deletedAt ?? 0) + 1,
+        );
+        existingBook.syncedAt = null;
       }
       return Object.assign(previous, existingBook);
     }

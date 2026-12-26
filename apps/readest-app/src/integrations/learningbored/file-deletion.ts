@@ -42,6 +42,7 @@ export async function deletePrivateReaderFile(
   userId: string,
   fileKey: string,
   token: string,
+  remainingBookHashes?: Set<string>,
 ): Promise<boolean> {
   const supabase = createSupabaseAdminClient();
   const admit = () =>
@@ -59,7 +60,7 @@ export async function deletePrivateReaderFile(
   if (admission.error) {
     if (admission.error.code === 'LB005') {
       // The first attempt may have removed the object but lost the metadata update.
-      if (!(await clearRemovedBackup(userId, fileKey, token))) return false;
+      if (!(await clearRemovedBackup(userId, fileKey, token, remainingBookHashes))) return false;
       throw new ReaderUploadError(404, 'File not found.');
     }
     throw new ReaderUploadError(503, 'File deletion state is unavailable.');
@@ -83,7 +84,7 @@ export async function deletePrivateReaderFile(
     await Promise.resolve(receipt(false)).catch(() => undefined);
     return false;
   }
-  return clearRemovedBackup(userId, fileKey, token);
+  return clearRemovedBackup(userId, fileKey, token, remainingBookHashes);
 }
 
 /** Library removal includes other filenames for the same book. Covers have a separate receipt. */

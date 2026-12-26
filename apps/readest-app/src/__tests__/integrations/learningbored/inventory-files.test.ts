@@ -129,13 +129,13 @@ describe('exact private inventory removals', () => {
     await expect(removeInventoryFiles(owner, [coverKey, bookKey], confirmed)).rejects.toThrow(
       CloudCleanupPending,
     );
-    expect(confirmed).toHaveBeenCalledExactlyOnceWith(coverKey);
+    expect(confirmed).toHaveBeenCalledExactlyOnceWith(coverKey, false);
     expect(JSON.parse(String(send.mock.calls[0]?.[1]?.body))).toEqual({
       fileKeys: [coverKey, bookKey],
     });
     send.mockResolvedValueOnce(receipt([bookKey]));
     await removeInventoryFiles(owner, [bookKey], confirmed);
-    expect(confirmed).toHaveBeenLastCalledWith(bookKey);
+    expect(confirmed).toHaveBeenLastCalledWith(bookKey, false);
     expect(JSON.parse(String(send.mock.calls[1]?.[1]?.body))).toEqual({ fileKeys: [bookKey] });
   });
 
@@ -144,7 +144,7 @@ describe('exact private inventory removals', () => {
     await expect(removeInventoryFiles(owner, [coverKey, bookKey], confirmed)).rejects.toThrow(
       'File deletion failed',
     );
-    expect(confirmed).toHaveBeenCalledExactlyOnceWith(coverKey);
+    expect(confirmed).toHaveBeenCalledExactlyOnceWith(coverKey, false);
   });
 
   it('blocks foreign keys before dispatch and late responses after an account switch', async () => {
@@ -165,6 +165,13 @@ describe('exact private inventory removals', () => {
       receipt([]),
       receipt([bookKey], [bookKey]),
       receipt([coverKey]),
+      Response.json({
+        success: [bookKey],
+        remainingBookHashes: ['unrelated'],
+        failed: [],
+        failedCount: 0,
+        deletedCount: 1,
+      }),
       Response.json({ success: [bookKey], failed: [], failedCount: 0, deletedCount: 2 }),
       Response.json(
         { success: [bookKey], failed: [], failedCount: 0, deletedCount: 1 },

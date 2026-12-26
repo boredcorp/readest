@@ -303,6 +303,21 @@ describe('private Reader downloads during removal', () => {
     expect(useLibraryStore.getState().visibleLibrary).toHaveLength(1);
   });
 
+  it('keeps a slow-clock removal pending for push after an older live copy arrives', async () => {
+    syncedBooks = [{ ...book, createdAt: 4, updatedAt: 9 }];
+    useLibraryStore
+      .getState()
+      .setLibrary([{ ...book, createdAt: 4, deletedAt: 2, uploadedAt: null, syncedAt: null }]);
+    const { result } = renderHook(() => useBooksSync());
+    await vi.waitFor(() => expect(save).toHaveBeenCalled());
+    expect(useLibraryStore.getState().visibleLibrary).toHaveLength(0);
+    await act(async () => result.current.pushLibrary());
+    expect(syncBooks).toHaveBeenCalledWith(
+      [expect.objectContaining({ createdAt: 4, deletedAt: 2, syncedAt: null })],
+      'push',
+    );
+  });
+
   it('shows a later backed-up reimport on a previously removed device', async () => {
     syncedBooks = [{ ...book, createdAt: 6, updatedAt: 6, uploadedAt: 6 }];
     useLibraryStore

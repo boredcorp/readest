@@ -416,7 +416,11 @@ export default function LearningBoredAccountPresentation({
                   <div className={styles['actionRow']}>
                     <div>
                       <h3>{_('Current session')}</h3>
-                      <p>{_('Sign out on this device and return to your library.')}</p>
+                      <p>
+                        {isLearningBoredPrivateBetaProfile()
+                          ? _('Sign out and close your private library.')
+                          : _('Sign out on this device and return to your library.')}
+                      </p>
                     </div>
                     <button className={styles['secondaryButton']} type='button' onClick={onSignOut}>
                       {_('Sign out')}

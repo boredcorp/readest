@@ -105,3 +105,13 @@ export function readerPermanentFile(owner: string, key: string) {
 export function readerPermanentFileName(owner: string, key: string): string | null {
   return readerPermanentFile(owner, key)?.name ?? null;
 }
+
+// Separate imports of identical bytes can have different names on different devices.
+// Only book downloads may follow another filename, never a cover or a deletion.
+export function readerBookAlias(owner: string, key: string) {
+  const file = readerPermanentFile(owner, key);
+  if (!file?.hash || file.name.toLowerCase() === 'cover.png') return null;
+  const dot = file.name.lastIndexOf('.');
+  if (dot <= 0 || dot === file.name.length - 1) return null;
+  return { bookHash: file.hash, fileExtension: file.name.slice(dot + 1).toLowerCase() };
+}

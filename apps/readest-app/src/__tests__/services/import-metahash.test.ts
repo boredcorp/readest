@@ -292,6 +292,24 @@ describe('importBook metaHash deduplication', () => {
     },
   );
 
+  it('starts a new private lifetime after both prior dates even with a slow clock', async () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    setupMockBookDoc();
+    const createdAt = Date.now() + 60_000;
+    const old = makeBook({
+      hash: privateId('same'),
+      createdAt,
+      deletedAt: createdAt - 100,
+      syncedAt: createdAt,
+    });
+    mockPartialMD5.mockResolvedValue(old.hash);
+    await service.importBook(privateFile('same'), [old]);
+    expect(old.deletedAt).toBeNull();
+    expect(old.createdAt).toBeGreaterThan(createdAt);
+    expect(old.updatedAt).toBe(old.createdAt);
+    expect(old.syncedAt).toBeNull();
+  });
+
   it('does not resurrect a deleted book if the private reimport cannot save its file', async () => {
     vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
     const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => {});

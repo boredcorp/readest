@@ -2,17 +2,20 @@ import type { Book } from '@/types/book';
 
 type Revision = { createdAt?: number; updatedAt: number; deletedAt?: number | null };
 
-// A page turn only advances updatedAt. Only a new import can start a new
-// lifetime after deletion. Equal or unknown creation times favor removal.
+// The device that removed a book can run behind the device that imported
+// it. A new lifetime must clear both clocks. A page turn clears neither.
+function importedAfterRemoval(live: Revision, removed: Revision) {
+  return (live.createdAt ?? 0) > Math.max(removed.createdAt ?? 0, removed.deletedAt ?? 0);
+}
+
 export function newerBook(current: Revision, next: Revision, acceptTie = true) {
-  if (current.deletedAt && !next.deletedAt) return (next.createdAt ?? 0) > current.deletedAt;
-  if (!current.deletedAt && next.deletedAt)
-    return !current.createdAt || next.deletedAt >= current.createdAt;
-  if (current.deletedAt && next.deletedAt && current.deletedAt !== next.deletedAt) {
-    return next.deletedAt > current.deletedAt;
-  }
+  if (current.deletedAt && !next.deletedAt) return importedAfterRemoval(next, current);
+  if (!current.deletedAt && next.deletedAt) return !importedAfterRemoval(current, next);
   if (current.createdAt && next.createdAt && current.createdAt !== next.createdAt) {
     return next.createdAt > current.createdAt;
+  }
+  if (current.deletedAt && next.deletedAt && current.deletedAt !== next.deletedAt) {
+    return next.deletedAt > current.deletedAt;
   }
   return next.updatedAt > current.updatedAt || (acceptTie && next.updatedAt === current.updatedAt);
 }

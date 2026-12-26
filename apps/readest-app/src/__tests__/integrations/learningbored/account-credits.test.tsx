@@ -121,11 +121,73 @@ function studyAccount(availableChalk = CREDITS.availableChalk) {
   };
   const other = { ...document, id: 'doc_two', readerBookId: 'book_two', boardCount: 4 };
   const documents = [document, other];
+  const sourceSpan = { sourceStart: 0, sourceEnd: 10 };
+  const links = ['Pollen', 'Fruit'].map((name, index) => ({
+    conceptId: 'concept_' + index,
+    name,
+    score: null,
+    tier: 'new',
+    itemCount: 0,
+    dueCount: 0,
+    lastReviewedAt: null,
+    dueItemIds: [],
+    boardIds: index ? ['board_one', 'board_two'] : ['board_one'],
+  }));
+  const spec = {
+    version: '3.0.0',
+    kind: 'concept_map',
+    title: 'The orchard cycle',
+    titleSourceSpan: sourceSpan,
+    nodes: links.map(({ conceptId, name }) => ({
+      id: 'node_' + conceptId,
+      kind: 'content',
+      label: name,
+      description: 'A step in the cycle.',
+      conceptIds: [conceptId],
+      undefinedConceptIds: [],
+      figureStatus: 'not_requested',
+      provenance: 'anchored',
+      sourceSpan,
+    })),
+    edges: [],
+    groups: [],
+  };
+  const saved = {
+    id: 'board_one',
+    generationId: 'generation_one',
+    documentId: other.id,
+    title: spec.title,
+    kind: spec.kind,
+    spec,
+    specVersion: spec.version,
+    compositionVersion: '2.0.0',
+    outline: '# The orchard cycle',
+    cachedSvg: null,
+    rendererVersion: null,
+    nodeCount: 2,
+    edgeCount: 0,
+    scaffoldNodeCount: 0,
+    figureCount: 0,
+    figureFailureCount: 0,
+    showScaffold: true,
+    figureFailureNodeIds: [],
+    figures: [],
+    recallPreview: [],
+  };
   const transport = vi.fn(async (input: string | Request | URL, init?: RequestInit) => {
     if (init?.method === 'DELETE') return new Response(null, { status: 204 });
     const url = String(input);
     if (url.endsWith('/documents')) return Response.json({ documents });
     if (url.endsWith('/documents/doc_two')) return Response.json(other);
+    if (url.endsWith('/documents/doc_two/mastery'))
+      return Response.json({
+        documentId: other.id,
+        concepts: links,
+        summary: { new: 2, learning: 0, retained: 0, lapsed: 0 },
+        computedAt: document.createdAt,
+        derivationVersion: '1.0.0',
+      });
+    if (url.endsWith('/boards/board_one')) return Response.json(saved);
     if (url.endsWith('/me/credits')) return Response.json({ ...CREDITS, availableChalk });
     if (url.includes('/review/next?')) {
       const item = LEARNINGBORED_PREVIEW_REVIEW_ITEM;
@@ -175,6 +237,7 @@ function studyAccount(availableChalk = CREDITS.availableChalk) {
     confirm,
     deletes,
     isCurrent,
+    saved,
     other,
     transport,
     storage: account.storage,
@@ -204,6 +267,72 @@ describe('Return to practice from Account', () => {
     await act(() => vi.dynamicImportSettled());
     return screen.findByRole('button', { name: 'Begin review' });
   }
+
+  async function viewSavedBoards() {
+    await practiceActions();
+    const buttons = screen.getAllByRole('button', { name: /^View Boards/ });
+    fireEvent.click(buttons[1]!);
+    await act(() => vi.dynamicImportSettled());
+    return screen.findAllByRole('button', { name: /^Open Board/ });
+  }
+
+  it('reads a saved Board with zero Chalk, no questions and no capture through GETs alone', async () => {
+    const account = studyAccount(0);
+    account.other.recallItemCount = 0;
+    account.other.boardCount = 2;
+    const actions = await viewSavedBoards();
+    expect(actions).toHaveLength(2);
+    fireEvent.click(actions[0]!);
+    expect(await screen.findByText('The orchard cycle')).toBeTruthy();
+    expect(screen.getAllByText('A step in the cycle.').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Board it')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Boards' }));
+    expect(screen.getAllByRole('button', { name: /^Open Board/ })).toHaveLength(2);
+    expect(
+      account.transport.mock.calls
+        .map(([url, init]) => [init?.method, new URL(String(url)).pathname].join(' '))
+        .sort(),
+    ).toEqual([
+      'GET /v1/boards/board_one',
+      'GET /v1/documents',
+      'GET /v1/documents/doc_two/mastery',
+      'GET /v1/me/credits',
+    ]);
+    account.switchUser();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('rejects a mismatched Board and closes the saved list when the document is deleted', async () => {
+    const account = studyAccount(0);
+    const actions = await viewSavedBoards();
+    account.saved.documentId = 'doc_one';
+    fireEvent.click(actions[0]!);
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.queryByText('The orchard cycle')).toBeNull();
+    account.saved.documentId = 'doc_two';
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('The orchard cycle')).toBeTruthy();
+    await act(async () => {
+      const storage = {
+        ...account.storage,
+        setItem: (key: string, newValue: string) => {
+          window.dispatchEvent(new StorageEvent('storage', { key: 'current:' + key, newValue }));
+        },
+      };
+      await clearDeletedStudyDocument(
+        { revision: 1, storage, isCurrent: () => true },
+        account.other,
+      );
+    });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByText('The orchard cycle')).toBeNull();
+  });
+
+  it('does not promise device-only sign-out or access to the outgoing library', async () => {
+    studyAccount();
+    expect(await screen.findByText('Sign out and close your private library.')).toBeTruthy();
+    expect(screen.queryByText(/Sign out on this device/)).toBeNull();
+  });
 
   it('opens just the chosen document after sign-in with zero Chalk and no saved capture', async () => {
     const account = studyAccount(0);

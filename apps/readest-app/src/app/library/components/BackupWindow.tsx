@@ -104,7 +104,9 @@ export const BackupWindow: React.FC<BackupWindowProps> = ({ onPullLibrary }) => 
       }
     } catch (error) {
       if (isPrivate) {
-        setErrorMessage(_('Backup failed. Check available storage and try again.'));
+        setErrorMessage(
+          _('Backup failed. Check local files and available storage, then try again.'),
+        );
       } else {
         console.error('Backup failed:', error);
         setErrorMessage(_('Backup failed: {{error}}', { error: String(error) }));
@@ -195,9 +197,13 @@ export const BackupWindow: React.FC<BackupWindowProps> = ({ onPullLibrary }) => 
           {status === 'idle' && (
             <div className='space-y-3'>
               <p className='text-base-content/70 text-sm'>
-                {_(
-                  'Create a backup of your library or restore from a previous backup. Restoring will merge with your current library.',
-                )}
+                {isPrivate
+                  ? _(
+                      'Backups include files on this device. Download cloud-only books first to include their files. Restoring merges complete copies with your library.',
+                    )
+                  : _(
+                      'Create a backup of your library or restore from a previous backup. Restoring will merge with your current library.',
+                    )}
               </p>
 
               <button className='btn btn-outline w-full gap-2' onClick={handleBackup}>
@@ -281,7 +287,7 @@ export const BackupWindow: React.FC<BackupWindowProps> = ({ onPullLibrary }) => 
                       ? _('1 book skipped.')
                       : _('{{count}} books skipped.', { count: result.booksSkipped })}{' '}
                     {_(
-                      'Reader skips removed books, pending removals and books missing from the backup list. To add them, finish any pending removal and import the files individually.',
+                      'Reader skips removed books, pending removals, unlisted books and books with missing or empty files. Finish any pending removal and import the files individually.',
                     )}
                   </p>
                 )}

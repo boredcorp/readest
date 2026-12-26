@@ -13,12 +13,16 @@ import styles from './learningbored-account.module.css';
 
 type Props = { client: LearningBoredClient; account: StudyAccount };
 const ReviewPanel = lazy(() => import('../LearningBoredReviewPanel'));
+const SavedBoards = lazy(() => import('./SavedBoards'));
 
 export default function StudyDocumentManager({ client, account }: Props) {
   const _ = useLearningBoredTranslation();
   const [documents, setDocuments] = useState<LearningBoredDocumentSummary[] | null>(null);
   const [selected, setSelected] = useState<LearningBoredDocumentSummary | null>(null);
-  const [practice, setPractice] = useState<LearningBoredDocumentSummary | null>(null);
+  const [opened, setOpened] = useState<{
+    document: LearningBoredDocumentSummary;
+    mode: 'boards' | 'practice';
+  } | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -41,15 +45,22 @@ export default function StudyDocumentManager({ client, account }: Props) {
   const current = () => active.current && account.isCurrent();
 
   useEffect(() => {
-    if (!practice) return;
+    if (!opened) return;
     return subscribeToStudyDocumentRemoval(account, (matches) => {
-      if (matches(practice.readerBookId ?? '', practice.id)) {
+      if (matches(opened.document.readerBookId ?? '', opened.document.id)) {
         dialog.current?.close();
+        setOpened(null);
         setDocuments(null);
         setMessage(_('The study document was removed.'));
       }
     });
-  }, [account, practice]);
+  }, [account, opened]);
+
+  function openDocument(document: LearningBoredDocumentSummary, mode: 'boards' | 'practice') {
+    if (!current() || busy) return;
+    setOpened({ document, mode });
+    dialog.current?.showModal();
+  }
 
   async function toggleList() {
     if (busy || !current()) return;
@@ -124,7 +135,7 @@ export default function StudyDocumentManager({ client, account }: Props) {
           <h2 id='documents-heading'>{_('Study documents')}</h2>
           <p>
             {_(
-              'Practise for free without reopening a book, or remove study material while keeping your Reader files and account.',
+              'Read saved Boards or practise for free without reopening a book. You can also remove study material while keeping your Reader files and account.',
             )}
           </p>
         </div>
@@ -146,14 +157,27 @@ export default function StudyDocumentManager({ client, account }: Props) {
       <dialog
         ref={dialog}
         className={styles['practiceDialog']}
-        aria-label={_('Practise') + (practice ? ' · ' + practice.title : '')}
-        onClose={() => setPractice(null)}
+        aria-label={
+          (opened?.mode === 'boards' ? _('View Boards') : _('Practise')) +
+          (opened ? ' · ' + opened.document.title : '')
+        }
+        onClose={() => setOpened(null)}
       >
-        {practice && (
+        {opened?.mode === 'boards' && (
+          <Suspense fallback={<p role='status'>{_('Loading Boards…')}</p>}>
+            <SavedBoards
+              client={client}
+              account={account}
+              documentId={opened.document.id}
+              onClose={() => dialog.current?.close()}
+            />
+          </Suspense>
+        )}
+        {opened?.mode === 'practice' && (
           <Suspense fallback={<p role='status'>{_('Loading review…')}</p>}>
             <ReviewPanel
               client={client}
-              documentId={practice.id}
+              documentId={opened.document.id}
               returnLabel={_('Return to study documents')}
               onClose={() => dialog.current?.close()}
             />
@@ -216,17 +240,24 @@ export default function StudyDocumentManager({ client, account }: Props) {
               </div>
             ) : (
               <div className={styles['documentActions']}>
+                {row.boardCount > 0 && (
+                  <button
+                    type='button'
+                    className={styles['secondaryButton']}
+                    aria-label={_('View Boards') + label}
+                    aria-haspopup='dialog'
+                    onClick={() => openDocument(row, 'boards')}
+                  >
+                    {_('View Boards')}
+                  </button>
+                )}
                 {row.recallItemCount > 0 && (
                   <button
                     type='button'
                     className={styles['primaryButton']}
                     aria-label={_('Practise') + label}
                     aria-haspopup='dialog'
-                    onClick={() => {
-                      if (!current() || busy) return;
-                      setPractice(row);
-                      dialog.current?.showModal();
-                    }}
+                    onClick={() => openDocument(row, 'practice')}
                   >
                     {_('Practise')}
                   </button>

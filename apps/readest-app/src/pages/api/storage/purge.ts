@@ -52,12 +52,17 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     if (getLearningBoredPrivateBetaPolicy().active) {
       const success: string[] = [];
       const pending: string[] = [];
+      const remainingBookHashes = new Set<string>();
       const failed: Array<{ fileKey: string; error: string }> = [];
       for (const fileKey of [...new Set(fileKeys as string[])]) {
         try {
-          ((await deletePrivateReaderFile(user.id, fileKey, token)) ? success : pending).push(
+          const removed = await deletePrivateReaderFile(
+            user.id,
             fileKey,
+            token,
+            remainingBookHashes,
           );
+          (removed ? success : pending).push(fileKey);
         } catch (error) {
           // A lost response can leave the retry looking up an already removed file.
           // Only the owner-scoped absence after the upload checks settles it.
@@ -75,6 +80,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       }
       return res.status(pending.length ? 202 : failed.length ? 207 : 200).json({
         success,
+        remainingBookHashes: [...remainingBookHashes],
         pending,
         failed,
         deletedCount: success.length,

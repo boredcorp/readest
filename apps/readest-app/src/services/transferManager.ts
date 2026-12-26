@@ -5,6 +5,12 @@ import { TranslationFunc } from '@/hooks/useTranslation';
 import { ProgressPayload } from '@/utils/transfer';
 import { eventDispatcher } from '@/utils/event';
 import { autoUploadEnabled } from '@/integrations/learningbored/auto-upload';
+import {
+  allowCopy,
+  copyAllowed,
+  stopCopy,
+  watchCopy,
+} from '@/integrations/learningbored/transfer-cancellation';
 import { DeletedReaderUpload } from '@/integrations/learningbored/upload-session-client';
 import type { FileRecord } from '@/libs/storage';
 import {
@@ -68,6 +74,14 @@ function canCopy(book: Book, subject?: string) {
     !Object.values(useTransferStore.getState().transfers).some(
       (item) => item.bookHash === book.hash && isUnfinishedRemoval(item),
     )
+  );
+}
+
+function staleCopy(owner: string, copy: TransferItem, removal: TransferItem | undefined) {
+  return (
+    !!removal ||
+    lastRemoval(owner, copy.bookHash) !== copy.copyAfter ||
+    (copy.type === 'download' && deviceGeneration(owner, copy.bookHash) !== copy.deviceGeneration)
   );
 }
 
@@ -193,9 +207,7 @@ class TransferManager {
       false,
       owner ? lastRemoval(owner, book.hash) : undefined,
     );
-    this.persistQueue();
-    this.processQueue();
-    return transferId;
+    return this.startCopy(transferId, owner);
   }
 
   queueDownload(book: Book, priority: number = 10, subject?: string): string | null {
@@ -225,6 +237,14 @@ class TransferManager {
       owner ? lastRemoval(owner, book.hash) : undefined,
       generation,
     );
+    return this.startCopy(transferId, owner);
+  }
+
+  private startCopy(transferId: string, owner: string | null | undefined) {
+    if (owner === null || (owner && !allowCopy(owner, transferId))) {
+      useTransferStore.getState().removeTransfer(transferId);
+      return null;
+    }
     this.persistQueue();
     this.processQueue();
     return transferId;
@@ -330,7 +350,20 @@ class TransferManager {
   }
 
   cancelTransfer(transferId: string): void {
-    if (isUnfinishedRemoval(useTransferStore.getState().transfers[transferId])) return;
+    const transfer = useTransferStore.getState().transfers[transferId];
+    if (!transfer || isUnfinishedRemoval(transfer)) return;
+    const owner = transferOwner();
+    if (owner === null || (owner && !stopCopy(owner, transfer))) {
+      eventDispatcher.dispatch('toast', {
+        type: 'error',
+        message: this._!('Could not confirm cancellation in other tabs. Check the transfer queue.'),
+      });
+    }
+    this.stopTransfer(transferId);
+    this.persistQueue();
+  }
+
+  private stopTransfer(transferId: string): void {
     const controller = this.abortControllers.get(transferId);
     if (controller) {
       controller.abort();
@@ -338,11 +371,14 @@ class TransferManager {
     }
 
     useTransferStore.getState().setTransferStatus(transferId, 'cancelled');
-    this.persistQueue();
   }
 
   retryTransfer(transferId: string): void {
     const store = useTransferStore.getState();
+    const owner = transferOwner();
+    const transfer = store.transfers[transferId];
+    if (!transfer || owner === null) return;
+    if (owner && !copyAllowed(owner, transfer) && !allowCopy(owner, transferId)) return;
     store.retryTransfer(transferId);
     this.persistQueue();
     this.processQueue();
@@ -417,23 +453,19 @@ class TransferManager {
       toProcess.map((transfer) => {
         if (!owner) return this.executeTransfer(transfer, owner);
         return runBookTransfer(owner, transfer.bookHash, async () => {
+          const current = useTransferStore.getState().transfers[transfer.id];
           if (
             owner !== transferOwner() ||
             useTransferStore.getState().isQueuePaused ||
-            useTransferStore.getState().transfers[transfer.id]?.status !== 'pending'
+            current?.status !== 'pending' ||
+            current.copyAttempt !== transfer.copyAttempt
           )
             return;
           let job: TransferItem | undefined;
           let stale = false;
           try {
             job = readRemoval(owner, transfer.bookHash);
-            if (transfer.type !== 'delete') {
-              stale =
-                !!job ||
-                lastRemoval(owner, transfer.bookHash) !== transfer.copyAfter ||
-                (transfer.type === 'download' &&
-                  deviceGeneration(owner, transfer.bookHash) !== transfer.deviceGeneration);
-            }
+            if (transfer.type !== 'delete') stale = staleCopy(owner, transfer, job);
           } catch {
             store.setTransferStatus(
               transfer.id,
@@ -444,7 +476,13 @@ class TransferManager {
             return;
           }
           if (transfer.type === 'delete' ? job?.id !== transfer.id : stale) {
+            if (stale) stopCopy(owner, transfer);
             store.removeTransfer(transfer.id);
+            this.persistQueue();
+            return;
+          }
+          if (!copyAllowed(owner, transfer)) {
+            this.stopTransfer(transfer.id);
             this.persistQueue();
             return;
           }
@@ -474,13 +512,13 @@ class TransferManager {
     let inventory = transfer.inventory!;
     try {
       if (!inventory.keys.length) return;
-      await removeInventoryFiles(owner, inventory.keys, (key) => {
+      await removeInventoryFiles(owner, inventory.keys, (key, stillBackedUp) => {
         if (stopped()) return;
         inventory = {
           keys: inventory.keys.filter((k) => k !== key),
           bookRemoved:
             inventory.bookRemoved ||
-            readerPermanentFileName(owner, key)?.toLowerCase() !== 'cover.png',
+            (!stillBackedUp && readerPermanentFileName(owner, key)?.toLowerCase() !== 'cover.png'),
         };
         const { transfers } = useTransferStore.getState();
         const job = { ...transfers[transfer.id]!, inventory };
@@ -511,7 +549,17 @@ class TransferManager {
     const abortController = new AbortController();
     this.abortControllers.set(transfer.id, abortController);
     const signal = owner ? abortController.signal : undefined;
-    const stopped = () => abortController.signal.aborted || owner !== transferOwner();
+    const stop = () => {
+      if (this.abortControllers.get(transfer.id) === abortController)
+        this.stopTransfer(transfer.id);
+    };
+    const stopped = () => {
+      if (abortController.signal.aborted || owner !== transferOwner()) return true;
+      if (!owner || copyAllowed(owner, transfer)) return false;
+      stop();
+      return true;
+    };
+    const unwatch = owner ? watchCopy(owner, transfer, stop) : undefined;
 
     store.setTransferStatus(transfer.id, 'in_progress');
     store.setActiveCount(store.getActiveTransfers().length + 1);
@@ -598,6 +646,7 @@ class TransferManager {
                   downloadedAt: null,
                   coverDownloadedAt: null,
                   deletedAt: current.deletedAt || book.deletedAt,
+                  syncedAt: null,
                 }
               : withoutBackup(current);
           }
@@ -646,6 +695,7 @@ class TransferManager {
         }
       }
       useTransferStore.getState().setTransferStatus(transfer.id, 'completed');
+      if (owner) stopCopy(owner, transfer);
 
       const successMessages = {
         upload: _('Book uploaded: {{title}}', { title: transfer.bookTitle }),
@@ -723,6 +773,7 @@ class TransferManager {
         useTransferStore.getState().setTransferStatus(transfer.id, 'failed', errorMessage);
       }
     } finally {
+      unwatch?.();
       if (this.abortControllers.get(transfer.id) === abortController)
         this.abortControllers.delete(transfer.id);
 
@@ -785,6 +836,17 @@ class TransferManager {
             type: 'error',
             message: this._!('Some cloud cleanup records are damaged. Contact support.'),
           });
+        }
+        // A pre-upgrade or stale snapshot cannot grant permission. Keep
+        // removal conflicts for normal reconciliation under the book lock.
+        for (const copy of Object.values(data.transfers)) {
+          if (copy.type === 'delete' || copy.status === 'completed' || copy.status === 'cancelled')
+            continue;
+          if (
+            !copyAllowed(owner, copy) &&
+            !staleCopy(owner, copy, readRemoval(owner, copy.bookHash))
+          )
+            copy.status = 'cancelled';
         }
         const paused = localStorage.getItem(key + ':paused');
         if (paused !== null) data.isQueuePaused = paused === 'true';

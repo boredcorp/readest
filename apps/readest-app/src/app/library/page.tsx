@@ -822,6 +822,7 @@ const LibraryPageContent = ({
           await removeLibraryCopy(appService, book, scope);
           if (deleteAction === 'both') {
             book.deletedAt = Date.now();
+            if (scope !== 'ordinary') book.syncedAt = null;
             book.downloadedAt = null;
             book.coverDownloadedAt = null;
           }

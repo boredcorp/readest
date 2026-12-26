@@ -54,10 +54,10 @@ vi.mock('@/integrations/learningbored/upload-session-server', () => ({
   },
 }));
 
-async function remove(key: string) {
+async function remove(...fileKeys: string[]) {
   const json = vi.fn();
   await purge(
-    { method: 'DELETE', headers: {}, body: { fileKeys: [key] } } as NextApiRequest,
+    { method: 'DELETE', headers: {}, body: { fileKeys } } as NextApiRequest,
     { status: () => ({ json }) } as unknown as NextApiResponse,
   );
   return json.mock.calls[0]![0];
@@ -107,6 +107,38 @@ describe('private Reader backup reconciliation', () => {
   });
   afterEach(() => vi.unstubAllEnvs());
 
+  it('reports the surviving backup without a local library, including an exact retry', async () => {
+    const alias = file('Other.pdf');
+    files.mockResolvedValue({ data: [alias, cover], count: 2 });
+    const first = await remove(book.file_key);
+    expect(first).toMatchObject({ success: [book.file_key], remainingBookHashes: [hash] });
+    expect(rpc.mock.calls[0]?.[1]).toMatchObject({ p_user_id: owner, p_file_key: book.file_key });
+    const missing = { error: { code: 'LB005' } };
+    rpc
+      .mockResolvedValueOnce(missing)
+      .mockResolvedValueOnce({ data: [], count: 0 })
+      .mockResolvedValueOnce(missing);
+    expect(await remove(book.file_key)).toMatchObject(first);
+    expect(update).not.toHaveBeenCalled();
+    expect((await (await pull()).json()).books[0].uploaded_at).toBe(uploaded);
+  });
+
+  it('reports only the final backup state when both names are removed together', async () => {
+    const alias = file('Other.pdf');
+    files.mockResolvedValueOnce({ data: [alias, cover], count: 2 });
+    rpc.mockResolvedValueOnce({ data: true }).mockResolvedValueOnce({
+      data: { attemptId: owner, sessionId: null, objectKey: alias.file_key },
+    });
+    expect(await remove(book.file_key, alias.file_key)).toMatchObject({
+      success: [book.file_key, alias.file_key],
+      remainingBookHashes: [],
+    });
+    expect(update).toHaveBeenCalledExactlyOnceWith({
+      uploaded_at: null,
+      updated_at: expect.any(String),
+    });
+  });
+
   it('clears remote backup metadata without a local book and rejects a stale replica on pull', async () => {
     expect((await remove(book.file_key)).success).toEqual([book.file_key]);
     expect(update).toHaveBeenCalledWith({ uploaded_at: null, updated_at: expect.any(String) });
@@ -145,6 +177,20 @@ describe('private Reader backup reconciliation', () => {
       expect(update).not.toHaveBeenCalled();
     },
   );
+
+  it('deletes the same import from a slower clock and rejects later sync of its old copy', async () => {
+    existing.created_at = new Date(10).toISOString();
+    existing.updated_at = new Date(14).toISOString();
+    const body = JSON.stringify({ books: [{ hash, createdAt: 10, updatedAt: 8, deletedAt: 9 }] });
+    const result = await POST(new NextRequest(url, { method: 'POST', body }));
+    expect(result.status).toBe(200);
+    existing = (await result.json()).books[0];
+    expect(existing.deleted_at).toBe(new Date(9).toISOString());
+    expect(Date.parse(existing.updated_at!)).toBeGreaterThan(14);
+    expect((await (await push(10)).json()).books[0].deleted_at).toBe(existing.deleted_at);
+    expect(update).toHaveBeenCalledOnce();
+    expect((await (await push(11)).json()).books[0].deleted_at).toBeNull();
+  });
 
   it('allows an explicit later import guarded by the exact removal it supersedes', async () => {
     existing.deleted_at = new Date(5).toISOString();

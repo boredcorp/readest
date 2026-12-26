@@ -30,6 +30,7 @@ export function beginBackupRestore(service: AppService) {
 
   return {
     isPrivate,
+    check,
     skip(book: Book, current?: Book) {
       if (!isPrivate) return false;
       if (book.deletedAt || current?.deletedAt || removed(book.hash)) return true;

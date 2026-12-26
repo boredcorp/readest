@@ -376,6 +376,7 @@ const listFilesPage = async (
 
 interface PurgeFilesResult {
   success: string[];
+  remainingBookHashes?: string[];
   pending?: string[];
   pendingCount?: number;
   failed: Array<{ fileKey: string; error: string }>;

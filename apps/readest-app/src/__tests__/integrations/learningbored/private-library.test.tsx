@@ -130,6 +130,12 @@ describe('private web library ownership', () => {
     await app.saveLibraryBooks([removed as Book]);
     expect(JSON.parse(values.get(path)!)[0]).toMatchObject({ createdAt: 10, deletedAt: null });
     expect(JSON.parse(values.get(path)!)[1]).toEqual(local);
+    const skewed = { ...removed, createdAt: 10, deletedAt: 9 };
+    await app.saveLibraryBooks([skewed as Book]);
+    expect(JSON.parse(values.get(path)!)[0]).toEqual(skewed);
+    await app.saveLibraryBooks([{ ...stale, createdAt: 10, updatedAt: 15 } as Book]);
+    expect(JSON.parse(values.get(path)!)[0]).toEqual(skewed);
+    expect(values.get(path + '.bak')).toBe(values.get(path));
     values.set(path, 'corrupt');
     values.set(path + '.bak', 'corrupt');
     await expect(app.saveLibraryBooks([])).rejects.toThrow('Could not save');

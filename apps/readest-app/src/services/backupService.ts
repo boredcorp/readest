@@ -5,7 +5,7 @@ import { AppService } from '@/types/system';
 import { EXTS } from '@/libs/document';
 import { isTauriAppPlatform } from '@/services/environment';
 import { Book, BookConfig, BookNote } from '@/types/book';
-import { getLibraryFilename } from '@/utils/book';
+import { getLibraryFilename, getLocalBookFilename } from '@/utils/book';
 import { configureZip } from '@/utils/zip';
 
 /** Book file extensions for identifying book files in backup directories. */
@@ -92,6 +92,15 @@ async function addBackupEntriesToZip(
   const booksDir = await appService.resolveFilePath('', 'Books');
   const files = await appService.readDirectory(booksDir, 'None');
   const bookFiles = files.filter((f) => f.size > 0 && !isLibraryMetaFile(f.path));
+  const isPrivate = getLearningBoredPrivateBetaPolicy().active;
+  if (isPrivate) {
+    const paths = new Set(bookFiles.map((file) => file.path));
+    for (const book of books) {
+      if (!book.deletedAt && book.downloadedAt && !paths.has(getLocalBookFilename(book))) {
+        throw new Error('Could not back up a local file.');
+      }
+    }
+  }
   const total = bookFiles.length;
 
   for (let i = 0; i < bookFiles.length; i++) {
@@ -100,13 +109,12 @@ async function addBackupEntriesToZip(
     try {
       const content = await appService.readFile(file.path, 'Books', 'binary');
       const data = new Uint8Array(content as ArrayBuffer);
+      // Text entries report characters, so their encoded bytes can be larger.
+      if (isPrivate && data.byteLength < file.size) throw new Error('Incomplete file.');
       await writer.add(file.path, new Uint8ArrayReader(data), { level: 0 });
     } catch (error) {
-      if (getLearningBoredPrivateBetaPolicy().active) {
-        console.warn('Skipping an unreadable backup file.');
-      } else {
-        console.warn(`Skipping file ${file.path}:`, error);
-      }
+      if (isPrivate) throw new Error('Could not back up a local file.');
+      console.warn(`Skipping file ${file.path}:`, error);
     }
   }
 }
@@ -256,7 +264,32 @@ async function restoreEntries(
     const bookDir = backupBook.hash;
 
     // Get all file entries for this book's directory
-    const bookFileEntries = fileEntries.filter((e) => e.filename.startsWith(`${bookDir}/`));
+    let bookFileEntries = fileEntries.filter((e) => e.filename.startsWith(`${bookDir}/`));
+    if (restore.isPrivate) {
+      // A library row, cover or config cannot establish that the book is on
+      // this device. Read the actual payload before writing any sidecars.
+      const path = getLocalBookFilename(backupBook);
+      const payload = bookFileEntries.find((entry) => entry.filename === path);
+      const bytes = await payload?.getData?.(new Uint8ArrayWriter());
+      restore.check(bookDir);
+      if (
+        !bytes?.byteLength ||
+        (payload?.uncompressedSize != null && bytes.byteLength !== payload.uncompressedSize)
+      ) {
+        booksSkipped++;
+        continue;
+      }
+      if (!(await appService.exists(bookDir, 'Books'))) {
+        await appService.createDir(bookDir, 'Books');
+      }
+      await restore.write(
+        bookDir,
+        getLocalBookFilename(existingBook ?? backupBook),
+        bytes.buffer as ArrayBuffer,
+      );
+      bookFileEntries = bookFileEntries.filter((entry) => entry.filename !== path);
+      backupBook.downloadedAt = Date.now();
+    }
 
     if (existingBook) {
       // Update: override book file and cover, merge config
@@ -288,12 +321,15 @@ async function restoreEntries(
       if (restore.isPrivate) {
         merged.createdAt = existingBook.createdAt;
         merged.uploadedAt = existingBook.uploadedAt;
+        merged.downloadedAt = backupBook.downloadedAt;
+        merged.sourceTitle = existingBook.sourceTitle || existingBook.title;
+        merged.format = existingBook.format;
       }
       Object.assign(existingBook, merged);
       booksUpdated++;
     } else {
       // Add new book: extract all files
-      if (!(await appService.exists(bookDir, 'Books'))) {
+      if (!restore.isPrivate && !(await appService.exists(bookDir, 'Books'))) {
         await appService.createDir(bookDir, 'Books');
       }
       for (const entry of bookFileEntries) {
@@ -350,7 +386,7 @@ async function restoreEntries(
   }
 
   // Save merged library
-  await restore.save(currentBooks);
+  if (!restore.isPrivate || booksAdded || booksUpdated) await restore.save(currentBooks);
   return { booksAdded, booksUpdated, ...(restore.isPrivate && { booksSkipped }) };
 }
 

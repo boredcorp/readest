@@ -134,10 +134,16 @@ export const useBooksSync = () => {
         if (!matchingBook.deletedAt && matchingBook.uploadedAt && !oldBook.coverDownloadedAt) {
           oldBook.coverImageUrl = await appService?.generateCoverImageUrl(oldBook);
         }
-        const mergedBook = useRemote
+        const mergedBook: Book = useRemote
           ? { ...oldBook, ...matchingBook, syncedAt: Date.now() }
           : { ...matchingBook, ...oldBook, syncedAt: Date.now() };
-        if (owner) mergedBook.deletedAt = (useRemote ? matchingBook : oldBook).deletedAt ?? null;
+        if (owner) {
+          mergedBook.deletedAt = (useRemote ? matchingBook : oldBook).deletedAt ?? null;
+          // A stale pull does not acknowledge a pending removal or reimport.
+          if (!useRemote && Boolean(oldBook.deletedAt) !== Boolean(matchingBook.deletedAt)) {
+            mergedBook.syncedAt = oldBook.syncedAt ?? null;
+          }
+        }
         if (backupRemoved(oldBook, matchingBook)) mergedBook.uploadedAt = null;
         return mergedBook;
       }

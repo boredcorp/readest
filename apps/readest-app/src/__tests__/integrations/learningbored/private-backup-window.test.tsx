@@ -45,7 +45,12 @@ it('explains skipped books without claiming a complete restore', async () => {
   });
   fireEvent.click(screen.getByText('Restore Library'));
   expect(await screen.findByText(/2 books skipped/iu)).toBeTruthy();
+  expect(screen.getByText(/missing or empty files/iu)).toBeTruthy();
   expect(screen.queryByText('Restore completed successfully!')).toBeNull();
+});
+
+it('explains which private copies can be restored before export', () => {
+  expect(screen.getByText(/download cloud-only books/iu)).toBeTruthy();
 });
 
 it.each(['Restore Library', 'Backup Library'])('redacts private errors in %s', async (action) => {

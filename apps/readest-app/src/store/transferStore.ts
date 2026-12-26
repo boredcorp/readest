@@ -32,6 +32,7 @@ export interface TransferItem {
   remaining?: CloudPart[];
   removalTarget?: Pick<Book, 'sourceTitle' | 'format' | 'deletedAt'>;
   copyAfter?: string;
+  copyAttempt?: string;
   deviceGeneration?: string;
   inventory?: { keys: string[]; bookRemoved: boolean };
 }
