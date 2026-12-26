@@ -16,7 +16,7 @@ import { eventDispatcher } from '@/utils/event';
 import { ProgressPayload } from '@/utils/transfer';
 import { throttle } from '@/utils/throttle';
 import { transferManager } from '@/services/transferManager';
-import { removalScope } from '@/integrations/learningbored/cloud-deletion';
+import { removalScope, removeLibraryCopy } from '@/integrations/learningbored/cloud-deletion';
 import {
   type Download,
   trackDownload,
@@ -796,9 +796,8 @@ const LibraryPageContent = ({
           transferManager.prepareRemoval(book, user?.id, 'local');
         // Handle local deletion immediately
         if (deleteAction === 'local' || deleteAction === 'both') {
-          if (scope !== 'ordinary')
-            await appService?.deleteBook(book, 'local', { removeLocalCover: true });
-          else await appService?.deleteBook(book, 'local');
+          if (!appService) throw new Error('Library unavailable');
+          await removeLibraryCopy(appService, book, scope);
           if (deleteAction === 'both') {
             book.deletedAt = Date.now();
             book.downloadedAt = null;

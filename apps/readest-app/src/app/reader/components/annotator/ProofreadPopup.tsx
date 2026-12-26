@@ -1,6 +1,7 @@
 import clsx from 'clsx';
 import React, { useRef, useState } from 'react';
 import { useEnv } from '@/context/EnvContext';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import { useReaderStore } from '@/store/readerStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useAutoFocus } from '@/hooks/useAutoFocus';
@@ -109,8 +110,10 @@ const ProofreadPopup: React.FC<ProofreadPopupProps> = ({
   const scopeOptions = [
     { value: 'selection', label: _('Current selection') },
     { value: 'book', label: _('All occurrences in this book') },
-    { value: 'library', label: _('All occurrences in your library') },
   ];
+  if (!getLearningBoredPrivateBetaPolicy().active) {
+    scopeOptions.push({ value: 'library', label: _('All occurrences in your library') });
+  }
 
   return (
     <div>

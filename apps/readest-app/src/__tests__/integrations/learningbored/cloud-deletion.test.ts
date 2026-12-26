@@ -6,7 +6,8 @@ import { useLibraryStore } from '@/store/libraryStore';
 import { uploadPrivateReaderFile } from '@/integrations/learningbored/upload-session-client';
 import { eventDispatcher } from '@/utils/event';
 import { getStorageStats, listFiles, purgeFiles } from '@/libs/storage';
-import { removalScope } from '@/integrations/learningbored/cloud-deletion';
+import { removalScope, removeLibraryCopy } from '@/integrations/learningbored/cloud-deletion';
+import { buildReaderPermanentStorageKey } from '@/integrations/learningbored/permanent-storage-key';
 import type { Book } from '@/types/book';
 import type { AppService, FileSystem } from '@/types/system';
 
@@ -349,6 +350,25 @@ describe('private Reader book removal', () => {
     expect(local.size).toBe(0);
   });
 
+  it('removes both device files from the private library action, never the backup', async () => {
+    book.coverDownloadedAt = book.downloadedAt = 3;
+    book.coverImageUrl = 'blob:fiction';
+    local.add('book.epub');
+    local.add('cover.png');
+    const scope = removalScope('local', owner);
+    expect(scope).toBe('device');
+    expect(() => removalScope('local', other)).toThrow();
+    await removeLibraryCopy({ deleteBook: deleteBook.bind(null, fs) }, book, scope);
+    expect(local.size).toBe(0);
+    expect(book).toMatchObject({
+      downloadedAt: null,
+      coverDownloadedAt: null,
+      coverImageUrl: null,
+      uploadedAt: 3,
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('keeps a local-only cover until full removal is requested', async () => {
     book.coverDownloadedAt = 3;
     local.add('book.epub');
@@ -564,7 +584,8 @@ describe('private Reader book removal', () => {
       gate.resolve();
       await vi.waitFor(() => expect(transfers()[id]?.status).toBe('completed'));
       expect(paths()).toEqual(['book.epub', 'cover.png']);
-      expect(book).toEqual(latest);
+      expect(book.updatedAt).toBeGreaterThan(latest.updatedAt);
+      expect(book).toEqual({ ...latest, syncedAt: null, updatedAt: book.updatedAt });
       expect(local.size).toBe(stage === 'metadata' ? 2 : 0);
       expect(useLibraryStore.getState().visibleLibrary).toHaveLength(stage === 'metadata' ? 1 : 0);
     },
@@ -619,6 +640,173 @@ describe('private Reader book removal', () => {
     await vi.waitFor(() => expect(transfers()[id]?.status).toBe('completed'));
     expect(paths()).toEqual(['book.epub', 'cover.png', 'cover.png']);
     expect(book.uploadedAt).toBeNull();
+  });
+
+  it('makes a confirmed cloud deletion newer than the last sync even with a slow clock', async () => {
+    const revision = Date.now() + 500;
+    book.updatedAt = book.syncedAt = revision;
+    book.downloadedAt = 2;
+    send.mockImplementation(async () => deleted());
+    const id = queue.queueDelete(book, 1, false, owner)!;
+    await vi.waitFor(() => expect(transfers()[id]?.status).toBe('completed'));
+    expect(book).toMatchObject({ uploadedAt: null, downloadedAt: 2 });
+    expect(book.updatedAt).toBeGreaterThan(revision);
+  });
+
+  it('discards a stale queued download from another tab after device removal', async () => {
+    queue.pauseQueue();
+    const id = queue.queueDownload(book, 1, owner)!;
+    const key = 'readest_transfer_queue:v2:' + owner;
+    const stale = localStorage.getItem(key)!;
+    await deleteBook(fs, book, 'local', { removeLocalCover: true });
+    signIn(other);
+    localStorage.setItem(key, stale);
+    signIn(owner);
+    queue.resumeQueue();
+    await vi.waitFor(() => expect(transfers()[id]).toBeUndefined());
+    expect(download).not.toHaveBeenCalled();
+    expect(queue.queueDownload(book, 1, owner)).toBeTruthy();
+    await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
+  });
+
+  it('quarantines one broken removal without losing other jobs or ordinary queue saves', async () => {
+    const broken = 'learningbored:remove:v1:' + owner + ':broken';
+    queue.pauseQueue();
+    localStorage.setItem(broken, '{');
+    const id = queue.queueDelete(book, 1, false, owner)!;
+    signIn(other);
+    signIn(owner);
+    expect(transfers()[id]?.status).toBe('pending');
+    expect(queue.queueUpload({ ...book, hash: 'broken' }, 1, owner)).toBeNull();
+    expect(queue.queueDelete({ ...book, hash: 'broken' }, 1, false, owner)).toBeNull();
+    expect(localStorage.getItem(broken)).toBe('{');
+    const copy = queue.queueDownload({ ...book, hash: 'intact' }, 1, owner)!;
+    expect(localStorage.getItem('readest_transfer_queue:v2:' + owner)).toContain(copy);
+    queue.cancelTransfer(copy);
+    send.mockImplementation(async () => deleted());
+    queue.resumeQueue();
+    await vi.waitFor(() => expect(transfers()[id]?.status).toBe('completed'));
+    expect(paths()).toEqual(['book.epub', 'cover.png']);
+  });
+
+  function inventoryFile(name: string) {
+    return {
+      book_hash: book.hash,
+      file_key: buildReaderPermanentStorageKey(owner, 'Readest/Books/' + book.hash + '/' + name),
+      file_size: 20,
+      created_at: '2026-12-01',
+      updated_at: null,
+    };
+  }
+
+  it('restores only outstanding inventory keys and prevents a stale upload from republishing', async () => {
+    book.hash = 'a'.repeat(32);
+    book.downloadedAt = 4;
+    const epub = inventoryFile('Grove.epub');
+    const cover = inventoryFile('cover.png');
+    const snapshot = 'readest_transfer_queue:v2:' + owner;
+    queue.pauseQueue();
+    const uploadId = queue.queueUpload(book, 10, owner)!;
+    const stale = localStorage.getItem(snapshot)!;
+    await queue.queueFileRemovals([epub, cover], owner);
+    expect(send).not.toHaveBeenCalled();
+    const job = Object.values(transfers()).find((t) => t.type === 'delete')!;
+    send.mockResolvedValueOnce(
+      Response.json(
+        {
+          success: [epub.file_key],
+          pending: [cover.file_key],
+          failed: [],
+          deletedCount: 1,
+          pendingCount: 1,
+          failedCount: 0,
+        },
+        { status: 202 },
+      ),
+    );
+    queue.resumeQueue();
+    await vi.waitFor(() => expect(transfers()[job.id]?.status).toBe('cleanup_pending'));
+    expect(book).toMatchObject({ uploadedAt: null, downloadedAt: 4 });
+    expect(queue.queueUpload(book, 1, owner)).toBeNull();
+    signIn(other);
+    expect(transfers()).toEqual({});
+    localStorage.removeItem(snapshot);
+    signIn(owner);
+    send.mockResolvedValueOnce(
+      Response.json({
+        success: [cover.file_key],
+        pending: [],
+        failed: [],
+        deletedCount: 1,
+        pendingCount: 0,
+        failedCount: 0,
+      }),
+    );
+    queue.retryTransfer(job.id);
+    await vi.waitFor(() => expect(transfers()[job.id]?.status).toBe('completed'));
+    expect(
+      send.mock.calls.map(([, options]) => JSON.parse(String(options?.body)).fileKeys),
+    ).toEqual([[epub.file_key, cover.file_key], [cover.file_key]]);
+    expect(localStorage.getItem(snapshot)).not.toContain(cover.file_key);
+    signIn(other);
+    localStorage.setItem(snapshot, stale);
+    signIn(owner);
+    queue.resumeQueue();
+    await vi.waitFor(() => expect(transfers()[uploadId]).toBeUndefined());
+    expect(upload).not.toHaveBeenCalled();
+  });
+
+  it('deletes only the selected cover, preserves the cloud book and refuses foreign keys', async () => {
+    book.hash = 'b'.repeat(32);
+    const cover = inventoryFile('cover.png');
+    await expect(
+      queue.queueFileRemovals(
+        [{ ...cover, file_key: cover.file_key.replace(owner, other) }],
+        owner,
+      ),
+    ).rejects.toThrow();
+    expect(send).not.toHaveBeenCalled();
+    send.mockResolvedValueOnce(
+      Response.json({
+        success: [cover.file_key],
+        pending: [],
+        failed: [],
+        deletedCount: 1,
+        pendingCount: 0,
+        failedCount: 0,
+      }),
+    );
+    await queue.queueFileRemovals([cover], owner);
+    await vi.waitFor(() => expect(Object.values(transfers())[0]?.status).toBe('completed'));
+    expect(book.uploadedAt).toBe(3);
+    expect(send).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(send.mock.calls[0]![1]?.body)).fileKeys).toEqual([cover.file_key]);
+  });
+
+  it('settles a standalone file without leaving its encoded name in a journal key', async () => {
+    const file = {
+      file_key: buildReaderPermanentStorageKey(owner, 'Readest/Books/Example.epub'),
+      book_hash: null,
+      file_size: 20,
+      created_at: '2026-12-01',
+      updated_at: null,
+    };
+    send.mockResolvedValueOnce(
+      Response.json({
+        success: [file.file_key],
+        pending: [],
+        failed: [],
+        deletedCount: 1,
+        pendingCount: 0,
+        failedCount: 0,
+      }),
+    );
+    await queue.queueFileRemovals([file], owner);
+    await vi.waitFor(() => expect(Object.values(transfers())[0]?.status).toBe('completed'));
+    expect(
+      Object.keys(localStorage).some((key) => key.includes(encodeURIComponent(file.file_key))),
+    ).toBe(false);
+    expect(book.uploadedAt).toBe(3);
   });
 
   it('stops before deleting the second file if the account changed', async () => {

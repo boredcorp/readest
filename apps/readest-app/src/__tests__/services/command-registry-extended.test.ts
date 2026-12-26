@@ -68,6 +68,16 @@ function createMockOptions(
 }
 
 describe('buildCommandRegistry', () => {
+  it('omits inherited AI settings in restricted development builds', () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_ENABLED', 'true');
+    try {
+      const entries = buildCommandRegistry(createMockOptions());
+      expect(entries.some(({ id }) => id.startsWith('settings.ai.'))).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('omits translation settings while retaining interface language in the private beta', () => {
     vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
     try {

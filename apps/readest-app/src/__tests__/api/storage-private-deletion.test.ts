@@ -19,7 +19,12 @@ vi.mock('@/integrations/learningbored/file-deletion', () => ({
 }));
 vi.mock('@/integrations/learningbored/upload-session-server', () => ({
   ReaderUploadError: class extends Error {
-    readonly status = 503;
+    constructor(
+      readonly status: number,
+      message: string,
+    ) {
+      super(message);
+    }
   },
 }));
 vi.mock('@/utils/object', () => ({
@@ -56,6 +61,7 @@ import deleteHandler from '@/pages/api/storage/delete';
 import purgeHandler from '@/pages/api/storage/purge';
 import downloadHandler from '@/pages/api/storage/download';
 import listHandler from '@/pages/api/storage/list';
+import { ReaderUploadError } from '@/integrations/learningbored/upload-session-server';
 function response() {
   const result: { status?: number; body?: unknown } = {};
   const res = {
@@ -102,6 +108,22 @@ describe('private Reader deletion and hidden file access', () => {
     });
     expect(mocks.rawDelete).not.toHaveBeenCalled();
     expect(mocks.queries).toHaveLength(0);
+  });
+  it('settles only a verified owner absence on retry after losing a bulk receipt', async () => {
+    mocks.deleteFile
+      .mockRejectedValueOnce(new ReaderUploadError(404, 'File not found.'))
+      .mockRejectedValueOnce(new ReaderUploadError(404, 'Unavailable'))
+      .mockRejectedValueOnce(new ReaderUploadError(404, 'File not found.'));
+    const { res, result } = response();
+    await purgeHandler(request('DELETE', {}, { fileKeys: ['owner/a', 'owner/b', 'other/c'] }), res);
+    expect(result.status).toBe(207);
+    expect(result.body).toMatchObject({
+      success: ['owner/a'],
+      failed: [{ fileKey: 'owner/b' }, { fileKey: 'other/c' }],
+      deletedCount: 1,
+      failedCount: 2,
+    });
+    expect(mocks.rawDelete).not.toHaveBeenCalled();
   });
   it('filters tombstoned files from exact and fallback download queries before signing', async () => {
     const { res, result } = response();

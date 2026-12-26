@@ -11,6 +11,8 @@ const LEGACY_STORAGE_KEY_PREFIX = 'learningbored.reader-capture-session.v1';
 
 export interface LearningBoredReaderSession {
   version: typeof LEARNINGBORED_READER_SESSION_VERSION;
+  /** Private captures receive a new identity even when the passage and time are identical. */
+  captureId?: string;
   bookId: string;
   panelOpen: boolean;
   passage: LearningBoredCapturedPassage | null;
@@ -115,6 +117,8 @@ function parseSession(value: unknown): LearningBoredReaderSession | null {
   if (
     candidate['version'] !== LEARNINGBORED_READER_SESSION_VERSION ||
     !hasSessionBase(candidate) ||
+    (candidate['captureId'] !== undefined &&
+      (typeof candidate['captureId'] !== 'string' || !candidate['captureId'])) ||
     !isOptionalIdentifier(candidate['generationId']) ||
     !isOptionalIdentifier(candidate['boardId']) ||
     typeof candidate['showScaffold'] !== 'boolean' ||
@@ -133,6 +137,7 @@ function parseSession(value: unknown): LearningBoredReaderSession | null {
 
   return {
     version: LEARNINGBORED_READER_SESSION_VERSION,
+    ...(candidate['captureId'] ? { captureId: candidate['captureId'] } : {}),
     bookId,
     panelOpen: candidate['panelOpen'] as boolean,
     passage,
@@ -158,6 +163,17 @@ export function getLearningBoredReaderSessionStorageKey(bookId: string): string 
 
 export function getLegacyLearningBoredReaderSessionStorageKey(bookId: string): string {
   return `${LEGACY_STORAGE_KEY_PREFIX}:${encodeURIComponent(bookId)}`;
+}
+
+/** Look up the current capture without migrating or pruning another tab's recovery. */
+export function isCurrentStudyCapture(storage: StudyStorage, bookId: string, captureId?: string) {
+  try {
+    const raw = storage.getItem(getLearningBoredReaderSessionStorageKey(bookId));
+    const current = raw && parseSession(JSON.parse(raw));
+    return !!current && current.bookId === bookId && current.captureId === captureId;
+  } catch {
+    return false;
+  }
 }
 
 export function writeLearningBoredReaderSession(

@@ -2,6 +2,7 @@
 
 import React, { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { LayoutDashboard } from 'lucide-react';
+import { nanoid } from 'nanoid';
 
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useReaderStore } from '@/store/readerStore';
@@ -20,7 +21,7 @@ import { StudyAccountContext } from './study-storage';
 import { resolveLearningBoredCfiLocation } from './location';
 import {
   clearLearningBoredReaderSession,
-  getLearningBoredReaderSessionStorageKey,
+  isCurrentStudyCapture,
   readLearningBoredReaderSession,
   writeLearningBoredReaderSession,
   type LearningBoredReaderSession,
@@ -38,7 +39,7 @@ interface ActiveLearningBoredPanel {
 }
 
 type LearningBoredPanelView = {
-  source: { bookKey: string; bookId: string };
+  source: { bookKey: string; bookId: string; captureId?: string };
   documentId: string;
 } & ({ kind: 'review'; conceptId?: string } | { kind: 'progress' });
 
@@ -52,16 +53,13 @@ function persistSession(
   options?: LearningBoredReaderSessionOptions,
   newCapture = false,
 ): void {
-  // A late response can precede the other tab's storage event. Only an explicit capture
-  // may create a new private recovery after the previous one has been removed.
-  if (!newCapture && options?.storage) {
-    try {
-      if (options.storage.getItem(getLearningBoredReaderSessionStorageKey(session.bookId)) === null)
-        return;
-    } catch {
-      return;
-    }
-  }
+  // The deleting tab can already have recaptured the passage before its event arrives.
+  if (
+    !newCapture &&
+    options?.storage &&
+    !isCurrentStudyCapture(options.storage, session.bookId, session.captureId)
+  )
+    return;
   const { version: _version, ...value } = session;
   writeLearningBoredReaderSession(value, options);
 }
@@ -87,8 +85,14 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
   useEffect(() => {
     if (!account) return;
     return subscribeToStudyDocumentRemoval(account, (matches) => {
-      setActive((current) => (current && matches(current.session.bookId) ? null : current));
-      setPanelView((view) => (view && matches(view.source.bookId, view.documentId) ? null : view));
+      setActive((current) =>
+        current && matches(current.session.bookId, undefined, current.session.captureId)
+          ? null
+          : current,
+      );
+      setPanelView((view) =>
+        view && matches(view.source.bookId, view.documentId, view.source.captureId) ? null : view,
+      );
     });
   }, [account]);
 
@@ -98,6 +102,7 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
       const previous = readLearningBoredReaderSession(passage.bookId, account);
       const session: LearningBoredReaderSession = {
         version: 2,
+        ...(account ? { captureId: nanoid() } : {}),
         bookId: passage.bookId,
         panelOpen: true,
         passage,
@@ -248,22 +253,26 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
   const setPanelOpen = useCallback(
     (panelOpen: boolean) => {
       setActive((current) => {
-        if (!current) return current;
+        if (!current || current.session.passage !== activePassage) return current;
         const session = { ...current.session, panelOpen, updatedAt: Date.now() };
         persistSession(session, account);
         return { ...current, session, freshCapture: false };
       });
     },
-    [account],
+    [account, activePassage],
   );
 
   const clearPanel = useCallback(() => {
     setActive((current) => {
-      if (current) clearLearningBoredReaderSession(current.session.bookId, account);
+      if (!current || current.session.passage !== activePassage) return current;
+      const { bookId, captureId } = current.session;
+      if (!account || isCurrentStudyCapture(account.storage, bookId, captureId)) {
+        clearLearningBoredReaderSession(bookId, account);
+      }
       return null;
     });
     highlighter?.clear();
-  }, [account, highlighter]);
+  }, [account, activePassage, highlighter]);
 
   // Do not display the old document during the render before the effects run.
   if (switchedBook) return null;
@@ -316,7 +325,11 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
     );
   }
 
-  const source = { bookKey: active.bookKey, bookId: active.session.bookId };
+  const source = {
+    bookKey: active.bookKey,
+    bookId: active.session.bookId,
+    captureId: active.session.captureId,
+  };
   return (
     <LearningBoredCapturePanel
       key={`${active.bookKey}:${active.revision}`}

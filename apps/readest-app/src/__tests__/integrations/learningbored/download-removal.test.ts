@@ -29,7 +29,9 @@ vi.mock('@/services/constants', () => ({
 vi.mock('@/utils/transfer', () => ({ webDownload: vi.fn() }));
 vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: { id: owner } }) }));
 vi.mock('@/context/EnvContext', () => ({ useEnv: () => ({ appService: app }) }));
-vi.mock('@/hooks/useSync', () => ({ useSync: () => ({ syncedBooks, syncBooks: vi.fn() }) }));
+vi.mock('@/hooks/useSync', () => ({
+  useSync: () => ({ syncedBooks, syncBooks, lastSyncedAtBooks: 3 }),
+}));
 vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => (key: string) => key }));
 
 const owner = '00000000-0000-4000-8000-000000000001';
@@ -45,9 +47,11 @@ const write = vi.fn(async (path: string) => {
   files.add(path.replace(/^Books\//, ''));
 });
 let syncedBooks: Book[];
+const syncBooks = vi.fn();
 const save = vi.fn();
 const app = {
   writeFile: write,
+  deleteFile: async (path: string) => files.delete(path.replace(/^Books\//, '')),
   deleteBook: deleteBook.bind(null, fs),
   downloadBookCovers: (batch: Book[]) => downloadBookCovers(app, fs, 'Books', batch),
   generateCoverImageUrl: vi.fn(),
@@ -173,6 +177,84 @@ describe('private Reader downloads during removal', () => {
     await downloadBook(app, fs, 'Books', book);
     expect(files.has(olive + '/book.epub')).toBe(true);
     expect(book.downloadedAt).toBeGreaterThan(0);
+  });
+
+  it('blocks stale writes from a separate tab and suppresses cover sync until explicit download', async () => {
+    const pending = Promise.withResolvers<void>();
+    vi.mocked(webDownload).mockImplementationOnce(async () => {
+      await pending.promise;
+      return response();
+    });
+    const download = downloadBook(app, fs, 'Books', { ...book });
+    await vi.waitFor(() => expect(webDownload).toHaveBeenCalledOnce());
+    // Independent module state, with the same browser storage and verified owner.
+    vi.resetModules();
+    const tab = await import('@/integrations/learningbored/transfer-account');
+    tab.updateTransferSession({ user: { id: owner }, access_token: 'fictional' });
+    const other = await import('@/services/cloudService');
+    await other.deleteBook(fs, book, 'local', { removeLocalCover: true });
+    pending.resolve();
+    await expect(download).rejects.toThrow();
+    expect(write).not.toHaveBeenCalled();
+    syncedBooks = [{ ...book, updatedAt: 4 }];
+    useLibraryStore.getState().setLibrary([book]);
+    renderHook(() => useBooksSync());
+    await vi.waitFor(() => expect(save).toHaveBeenCalled());
+    expect(files.size).toBe(0);
+    await downloadBook(app, fs, 'Books', book);
+    expect(files.size).toBe(2);
+    expect(book.coverDownloadedAt).toBeTruthy();
+  });
+
+  it('discards a write that landed across tabs without Web Locks', async () => {
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<void>();
+    write.mockImplementationOnce(async (path) => {
+      started.resolve();
+      await pending.promise;
+      files.add(path.replace(/^Books\//, ''));
+    });
+    const download = downloadBook(app, fs, 'Books', { ...book });
+    await started.promise;
+    vi.resetModules();
+    const tab = await import('@/integrations/learningbored/transfer-account');
+    tab.updateTransferSession({ user: { id: owner }, access_token: 'fictional' });
+    const other = await import('@/services/cloudService');
+    await other.deleteBook(fs, book, 'local', { removeLocalCover: true });
+    pending.resolve();
+    await expect(download).rejects.toThrow();
+    expect(files.size).toBe(0);
+  });
+
+  it('serializes final writes and removals under the same device lock', async () => {
+    const request = vi.fn(async (_: string, run: () => Promise<void>) => run());
+    vi.stubGlobal('navigator', { locks: { request } });
+    await downloadBook(app, fs, 'Books', book);
+    const writes = request.mock.calls.map(([name]) => name);
+    expect(writes.length).toBeGreaterThanOrEqual(2);
+    await deleteBook(fs, book, 'local', { removeLocalCover: true });
+    expect(request).toHaveBeenCalledTimes(writes.length + 1);
+    expect(new Set(request.mock.calls.map(([name]) => name)).size).toBe(1);
+    expect(files.size).toBe(0);
+  });
+
+  it('pushes confirmed cloud removal and resists the pre-removal server record on reload', async () => {
+    book.syncedAt = 3;
+    book.downloadedAt = book.coverDownloadedAt = 2;
+    syncedBooks = [{ ...book }];
+    const id = queue.queueDelete(book, 1, false, owner)!;
+    await vi.waitFor(() =>
+      expect(useTransferStore.getState().transfers[id]?.status).toBe('completed'),
+    );
+    useLibraryStore.getState().setLibrary([JSON.parse(JSON.stringify(book))]);
+    const { result } = renderHook(() => useBooksSync());
+    await vi.waitFor(() => expect(save).toHaveBeenCalled());
+    await result.current.pushLibrary();
+    expect(syncBooks).toHaveBeenCalledWith(
+      [expect.objectContaining({ uploadedAt: null, downloadedAt: 2 })],
+      'push',
+    );
+    expect(useLibraryStore.getState().getBookByHash(book.hash)?.uploadedAt).toBeNull();
   });
 
   it('leaves local files intact for cloud-only removal', async () => {

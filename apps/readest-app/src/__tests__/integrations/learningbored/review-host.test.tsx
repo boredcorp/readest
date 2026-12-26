@@ -46,18 +46,28 @@ vi.mock('@/integrations/learningbored/LearningBoredCapturePanel', () => ({
     onStartReview,
     onOpenProgress,
     onSessionPatch,
+    onClose,
+    onClear,
   }: {
     session: { passage: { selectedText: string } };
     freshCapture: boolean;
     onSessionPatch: (patch: { generationId: string }) => void;
     onStartReview?: (documentId: string) => void;
     onOpenProgress?: (documentId: string) => void;
+    onClose: () => void;
+    onClear: () => void;
   }) => (
     <aside aria-label='LearningBored Board panel'>
       <span>{session.passage.selectedText}</span>
       <span>{freshCapture ? 'New capture' : 'Restored'}</span>
       <button type='button' onClick={() => pendingRetry.then(onSessionPatch)}>
         Retry
+      </button>
+      <button type='button' onClick={onClose}>
+        Close
+      </button>
+      <button type='button' onClick={onClear}>
+        Clear
       </button>
       <button type='button' onClick={() => onStartReview?.('document-fictional')}>
         Start review
@@ -119,7 +129,10 @@ vi.mock('@/integrations/learningbored/LearningBoredProgressPanel', () => ({
 import { publishLearningBoredCapture } from '@/integrations/learningbored/bridge';
 import type { LearningBoredClient } from '@/integrations/learningbored/client';
 import LearningBoredPanelHost from '@/integrations/learningbored/LearningBoredPanelHost';
-import { clearDeletedStudyDocument } from '@/integrations/learningbored/study-document-removal';
+import {
+  clearDeletedStudyDocument,
+  subscribeToStudyDocumentRemoval,
+} from '@/integrations/learningbored/study-document-removal';
 import {
   getLearningBoredReaderSessionStorageKey,
   readLearningBoredReaderSession,
@@ -157,6 +170,131 @@ describe('LearningBored review host', () => {
   afterEach(() => {
     cleanup();
     localStorage.clear();
+    vi.useRealTimers();
+  });
+
+  function privateHost() {
+    const storage = createStudyStorage('current', () => true);
+    const account = { revision: 1, storage, isCurrent: () => true };
+    const host = render(
+      <StudyAccountContext.Provider value={account}>
+        <LearningBoredPanelHost client={{} as LearningBoredClient} />
+      </StudyAccountContext.Provider>,
+    );
+    return { ...host, account, storage };
+  }
+
+  function capture(text?: string) {
+    act(() =>
+      publishLearningBoredCapture({ bookKey: 'book-key', passage: passage('book-1', text) }),
+    );
+  }
+
+  it.each(['Close', 'Clear', 'Retry'])(
+    'does not let a stale %s change another tab’s new capture before storage events arrive',
+    async (action) => {
+      vi.useFakeTimers();
+      const key = getLearningBoredReaderSessionStorageKey('book-1');
+      const retry = Promise.withResolvers<{ generationId: string }>();
+      pendingRetry = retry.promise;
+      const { storage } = privateHost();
+      capture();
+      if (action === 'Retry') fireEvent.click(screen.getByRole('button', { name: action }));
+      const original = storage.getItem(key)!;
+      // Another tab removes the document and explicitly captures the same passage again.
+      storage.removeItem(key);
+      const replacement = JSON.stringify({ ...JSON.parse(original), captureId: 'new-capture' });
+      storage.setItem(key, replacement);
+      if (action === 'Retry') {
+        await act(async () => {
+          retry.resolve({ generationId: 'deleted-generation' });
+          await retry.promise;
+        });
+      } else {
+        fireEvent.click(screen.getByRole('button', { name: action }));
+      }
+      expect(storage.getItem(key)).toBe(replacement);
+    },
+  );
+
+  it('distinguishes identical captures in one millisecond and preserves that identity on restore', () => {
+    vi.useFakeTimers();
+    const { storage, unmount } = privateHost();
+    const key = getLearningBoredReaderSessionStorageKey('book-1');
+    capture();
+    const first = storage.getItem(key)!;
+    capture();
+    const second = storage.getItem(key)!;
+    expect(second).not.toBe(first);
+    unmount();
+    privateHost();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(JSON.parse(storage.getItem(key)!)).toEqual({ ...JSON.parse(second), panelOpen: false });
+  });
+
+  it('drops the original panel on delayed deletion even when another capture already exists', () => {
+    const { storage } = privateHost();
+    capture('Removed lesson');
+    const scopedKey = localStorage.key(0)!;
+    const key = getLearningBoredReaderSessionStorageKey('book-1');
+    const replacement = JSON.stringify({
+      ...JSON.parse(storage.getItem(key)!),
+      captureId: 'new-capture',
+      passage: passage('book-1', 'Replacement lesson'),
+    });
+    storage.removeItem(key);
+    storage.setItem(key, replacement);
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: scopedKey, newValue: null }));
+    });
+    expect(screen.queryByText('Removed lesson')).toBeNull();
+    expect(storage.getItem(key)).toBe(replacement);
+  });
+
+  it('keeps independent Account practice open when only a local capture was cleared', () => {
+    const { account, storage } = privateHost();
+    capture();
+    const key = localStorage.key(0)!;
+    const removed = vi.fn();
+    const unsubscribe = subscribeToStudyDocumentRemoval(account, (matches) => {
+      if (matches('book-1', 'document-fictional')) removed();
+    });
+    storage.removeItem(getLearningBoredReaderSessionStorageKey('book-1'));
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key, newValue: null }));
+    });
+    unsubscribe();
+    expect(screen.queryByRole('complementary')).toBeNull();
+    expect(removed).not.toHaveBeenCalled();
+  });
+
+  it('signals confirmed deletion to the matching review even without saved recovery', () => {
+    const { storage } = privateHost();
+    capture();
+    fireEvent.click(screen.getByRole('button', { name: 'Start review' }));
+    storage.removeItem(getLearningBoredReaderSessionStorageKey('book-1'));
+    const removeElsewhere = (owner: string, id: string) => {
+      const other = createStudyStorage(owner, () => true);
+      const signal = vi.spyOn(other, 'setItem').mockImplementation((key, value) => {
+        createStudyStorage(owner, () => true).setItem(key, value);
+        window.dispatchEvent(
+          new StorageEvent('storage', { key: localStorage.key(0), newValue: value }),
+        );
+      });
+      act(() => {
+        clearDeletedStudyDocument(
+          { revision: 1, storage: other, isCurrent: () => true },
+          { id, readerBookId: id === 'document-fictional' ? 'book-1' : null },
+        );
+      });
+      expect(JSON.stringify(signal.mock.calls)).not.toContain(id);
+      expect(localStorage.length).toBe(0);
+    };
+    removeElsewhere('other', 'document-fictional');
+    removeElsewhere('current', 'unrelated-document');
+    expect(screen.getByText('document-fictional')).toBeTruthy();
+    removeElsewhere('current', 'document-fictional');
+    expect(screen.queryByRole('complementary')).toBeNull();
   });
 
   it('unmounts same-tab progress only for the confirmed document without recreating recovery', () => {

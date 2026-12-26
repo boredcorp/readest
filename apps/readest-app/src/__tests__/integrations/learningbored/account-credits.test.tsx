@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type {
@@ -7,6 +7,7 @@ import type {
 } from '@/integrations/learningbored/client';
 import { LearningBoredClientProvider } from '@/integrations/learningbored/LearningBoredClientContext';
 import { StudyAccountContext } from '@/integrations/learningbored/study-storage';
+import { clearDeletedStudyDocument } from '@/integrations/learningbored/study-document-removal';
 import { LEARNINGBORED_PREVIEW_REVIEW_ITEM } from '@/integrations/learningbored/preview/review-fixtures';
 import LearningBoredAccountPresentation, {
   type LearningBoredAccountPresentationProps,
@@ -91,7 +92,12 @@ function studyAccount(availableChalk = CREDITS.availableChalk) {
   const account = {
     revision: 1,
     isCurrent,
-    storage: { getItem: vi.fn(() => null), setItem: vi.fn(), removeItem: vi.fn() },
+    storage: {
+      getItem: vi.fn(() => null),
+      setItem: vi.fn(),
+      removeItem: vi.fn(),
+      matchesKey: (scoped: string, key: string) => scoped === 'current:' + key,
+    },
   };
   const document = {
     id: 'doc_one',
@@ -188,6 +194,13 @@ describe('Return to practice from Account', () => {
     return buttons;
   }
 
+  async function openPractice(button: HTMLElement) {
+    fireEvent.click(button);
+    // Let the real lazy module finish loading before timing the visible content.
+    await act(() => vi.dynamicImportSettled());
+    return screen.findByRole('button', { name: 'Begin review' });
+  }
+
   it('opens just the chosen document after sign-in with zero Chalk and no saved capture', async () => {
     const account = studyAccount(0);
     const actions = await practiceActions();
@@ -195,8 +208,7 @@ describe('Return to practice from Account', () => {
     expect(account.transport.mock.calls.some(([url]) => String(url).includes('/review/'))).toBe(
       false,
     );
-    fireEvent.click(actions[1]!);
-    fireEvent.click(await screen.findByRole('button', { name: 'Begin review' }));
+    fireEvent.click(await openPractice(actions[1]!));
     expect(screen.getByText(LEARNINGBORED_PREVIEW_REVIEW_ITEM.recallItem.stem)).toBeTruthy();
     expect(account.storage.getItem).toHaveBeenCalledWith('learningbored.review-grade-outbox.v1');
     const urls = account.transport.mock.calls.map(([url]) => new URL(String(url)));
@@ -213,14 +225,31 @@ describe('Return to practice from Account', () => {
     expect(screen.getAllByRole('button', { name: /Review deletion/ })).toHaveLength(2);
   });
 
+  it('closes free practice when the matching document is removed in another tab without a saved capture', async () => {
+    const account = studyAccount(0);
+    const actions = await practiceActions();
+    await openPractice(actions[1]!);
+    const storage = {
+      ...account.storage,
+      setItem: (key: string, newValue: string) => {
+        window.dispatchEvent(new StorageEvent('storage', { key: 'current:' + key, newValue }));
+      },
+    };
+    act(() => {
+      clearDeletedStudyDocument({ revision: 1, storage, isCurrent: () => true }, account.other);
+    });
+    expect(screen.queryByTestId('learningbored-review-panel')).toBeNull();
+    expect(screen.getByText('The study document was removed.')).toBeTruthy();
+    expect(account.deletes()).toHaveLength(0);
+  });
+
   it('rejects a stale account and unmounts active practice on an account change', async () => {
     const account = studyAccount();
     const actions = await practiceActions();
     account.isCurrent.mockReturnValueOnce(false);
     fireEvent.click(actions[1]!);
     expect(screen.queryByRole('dialog')).toBeNull();
-    fireEvent.click(actions[1]!);
-    await screen.findByRole('button', { name: 'Begin review' });
+    await openPractice(actions[1]!);
     account.switchUser();
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.queryByTestId('learningbored-review-panel')).toBeNull();

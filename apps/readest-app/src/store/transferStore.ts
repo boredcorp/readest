@@ -32,6 +32,8 @@ export interface TransferItem {
   remaining?: CloudPart[];
   removalTarget?: Pick<Book, 'sourceTitle' | 'format' | 'deletedAt'>;
   copyAfter?: string;
+  deviceGeneration?: string;
+  inventory?: { keys: string[]; bookRemoved: boolean };
 }
 
 interface TransferState {
@@ -52,6 +54,7 @@ interface TransferState {
     priority?: number,
     isBackground?: boolean,
     copyAfter?: string,
+    deviceGeneration?: string,
   ) => string;
   removeTransfer: (transferId: string) => void;
   updateTransferProgress: (
@@ -131,9 +134,18 @@ export const useTransferStore = create<TransferState>((set, get) => ({
 
   setIsTransferQueueOpen: (isOpen) => set({ isTransferQueueOpen: isOpen }),
 
-  addTransfer: (bookHash, bookTitle, type, priority = 10, isBackground = false, copyAfter) => {
+  addTransfer: (
+    bookHash,
+    bookTitle,
+    type,
+    priority = 10,
+    isBackground = false,
+    copyAfter,
+    deviceGeneration,
+  ) => {
     const transfer = createTransfer(bookHash, bookTitle, type, priority, isBackground);
     if (copyAfter) transfer.copyAfter = copyAfter;
+    if (deviceGeneration) transfer.deviceGeneration = deviceGeneration;
     const { id } = transfer;
 
     set((state) => ({

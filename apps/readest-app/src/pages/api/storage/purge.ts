@@ -5,6 +5,7 @@ import { validateUserAndToken } from '@/utils/access';
 import { deleteObject } from '@/utils/object';
 import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import { deletePrivateReaderFile } from '@/integrations/learningbored/file-deletion';
+import { ReaderUploadError } from '@/integrations/learningbored/upload-session-server';
 import {
   readerStorageObjectKey,
   readerStorageProjection,
@@ -55,8 +56,19 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       for (const fileKey of [...new Set(fileKeys as string[])]) {
         try {
           ((await deletePrivateReaderFile(user.id, fileKey)) ? success : pending).push(fileKey);
-        } catch {
-          failed.push({ fileKey, error: 'File deletion could not be admitted.' });
+        } catch (error) {
+          // A lost response can leave the retry looking up an already removed file.
+          // Only the owner-scoped absence after the upload checks settles it.
+          if (
+            fileKey.startsWith(user.id + '/') &&
+            error instanceof ReaderUploadError &&
+            error.status === 404 &&
+            error.message === 'File not found.'
+          ) {
+            success.push(fileKey);
+          } else {
+            failed.push({ fileKey, error: 'File deletion could not be admitted.' });
+          }
         }
       }
       return res.status(pending.length ? 202 : failed.length ? 207 : 200).json({

@@ -7,6 +7,9 @@ import { useThemeStore } from '@/store/themeStore';
 import { useLibraryStore } from '@/store/libraryStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useLibrary } from '@/hooks/useLibrary';
+import { useTransferQueue } from '@/hooks/useTransferQueue';
+import { useTransferStore } from '@/store/transferStore';
+import { transferManager } from '@/services/transferManager';
 import { useStorageOwner, useStorageOwnerCheck } from '@/integrations/learningbored/storage-owner';
 import { readerPermanentFileName } from '@/integrations/learningbored/permanent-storage-key';
 import {
@@ -33,6 +36,7 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
   const _ = useTranslation();
   const { appService } = useEnv();
   const { libraryLoaded } = useLibrary();
+  useTransferQueue(!!owner && libraryLoaded);
   const { safeAreaInsets } = useThemeStore();
   const [fileStatus, setFileStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [deleting, setDeleting] = useState(false);
@@ -56,6 +60,24 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
     setShowConfirmDelete(false);
   }, []);
 
+  // An admitted file disappears from the inventory before cleanup is confirmed.
+  // Refresh on the queue's receipts, including partial failures and restored jobs.
+  useEffect(() => {
+    if (!owner) return;
+    return useTransferStore.subscribe(({ transfers }, previous) => {
+      if (transfers === previous.transfers || !isCurrent()) return;
+      if (
+        Object.values(transfers).some(
+          (job) =>
+            job.type === 'delete' &&
+            ['cleanup_pending', 'completed', 'failed'].includes(job.status) &&
+            job.status !== previous.transfers[job.id]?.status,
+        )
+      )
+        setRevision((value) => value + 1);
+    });
+  }, [owner, isCurrent]);
+
   useEffect(() => {
     if (pendingSearch || !isCurrent()) return;
     let active = true;
@@ -69,7 +91,9 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
       .then((response) => {
         if (!active || !isCurrent()) return;
         setFiles(response.files);
-        setTotalPages(response.totalPages);
+        const pages = Math.max(1, response.totalPages);
+        setTotalPages(pages);
+        if (currentPage > pages) setCurrentPage(pages);
         setFileStatus('ready');
       })
       .catch((error) => {
@@ -118,7 +142,7 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
     const groups = new Map<string, FileRecord[]>();
 
     files.forEach((file) => {
-      const bookHash = file.book_hash || 'no-book';
+      const bookHash = file.book_hash || (owner ? file.file_key : 'no-book');
       if (!groups.has(bookHash)) {
         groups.set(bookHash, []);
       }
@@ -126,7 +150,7 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
     });
 
     return groups;
-  }, [files]);
+  }, [files, owner]);
 
   const getFileName = (fileKey: string): string => {
     if (owner) return readerPermanentFileName(owner, fileKey) ?? fileKey;
@@ -198,7 +222,8 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
     return selectedCount > 0 && selectedCount < allBookFiles.length;
   };
 
-  const selectedKeys = files.map((file) => file.file_key).filter((key) => selectedFiles.has(key));
+  const selection = files.filter((file) => selectedFiles.has(file.file_key));
+  const selectedKeys = selection.map((file) => file.file_key);
   const canDelete =
     !loading && selectedKeys.length > 0 && selectedKeys.length === selectedFiles.size;
 
@@ -208,6 +233,16 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
 
     setDeleting(true);
     try {
+      if (owner) {
+        await transferManager.queueFileRemovals(selection, owner);
+        if (!isCurrent()) return;
+        updateSelection(new Set());
+        eventDispatcher.dispatch('toast', {
+          type: 'info',
+          message: _('Cloud removal queued. Check the transfer queue for confirmation.'),
+        });
+        return;
+      }
       const result = await purgeFiles(selectedKeys, true, owner);
       if (!isCurrent()) return;
 
@@ -215,14 +250,7 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
       if (removed.size) {
         // A failed book deletion or removing only a cover leaves the book available.
         const hashes = new Set(
-          files
-            .filter(
-              (f) =>
-                removed.has(f.file_key) &&
-                (!owner || readerPermanentFileName(owner, f.file_key) !== null) &&
-                !isCoverFile(f),
-            )
-            .map((f) => f.book_hash),
+          files.filter((f) => removed.has(f.file_key) && !isCoverFile(f)).map((f) => f.book_hash),
         );
         if (hashes.size) {
           const { library, setLibrary } = useLibraryStore.getState();
@@ -259,7 +287,9 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
       console.error('Failed to delete files:', error);
       eventDispatcher.dispatch('toast', {
         type: 'info',
-        message: _('Failed to delete files'),
+        message: owner
+          ? _('Some files could not be queued. Check the transfer queue before trying again.')
+          : _('Failed to delete files'),
       });
     } finally {
       if (isCurrent()) {

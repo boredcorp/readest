@@ -1,3 +1,4 @@
+import { Sha256 } from '@aws-crypto/sha256-js';
 import type { LearningBoredDocumentSummary } from './client';
 import {
   clearLearningBoredReviewGradeOutbox,
@@ -7,30 +8,48 @@ import {
   clearLearningBoredReaderSession,
   getLearningBoredReaderSessionStorageKey,
   getLegacyLearningBoredReaderSessionStorageKey,
+  isCurrentStudyCapture,
 } from './session';
 import type { StudyAccount } from './study-storage';
 
 type RemovedDocument = Pick<LearningBoredDocumentSummary, 'id' | 'readerBookId'>;
-type RemovalListener = (matches: (bookId: string, documentId?: string) => boolean) => void;
+type RemovalListener = (
+  matches: (bookId: string, documentId?: string, captureId?: string) => boolean,
+) => void;
 const listeners = new WeakMap<StudyAccount, Set<RemovalListener>>();
+const REMOVAL_SIGNAL = 'learningbored.document-removed.v1';
+
+function fingerprint(id: string) {
+  const hash = new Sha256();
+  hash.update(id);
+  return Array.from(hash.digestSync(), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
 
 export function subscribeToStudyDocumentRemoval(account: StudyAccount, listener: RemovalListener) {
   const local = listeners.get(account) ?? new Set<RemovalListener>();
   listeners.set(account, local);
   local.add(listener);
 
-  // Use the existing scoped storage removal. No broadcast of account, book or document IDs.
   const onStorage = ({ key, newValue }: StorageEvent) => {
-    if (!key || newValue !== null || !account.isCurrent()) return;
-    listener((bookId) => {
+    if (!key || !account.isCurrent()) return;
+    if (account.storage.matchesKey?.(key, REMOVAL_SIGNAL)) {
+      if (!newValue) return;
+      const [document, book] = newValue.split(':');
+      listener((bookId, documentId, captureId) =>
+        documentId
+          ? fingerprint(documentId) === document
+          : fingerprint(bookId) === book &&
+            !isCurrentStudyCapture(account.storage, bookId, captureId),
+      );
+      return;
+    }
+
+    listener((bookId, documentId, captureId) => {
+      // Account practice has no capture. Only an explicit document removal can close it.
+      if (documentId && (!captureId || newValue !== null)) return false;
       const sessionKey = getLearningBoredReaderSessionStorageKey(bookId);
       if (!account.storage.matchesKey?.(key, sessionKey)) return false;
-      try {
-        // A later explicit capture may already have replaced this recovery.
-        return account.storage.getItem(sessionKey) === null;
-      } catch {
-        return true;
-      }
+      return !isCurrentStudyCapture(account.storage, bookId, captureId);
     });
   };
   window.addEventListener('storage', onStorage);
@@ -67,6 +86,13 @@ export function clearDeletedStudyDocument(
     listener((bookId, documentId) => (documentId ? documentId === id : bookId === readerBookId));
   }
   try {
+    // Account practice also works without a saved capture. Send an ephemeral scoped
+    // signal in that case too, without storing content or raw document identifiers.
+    storage.setItem(
+      REMOVAL_SIGNAL,
+      `${fingerprint(id)}:${readerBookId ? fingerprint(readerBookId) : ''}`,
+    );
+    storage.removeItem(REMOVAL_SIGNAL);
     return (
       verified &&
       (!readerBookId ||

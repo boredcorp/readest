@@ -6,17 +6,23 @@ import { buildReaderPermanentStorageKey } from '@/integrations/learningbored/per
 import { updateTransferSession } from '@/integrations/learningbored/transfer-account';
 import { getStorageStats, listFiles, purgeFiles } from '@/libs/storage';
 import { eventDispatcher } from '@/utils/event';
+import { useTransferStore } from '@/store/transferStore';
+import { useTransferQueue } from '@/hooks/useTransferQueue';
 
 const state = vi.hoisted(() => ({
   subject: 'cedar',
   library: [{ hash: 'moon', uploadedAt: 1 }],
   setLibrary: vi.fn(),
   saveLibraryBooks: vi.fn(),
-  translate: (key: string) => key,
+  queueFileRemovals: vi.fn(),
+  translate: (key: string, values?: { name?: string }) =>
+    key.replace('{{name}}', values?.name ?? ''),
 }));
 vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: { id: state.subject } }) }));
 vi.mock('@/context/EnvContext', () => ({ useEnv: () => ({ appService: state }) }));
 vi.mock('@/hooks/useLibrary', () => ({ useLibrary: () => ({ libraryLoaded: true }) }));
+vi.mock('@/hooks/useTransferQueue', () => ({ useTransferQueue: vi.fn() }));
+vi.mock('@/services/transferManager', () => ({ transferManager: state }));
 vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => state.translate }));
 vi.mock('@/store/themeStore', () => ({ useThemeStore: () => ({}) }));
 vi.mock('@/store/libraryStore', () => ({ useLibraryStore: { getState: () => state } }));
@@ -62,8 +68,6 @@ function stats(usagePercentage: number) {
   return { totalFiles: 1, totalSize: 20, usage: 20, quota: 100, usagePercentage, byBookHash: [] };
 }
 
-const deleted = { success: ['cedar.epub'], failed: [], deletedCount: 1, failedCount: 0 };
-
 function twoPages() {
   const first = { ...inventory('cedar.epub'), total: 2, totalPages: 2 };
   const second = { ...inventory('moon.epub'), page: 2, total: 2, totalPages: 2 };
@@ -89,6 +93,7 @@ describe('private Reader cloud inventory', () => {
 
   afterEach(() => {
     cleanup();
+    useTransferStore.setState({ transfers: {} });
     vi.useRealTimers();
     vi.restoreAllMocks();
     updateTransferSession(null);
@@ -100,7 +105,6 @@ describe('private Reader cloud inventory', () => {
   it('discards page one selection and confirmation before deleting on an equally sized page', async () => {
     const { second } = twoPages();
     vi.mocked(listFiles).mockResolvedValueOnce(second);
-    vi.mocked(purgeFiles).mockResolvedValueOnce({ ...deleted, success: ['moon.epub'] });
     render(<StorageManager />);
     await selectBook();
     fireEvent.click(screen.getByText('Next'));
@@ -113,8 +117,10 @@ describe('private Reader cloud inventory', () => {
     fireEvent.click(screen.getByLabelText('Select all files'));
     fireEvent.click(screen.getByText('Delete Selected'));
     fireEvent.click(screen.getByText('Confirm'));
-    await waitFor(() => expect(listFiles).toHaveBeenCalledTimes(3));
-    expect(purgeFiles).toHaveBeenCalledExactlyOnceWith(['moon.epub'], true, 'cedar');
+    await waitFor(() =>
+      expect(state.queueFileRemovals).toHaveBeenCalledExactlyOnceWith(second.files, 'cedar'),
+    );
+    expect(purgeFiles).not.toHaveBeenCalled();
   });
 
   it('closes confirmations and clears selection on sort and while a search is debounced', async () => {
@@ -234,6 +240,7 @@ describe('private Reader cloud inventory', () => {
     localStorage.setItem('token', 'fictional-elm');
     fireEvent.click(screen.getByText('Confirm'));
     expect(purgeFiles).not.toHaveBeenCalled();
+    expect(state.queueFileRemovals).not.toHaveBeenCalled();
     act(() => {
       window.dispatchEvent(new StorageEvent('storage', { key: 'token' }));
     });
@@ -263,46 +270,67 @@ describe('private Reader cloud inventory', () => {
     expect(listFiles).toHaveBeenCalledWith(expect.anything(), undefined);
   });
 
-  it('does not apply an outgoing purge to another account with the same book hash', async () => {
-    const old = Promise.withResolvers<typeof deleted>();
-    vi.mocked(purgeFiles).mockReturnValueOnce(old.promise);
+  it('does not apply an outgoing queue request to another account with the same book hash', async () => {
+    const old = Promise.withResolvers<void>();
+    state.queueFileRemovals.mockReturnValueOnce(old.promise);
     const view = render(<StorageManager />);
     await selectBook();
     fireEvent.click(screen.getByText('Confirm'));
     authenticate('elm');
     view.rerender(<StorageManager />);
-    await act(async () => old.resolve(deleted));
+    await act(async () => old.resolve());
     expect(state.library[0]?.uploadedAt).toBe(1);
     expect(state.saveLibraryBooks).not.toHaveBeenCalled();
     expect(eventDispatcher.dispatch).not.toHaveBeenCalled();
-    expect(purgeFiles).toHaveBeenCalledWith(['cedar.epub'], true, 'cedar');
+    expect(state.queueFileRemovals).toHaveBeenCalledWith(inventory('cedar.epub').files, 'cedar');
+    expect(purgeFiles).not.toHaveBeenCalled();
   });
 
-  it('reports pending cleanup separately from confirmed deletion', async () => {
-    const pending = {
-      ...deleted,
-      success: [],
-      deletedCount: 0,
-      pendingCount: 1,
-      pending: ['cedar.epub'],
-    };
-    vi.mocked(purgeFiles).mockResolvedValueOnce(pending);
+  it('announces queueing without claiming success and refreshes on pending and confirmed cleanup', async () => {
+    render(<StorageManager />);
+    await selectBook();
+    expect(useTransferQueue).toHaveBeenCalledWith(true);
+    fireEvent.click(screen.getByText('Confirm'));
+    await waitFor(() =>
+      expect(eventDispatcher.dispatch).toHaveBeenCalledWith(
+        'toast',
+        expect.objectContaining({
+          message: expect.stringMatching(/transfer queue/i),
+        }),
+      ),
+    );
+    expect(eventDispatcher.dispatch).toHaveBeenCalledTimes(1);
+    expect(purgeFiles).not.toHaveBeenCalled();
+    const store = useTransferStore.getState();
+    act(() => {
+      const id = store.addTransfer('moon', 'Moon', 'delete');
+      store.setTransferStatus(id, 'cleanup_pending');
+    });
+    await waitFor(() => expect(listFiles).toHaveBeenCalledTimes(2));
+    const id = Object.keys(useTransferStore.getState().transfers)[0]!;
+    act(() => store.setTransferStatus(id, 'completed'));
+    await waitFor(() => expect(listFiles).toHaveBeenCalledTimes(3));
+    expect(getStorageStats).toHaveBeenCalledTimes(3);
+  });
+
+  it('directs the learner to the queue after partial reservation failure and never purges directly', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    state.queueFileRemovals.mockRejectedValueOnce(new Error('Device storage full'));
     render(<StorageManager />);
     await selectBook();
     fireEvent.click(screen.getByText('Confirm'));
     await waitFor(() =>
       expect(eventDispatcher.dispatch).toHaveBeenCalledWith(
         'toast',
-        expect.objectContaining({
-          message: expect.stringMatching(/pending/i),
-        }),
+        expect.objectContaining({ message: expect.stringMatching(/could not.*transfer queue/i) }),
       ),
     );
-    expect(eventDispatcher.dispatch).toHaveBeenCalledTimes(1);
-    expect(listFiles).toHaveBeenCalledTimes(2);
+    expect(purgeFiles).not.toHaveBeenCalled();
+    expect(state.saveLibraryBooks).not.toHaveBeenCalled();
+    expect(screen.queryByText('Confirm')).toBeNull();
   });
 
-  it('shows the original title and keeps the book uploaded after purging only an encoded cover', async () => {
+  it('shows the original title and queues only the selected encoded cover', async () => {
     const owner = '11111111-1111-4111-8111-111111111111';
     authenticate(owner);
     const hash = 'a'.repeat(32);
@@ -314,23 +342,22 @@ describe('private Reader cloud inventory', () => {
     response.files.push(...inventory(book).files);
     for (const file of response.files) file.book_hash = hash;
     vi.mocked(listFiles).mockResolvedValueOnce(response);
-    vi.mocked(purgeFiles).mockResolvedValueOnce({
-      success: [cover],
-      failed: [{ fileKey: book, error: 'Unavailable' }],
-      deletedCount: 1,
-      failedCount: 1,
-    });
     render(<StorageManager />);
     await screen.findByText('Café.epub');
-    fireEvent.click(screen.getByLabelText('Select all files'));
+    fireEvent.click(screen.getByText('+'));
+    fireEvent.click(screen.getByLabelText('Select cover.png'));
     fireEvent.click(screen.getByText('Delete Selected'));
     fireEvent.click(screen.getByText('Confirm'));
-    await waitFor(() => expect(listFiles).toHaveBeenCalledTimes(2));
-    expect(purgeFiles).toHaveBeenCalledWith([cover, book], true, owner);
+    await waitFor(() =>
+      expect(state.queueFileRemovals).toHaveBeenCalledExactlyOnceWith([response.files[0]], owner),
+    );
+    expect(purgeFiles).not.toHaveBeenCalled();
     expect(state.saveLibraryBooks).not.toHaveBeenCalled();
   });
 
-  it('keeps the book uploaded when only its cover was deleted', async () => {
+  it('preserves direct purge for ordinary Readest and keeps the book uploaded after cover-only success', async () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', undefined);
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_ENABLED', undefined);
     const response = inventory('cedar.epub');
     response.files.push(...inventory('cover.png').files);
     vi.mocked(listFiles).mockResolvedValueOnce(response);
@@ -352,6 +379,8 @@ describe('private Reader cloud inventory', () => {
       ),
     );
     expect(state.library[0]?.uploadedAt).toBe(1);
+    expect(purgeFiles).toHaveBeenCalledWith(['cedar.epub', 'cover.png'], true, undefined);
+    expect(state.queueFileRemovals).not.toHaveBeenCalled();
     expect(state.saveLibraryBooks).not.toHaveBeenCalled();
   });
 });

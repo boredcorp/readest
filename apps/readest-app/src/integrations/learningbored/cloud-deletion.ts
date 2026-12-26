@@ -1,4 +1,5 @@
-import type { DeleteAction } from '@/types/system';
+import type { AppService, DeleteAction } from '@/types/system';
+import type { Book } from '@/types/book';
 import type { TransferItem } from '@/store/transferStore';
 import { requireTransferOwner, transferOwner } from './transfer-account';
 import { getLearningBoredPrivateBetaPolicy } from './private-beta-policy';
@@ -17,10 +18,20 @@ export function isUnfinishedRemoval(item?: TransferItem) {
 // a cloud request, even if a book still carries an upload timestamp.
 export function removalScope(action: DeleteAction, subject?: string) {
   const owner = transferOwner();
-  if (owner === undefined || action === 'local') return 'ordinary';
-  if (!subject && owner === null && action === 'both') return 'device';
+  if (owner === undefined) return 'ordinary';
+  if (!subject && owner === null && action !== 'cloud') return 'device';
   if (!owner || owner !== subject) throw new Error('The active transfer account changed.');
-  return 'queue';
+  return action === 'local' ? 'device' : 'queue';
+}
+
+export async function removeLibraryCopy(
+  service: Pick<AppService, 'deleteBook'>,
+  book: Book,
+  scope: ReturnType<typeof removalScope>,
+) {
+  if (scope === 'ordinary') return service.deleteBook(book, 'local');
+  await service.deleteBook(book, 'local', { removeLocalCover: true });
+  book.coverImageUrl = null;
 }
 
 export type CloudPart = 'book' | 'cover';
@@ -49,7 +60,7 @@ export function reconcileDeletions(
   for (const copy of jobs) {
     const deletion = deletions.get(copy.bookHash);
     if (!deletion || copy.type === 'delete' || copy.status === 'completed') continue;
-    if (copy.type === 'upload' && copy.startedAt && !deletion.remaining) {
+    if (copy.type === 'upload' && copy.startedAt && !deletion.remaining && !deletion.inventory) {
       next[deletion.id] = { ...deletion, remaining: ['book', 'cover'] };
     }
     if (discardCopies) delete next[copy.id];

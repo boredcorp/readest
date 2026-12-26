@@ -1,5 +1,6 @@
 import { TextChunk, ScoredChunk, BookIndexMeta, AIConversation, AIMessage } from '../types';
 import { aiLogger } from '../logger';
+import { requireUnrestrictedReader } from '@/integrations/learningbored/private-beta-policy';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const lunr = require('lunr') as typeof import('lunr');
@@ -50,6 +51,7 @@ class AIStore {
   }
 
   private async openDB(): Promise<IDBDatabase> {
+    requireUnrestrictedReader();
     if (this.db) return this.db;
     return new Promise((resolve, reject) => {
       const request = indexedDB.open(DB_NAME, DB_VERSION);
@@ -112,6 +114,7 @@ class AIStore {
   }
 
   async getMeta(bookHash: string): Promise<BookIndexMeta | null> {
+    requireUnrestrictedReader();
     if (this.metaCache.has(bookHash)) return this.metaCache.get(bookHash)!;
     const db = await this.openDB();
     return new Promise((resolve, reject) => {
@@ -150,6 +153,7 @@ class AIStore {
   }
 
   async getChunks(bookHash: string): Promise<TextChunk[]> {
+    requireUnrestrictedReader();
     if (this.chunkCache.has(bookHash)) {
       aiLogger.store.loadChunks(bookHash, this.chunkCache.get(bookHash)!.length);
       return this.chunkCache.get(bookHash)!;
@@ -197,6 +201,7 @@ class AIStore {
   }
 
   private async loadBM25Index(bookHash: string): Promise<lunr.Index | null> {
+    requireUnrestrictedReader();
     if (this.indexCache.has(bookHash)) return this.indexCache.get(bookHash)!;
     const db = await this.openDB();
     return new Promise((resolve, reject) => {
@@ -346,6 +351,7 @@ class AIStore {
   }
 
   async getConversations(bookHash: string): Promise<AIConversation[]> {
+    requireUnrestrictedReader();
     if (this.conversationCache.has(bookHash)) {
       return this.conversationCache.get(bookHash)!;
     }

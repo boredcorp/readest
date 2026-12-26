@@ -1,6 +1,25 @@
 import type { Book } from '@/types/book';
 import { getLearningBoredPrivateBetaPolicy } from './private-beta-policy';
-import { requireTransferOwner } from './transfer-account';
+import { requireTransferOwner, transferOwner } from './transfer-account';
+
+// Separate from the cloud queue lock. A queued download already holds that lock,
+// while a direct open or a cover sync does not. Never hold this lock over a fetch.
+const deviceKey = (owner: string, hash: string) =>
+  'learningbored:device:v1:' + encodeURIComponent(owner) + ':' + encodeURIComponent(hash);
+
+function withDeviceLock<T>(key: string | undefined, run: () => Promise<T>) {
+  return key && typeof navigator !== 'undefined' && navigator.locks
+    ? navigator.locks.request(key, run)
+    : run();
+}
+
+export function deviceGeneration(owner: string, hash: string) {
+  return localStorage.getItem(deviceKey(owner, hash))?.slice(1);
+}
+
+export function deviceRemoved(owner: string | undefined, hash: string) {
+  return !!owner && localStorage.getItem(deviceKey(owner, hash))?.startsWith('-') === true;
+}
 
 // The local path is shared by copies of a Book, including stale library snapshots.
 // Track it only while work is in flight. A signed-out device removal must also
@@ -43,12 +62,35 @@ function release(hash: string, state: Activity) {
 export function trackDownload(book: Book, owner: string | undefined) {
   if (!owner) return;
   const state = activity(book.hash);
+  const key = deviceKey(owner, book.hash);
+  const generation = deviceGeneration(owner, book.hash);
   const revision = state.removals ? -1 : state.revision;
   state.downloads++;
   return {
+    key,
+    removedDuringWrite() {
+      return (
+        transferOwner() === owner &&
+        generation !== deviceGeneration(owner, book.hash) &&
+        deviceRemoved(owner, book.hash)
+      );
+    },
     check() {
       requireTransferOwner(owner);
-      if (book.deletedAt || revision !== state.revision) throw new Error('Book removed');
+      if (
+        book.deletedAt ||
+        revision !== state.revision ||
+        generation !== deviceGeneration(owner, book.hash)
+      )
+        throw new Error('Book removed');
+    },
+    async confirm() {
+      if (!generation) return;
+      await withDeviceLock(key, async () => {
+        this.check();
+        // Keep the generation so old queued downloads remain invalid after a fresh copy.
+        localStorage.setItem(key, '+' + generation);
+      });
     },
     writes: state.writes,
     finish() {
@@ -60,30 +102,47 @@ export function trackDownload(book: Book, owner: string | undefined) {
 
 export type Download = ReturnType<typeof trackDownload>;
 
-export async function writeDownload<T>(download: Download, write: () => Promise<T>) {
+export async function writeDownload<T>(
+  download: Download,
+  write: () => Promise<T>,
+  discard?: () => Promise<void>,
+) {
   if (!download) return write();
-  download.check();
-  const pending = write();
-  download.writes.add(pending);
-  try {
-    const result = await pending;
+  return withDeviceLock(download.key, async () => {
     download.check();
-    return result;
-  } finally {
-    download.writes.delete(pending);
-  }
+    const pending = write();
+    download.writes.add(pending);
+    try {
+      const result = await pending;
+      // Without Web Locks a different tab can finish removal while IndexedDB
+      // is still writing. Only discard bytes for a still-removed device copy.
+      if (discard && download.removedDuringWrite()) await discard();
+      download.check();
+      return result;
+    } finally {
+      download.writes.delete(pending);
+    }
+  });
 }
 
 export async function removeLocalCopies(hash: string, remove: () => Promise<void>) {
   if (!getLearningBoredPrivateBetaPolicy().active) return remove();
   const state = activity(hash);
+  const owner = transferOwner();
+  const key = owner ? deviceKey(owner, hash) : undefined;
   state.revision++;
   state.removals++;
   try {
     // Don't wait for network responses. Only writes that already reached
     // storage must settle before checking which files remain on the device.
-    await Promise.allSettled(state.writes);
-    await remove();
+    await withDeviceLock(key, async () => {
+      if (owner && key) {
+        requireTransferOwner(owner);
+        localStorage.setItem(key, '-' + crypto.randomUUID());
+      }
+      await Promise.allSettled(state.writes);
+      await remove();
+    });
     await Promise.allSettled(libraryWrites);
   } finally {
     state.removals--;

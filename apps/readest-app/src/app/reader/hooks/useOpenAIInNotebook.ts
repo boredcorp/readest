@@ -1,6 +1,7 @@
 import { useCallback } from 'react';
 import { useNotebookStore } from '@/store/notebookStore';
 import { useAIChatStore } from '@/store/aiChatStore';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 
 // Hook to open the Notebook panel with the AI tab and optionally load a specific conversation
 
@@ -14,6 +15,7 @@ export function useOpenAIInNotebook() {
       bookHash?: string;
       newConversationTitle?: string;
     }) => {
+      if (getLearningBoredPrivateBetaPolicy().active) return;
       // Open notebook and switch to AI tab
       setNotebookVisible(true);
       setNotebookActiveTab('ai');

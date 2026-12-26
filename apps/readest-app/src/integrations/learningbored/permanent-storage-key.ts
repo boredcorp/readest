@@ -73,7 +73,7 @@ export function buildReaderPermanentStorageKey(userId: string, relativePath: str
 
 // Use the original key for storage operations. Decode only canonical keys
 // belonging to this inventory, for presentation and book/cover classification.
-export function readerPermanentFileName(owner: string, key: string): string | null {
+export function readerPermanentFile(owner: string, key: string) {
   if (key.length > MAX_READER_FILE_KEY_BYTES || !key.startsWith(owner.toLowerCase() + '/')) {
     return null;
   }
@@ -85,8 +85,13 @@ export function readerPermanentFileName(owner: string, key: string): string | nu
     const bytes = Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
     const path = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     if (buildReaderPermanentStorageKey(owner, path) !== key) return null;
-    return path.slice(path.lastIndexOf('/') + 1);
+    const parts = path.slice(READER_CLOUD_BOOK_PREFIX.length).split('/');
+    return { name: parts.at(-1)!, hash: parts.length === 2 ? parts[0] : undefined };
   } catch {
     return null;
   }
+}
+
+export function readerPermanentFileName(owner: string, key: string): string | null {
+  return readerPermanentFile(owner, key)?.name ?? null;
 }

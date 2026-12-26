@@ -66,9 +66,19 @@ describe('ProofreadPopup Component', () => {
 
   afterEach(() => {
     cleanup();
+    vi.unstubAllEnvs();
   });
 
   describe('Rendering', () => {
+    it('keeps selection and book corrections but hides library-wide replacements in private beta', () => {
+      vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+      renderWithProviders(<ProofreadPopup {...defaultProps} />);
+
+      expect(screen.getByText('Current selection')).toBeTruthy();
+      expect(screen.getByText('All occurrences in this book')).toBeTruthy();
+      expect(screen.queryByText('All occurrences in your library')).toBeNull();
+    });
+
     it('should render default replacement scope options', () => {
       renderWithProviders(<ProofreadPopup {...defaultProps} />);
 

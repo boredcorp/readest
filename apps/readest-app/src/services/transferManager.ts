@@ -4,6 +4,14 @@ import { useTransferStore, TransferItem } from '@/store/transferStore';
 import { TranslationFunc } from '@/hooks/useTranslation';
 import { ProgressPayload } from '@/utils/transfer';
 import { eventDispatcher } from '@/utils/event';
+import type { FileRecord } from '@/libs/storage';
+import {
+  deviceGeneration,
+  trackDownload,
+  writeDownload,
+} from '@/integrations/learningbored/download-removal';
+import { readerPermanentFileName } from '@/integrations/learningbored/permanent-storage-key';
+import { removeInventoryFiles } from '@/integrations/learningbored/inventory-removal';
 import {
   CloudCleanupPending,
   type CloudPart,
@@ -12,9 +20,11 @@ import {
 } from '@/integrations/learningbored/cloud-deletion';
 import {
   checkpointRemoval,
+  inventoryJobs,
   lastRemoval,
   readRemoval,
   removalBook,
+  reserveInventoryJob,
   reserveRemoval,
   restoreRemovals,
   runBookTransfer,
@@ -45,13 +55,27 @@ function canCopy(book: Book, subject?: string) {
   if (!canQueue(subject)) return false;
   const owner = transferOwner();
   if (!owner) return true;
+  try {
+    if (readRemoval(owner, book.hash)) return false;
+  } catch {
+    return false;
+  }
   return (
     !book.deletedAt &&
-    !readRemoval(owner, book.hash) &&
     !Object.values(useTransferStore.getState().transfers).some(
       (item) => item.bookHash === book.hash && isUnfinishedRemoval(item),
     )
   );
+}
+
+function withoutBackup(current: Book): Book {
+  // The sync server keeps its own version on ties, including after clock skew.
+  return {
+    ...current,
+    uploadedAt: null,
+    updatedAt: Math.max(Date.now(), current.updatedAt + 1, (current.syncedAt ?? 0) + 1),
+    syncedAt: null,
+  };
 }
 
 interface PersistedQueueData {
@@ -178,12 +202,15 @@ class TransferManager {
 
     const store = useTransferStore.getState();
 
+    const owner = transferOwner();
+    const generation = owner ? deviceGeneration(owner, book.hash) : undefined;
     const existing = store.getTransferByBookHash(book.hash, 'download');
     if (existing) {
-      return existing.id;
+      if (!owner || existing.deviceGeneration === generation) return existing.id;
+      this.cancelTransfer(existing.id);
+      store.removeTransfer(existing.id);
     }
 
-    const owner = transferOwner();
     const transferId = store.addTransfer(
       book.hash,
       book.title,
@@ -191,10 +218,29 @@ class TransferManager {
       priority,
       false,
       owner ? lastRemoval(owner, book.hash) : undefined,
+      generation,
     );
     this.persistQueue();
     this.processQueue();
     return transferId;
+  }
+
+  async queueFileRemovals(files: FileRecord[], owner: string): Promise<void> {
+    if (!this.isReady() || !owner || owner !== transferOwner())
+      throw new Error('Cannot queue removal');
+    const jobs = inventoryJobs(owner, files);
+    try {
+      for (const job of jobs) {
+        reserveInventoryJob(owner, job);
+        const { transfers } = useTransferStore.getState();
+        useTransferStore.setState({ transfers: { ...transfers, [job.id]: job } });
+        this.cancelCopies(job.bookHash, false);
+      }
+    } finally {
+      // Earlier reservations remain actionable even if the device fills up mid-selection.
+      this.persistQueue();
+      void this.processQueue();
+    }
   }
 
   queueDelete(
@@ -256,17 +302,20 @@ class TransferManager {
       owner && scope !== 'local'
         ? reserveRemoval(owner, book, scope === 'both', priority, background)
         : undefined;
+    this.cancelCopies(book.hash, scope === 'local');
+    return job;
+  }
+
+  private cancelCopies(hash: string, localOnly: boolean) {
     const store = useTransferStore.getState();
     for (const copy of Object.values(store.transfers)) {
-      if (copy.bookHash !== book.hash || copy.type === 'delete' || copy.status === 'completed')
-        continue;
-      if (scope === 'local' && copy.type !== 'download') continue;
+      if (copy.bookHash !== hash || copy.type === 'delete' || copy.status === 'completed') continue;
+      if (localOnly && copy.type !== 'download') continue;
       if (copy.status === 'pending' || copy.status === 'in_progress') this.cancelTransfer(copy.id);
       // A device-only removal has no later cloud job to discard old retries.
-      if (scope === 'local') store.removeTransfer(copy.id);
+      if (localOnly) store.removeTransfer(copy.id);
     }
-    if (scope === 'local') this.persistQueue();
-    return job;
+    if (localOnly) this.persistQueue();
   }
 
   queueBatchUploads(books: Book[], priority: number = 10, subject?: string): string[] {
@@ -369,12 +418,27 @@ class TransferManager {
             useTransferStore.getState().transfers[transfer.id]?.status !== 'pending'
           )
             return;
-          const job = readRemoval(owner, transfer.bookHash);
-          if (
-            transfer.type === 'delete'
-              ? job?.id !== transfer.id
-              : job || lastRemoval(owner, transfer.bookHash) !== transfer.copyAfter
-          ) {
+          let job: TransferItem | undefined;
+          let stale = false;
+          try {
+            job = readRemoval(owner, transfer.bookHash);
+            if (transfer.type !== 'delete') {
+              stale =
+                !!job ||
+                lastRemoval(owner, transfer.bookHash) !== transfer.copyAfter ||
+                (transfer.type === 'download' &&
+                  deviceGeneration(owner, transfer.bookHash) !== transfer.deviceGeneration);
+            }
+          } catch {
+            store.setTransferStatus(
+              transfer.id,
+              'failed',
+              this._!('Could not read cloud removal record.'),
+            );
+            this.persistQueue();
+            return;
+          }
+          if (transfer.type === 'delete' ? job?.id !== transfer.id : stale) {
             store.removeTransfer(transfer.id);
             this.persistQueue();
             return;
@@ -399,6 +463,35 @@ class TransferManager {
     const owner = transferOwner();
     if (owner) checkpointRemoval(owner, { ...current, remaining });
     this.persistQueue();
+  }
+
+  private async deleteInventory(transfer: TransferItem, owner: string, stopped: () => boolean) {
+    let inventory = transfer.inventory!;
+    try {
+      if (!inventory.keys.length) return;
+      await removeInventoryFiles(owner, inventory.keys, (key) => {
+        if (stopped()) return;
+        inventory = {
+          keys: inventory.keys.filter((k) => k !== key),
+          bookRemoved:
+            inventory.bookRemoved ||
+            readerPermanentFileName(owner, key)?.toLowerCase() !== 'cover.png',
+        };
+        const { transfers } = useTransferStore.getState();
+        const job = { ...transfers[transfer.id]!, inventory };
+        checkpointRemoval(owner, job);
+        useTransferStore.setState({ transfers: { ...transfers, [job.id]: job } });
+      });
+    } finally {
+      // A confirmed book receipt is independent of a cover still awaiting cleanup.
+      if (inventory.bookRemoved && !stopped()) {
+        const source = this.getLibrary!().find((b) => b.hash === transfer.bookHash);
+        if (source?.uploadedAt)
+          await this.updateBook!(withoutBackup(source), (current) =>
+            stopped() ? undefined : withoutBackup(current),
+          );
+      }
+    }
   }
 
   private async executeTransfer(transfer: TransferItem, owner?: string): Promise<void> {
@@ -445,6 +538,13 @@ class TransferManager {
             ? { ...source }
             : source;
 
+      if (owner && transfer.type === 'delete' && transfer.inventory) {
+        await this.deleteInventory(transfer, owner, stopped);
+        if (stopped()) return;
+        settleRemoval(owner, transfer, false);
+        store.setTransferStatus(transfer.id, 'completed');
+        return;
+      }
       if (!book) {
         throw new Error(_('Book not found in library'));
       }
@@ -493,7 +593,7 @@ class TransferManager {
                   coverDownloadedAt: null,
                   deletedAt: current.deletedAt || book.deletedAt,
                 }
-              : { ...current, uploadedAt: null };
+              : withoutBackup(current);
           }
           if (current.deletedAt || readRemoval(owner, current.hash)) return;
           if (transfer.type === 'upload') {
@@ -511,7 +611,18 @@ class TransferManager {
         };
         const latest = this.getLibrary().find((entry) => entry.hash === book.hash);
         const update = latest && resolve(latest);
-        if (update) await this.updateBook(update, resolve);
+        if (update && transfer.type === 'download') {
+          const download = trackDownload(update, owner);
+          try {
+            if (deviceGeneration(owner, update.hash) !== transfer.deviceGeneration) {
+              store.removeTransfer(transfer.id);
+              return;
+            }
+            await writeDownload(download, () => this.updateBook!(update, resolve));
+          } finally {
+            download?.finish();
+          }
+        } else if (update) await this.updateBook(update, resolve);
         else if (transfer.type !== 'delete') {
           store.removeTransfer(transfer.id);
           return;
@@ -659,7 +770,12 @@ class TransferManager {
       const store = useTransferStore.getState();
       const owner = transferOwner();
       if (owner) {
-        restoreRemovals(owner, data.transfers);
+        if (restoreRemovals(owner, data.transfers)) {
+          eventDispatcher.dispatch('toast', {
+            type: 'error',
+            message: this._!('Some cloud cleanup records are damaged. Contact support.'),
+          });
+        }
         const paused = localStorage.getItem(key + ':paused');
         if (paused !== null) data.isQueuePaused = paused === 'true';
       }

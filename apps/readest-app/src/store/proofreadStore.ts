@@ -6,6 +6,8 @@ import { useReaderStore } from '@/store/readerStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { uniqueId } from '@/utils/misc';
+import { bookRules, libraryRules } from '@/integrations/learningbored/reader-preferences';
+import { requireUnrestrictedReader } from '@/integrations/learningbored/private-beta-policy';
 
 export interface CreateProofreadRuleOptions {
   scope: ProofreadScope;
@@ -75,30 +77,27 @@ function mergeRules(
   return [...map.values()].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 }
 
-export const useProofreadStore = create<ProofreadStoreState>(() => ({
+export const useProofreadStore = create<ProofreadStoreState>((_, get) => ({
   getBookRules: (bookKey: string) => {
     const { getViewSettings } = useReaderStore.getState();
     const viewSettings = getViewSettings(bookKey);
-    return viewSettings?.proofreadRules || [];
+    return bookRules(viewSettings?.proofreadRules);
   },
 
   getGlobalRules: () => {
     const { settings } = useSettingsStore.getState();
-    return settings.globalViewSettings.proofreadRules || [];
+    return libraryRules(settings.globalViewSettings.proofreadRules);
   },
 
   getMergedRules: (bookKey: string) => {
-    const { settings } = useSettingsStore.getState();
-    const { getViewSettings } = useReaderStore.getState();
-    const viewSettings = getViewSettings(bookKey);
-
-    return mergeRules(settings.globalViewSettings.proofreadRules, viewSettings?.proofreadRules);
+    return mergeRules(get().getGlobalRules(), get().getBookRules(bookKey));
   },
 
   addRule: async (envConfig, bookKey, options) => {
     const rule = createProofreadRule(options);
 
     if (options.scope === 'library') {
+      requireUnrestrictedReader();
       await addGlobalRule(envConfig, rule);
     } else {
       await addBookRule(envConfig, bookKey, rule, options.scope);
@@ -109,6 +108,7 @@ export const useProofreadStore = create<ProofreadStoreState>(() => ({
 
   updateRule: async (envConfig, bookKey, ruleId, updates) => {
     if (updates.scope === 'library') {
+      requireUnrestrictedReader();
       await updateGlobalRule(envConfig, ruleId, updates);
     } else {
       await updateBookRule(envConfig, bookKey, ruleId, updates);
@@ -117,6 +117,7 @@ export const useProofreadStore = create<ProofreadStoreState>(() => ({
 
   removeRule: async (envConfig, bookKey, ruleId, scope) => {
     if (scope === 'library') {
+      requireUnrestrictedReader();
       await removeGlobalRule(envConfig, ruleId);
     } else {
       await removeBookRule(envConfig, bookKey, ruleId);
@@ -148,7 +149,7 @@ async function addBookRule(
   const viewSettings = getViewSettings(bookKey);
   if (!viewSettings) return;
 
-  const existingRules = viewSettings.proofreadRules || [];
+  const existingRules = bookRules(viewSettings.proofreadRules);
 
   if (scope === 'selection') {
     // Always add new single-instance rules (each has unique ID)
@@ -186,7 +187,7 @@ async function updateBookRule(
     throw new Error(`No viewSettings found for book: ${bookKey}`);
   }
 
-  const existingRules = viewSettings.proofreadRules || [];
+  const existingRules = bookRules(viewSettings.proofreadRules);
   const updatedRules = existingRules.map((r) => (r.id === ruleId ? { ...r, ...updates } : r));
 
   await updateBookViewSettings(envConfig, bookKey, updatedRules);
@@ -204,7 +205,7 @@ async function removeBookRule(
     throw new Error(`No viewSettings found for book: ${bookKey}`);
   }
 
-  const existingRules = viewSettings.proofreadRules || [];
+  const existingRules = bookRules(viewSettings.proofreadRules);
   const filteredRules = existingRules.filter((r) => r.id !== ruleId);
 
   await updateBookViewSettings(envConfig, bookKey, filteredRules);

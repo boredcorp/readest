@@ -4,6 +4,7 @@ import { getUserID } from '@/utils/access';
 import { fetchWithAuth, FetchResponseError } from '@/utils/fetch';
 import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import { buildReaderPermanentStorageKey } from '@/integrations/learningbored/permanent-storage-key';
+import { listInventoryByName } from '@/integrations/learningbored/storage-inventory';
 import { uploadPrivateReaderFile } from '@/integrations/learningbored/upload-session-client';
 import { requireTransferOwner } from '@/integrations/learningbored/transfer-account';
 import { type Download, writeDownload } from '@/integrations/learningbored/download-removal';
@@ -191,7 +192,11 @@ export const downloadFile = async ({
       );
       const bytes = await blob.arrayBuffer();
       if (owner) requireTransferOwner(owner);
-      await writeDownload(download, () => appService.writeFile(dst, 'None', bytes));
+      await writeDownload(
+        download,
+        () => appService.writeFile(dst, 'None', bytes),
+        () => appService.deleteFile(dst, 'None'),
+      );
       return responseHeaders;
     } else {
       return await writeDownload(download, () =>
@@ -297,7 +302,7 @@ export interface ListFilesParams {
   search?: string;
 }
 
-interface ListFilesResponse {
+export interface ListFilesResponse {
   files: FileRecord[];
   total: number;
   page: number;
@@ -306,6 +311,19 @@ interface ListFilesResponse {
 }
 
 export const listFiles = async (
+  params?: ListFilesParams,
+  owner?: string,
+): Promise<ListFilesResponse> => {
+  if (!owner && getLearningBoredPrivateBetaPolicy().active) {
+    throw new Error('Private inventory requires an active account.');
+  }
+  if (owner && (params?.search || params?.sortBy === 'file_key')) {
+    return listInventoryByName(owner, params, listFilesPage);
+  }
+  return listFilesPage(params, owner);
+};
+
+const listFilesPage = async (
   params?: ListFilesParams,
   owner?: string,
 ): Promise<ListFilesResponse> => {
@@ -377,7 +395,11 @@ export const purgeFiles = async (
       owner,
     );
 
-    return await response.json();
+    const result: PurgeFilesResult = await response.json();
+    if (owner && response.status !== (result.pendingCount ? 202 : result.failedCount ? 207 : 200)) {
+      throw new Error('Invalid inventory removal status.');
+    }
+    return result;
   } catch (error) {
     console.error('Purge files failed:', error);
     throw new Error('Purge files failed');

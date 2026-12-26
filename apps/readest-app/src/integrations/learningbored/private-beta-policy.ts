@@ -69,3 +69,9 @@ export function isLearningBoredAnnotationAllowed(action: string): boolean {
   if (action === 'tts') return allowReadAloud;
   return allowExternalLookups || !['translate', 'dictionary', 'wikipedia'].includes(action);
 }
+
+// Neither library-wide corrections nor the inherited assistant establish an account owner.
+export function requireUnrestrictedReader(): void {
+  if (getLearningBoredPrivateBetaPolicy().active)
+    throw new Error(LEARNINGBORED_PRIVATE_BETA_DISABLED_MESSAGE);
+}

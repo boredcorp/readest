@@ -18,6 +18,7 @@ import { ProgressHandler } from '@/utils/transfer';
 import { requireTransferOwner } from '@/integrations/learningbored/transfer-account';
 import {
   type Download,
+  deviceRemoved,
   removeLocalCopies,
   trackDownload,
   writeDownload,
@@ -181,6 +182,8 @@ export async function downloadBookCovers(
   books: Book[],
 ): Promise<void> {
   const owner = requireTransferOwner();
+  if (owner) books = books.filter((book) => !deviceRemoved(owner, book.hash));
+  if (!books.length) return;
   const filePaths = books.map((book) => ({
     lfp: getCoverFilename(book),
     cfp: `${CLOUD_BOOKS_SUBDIR}/${getCoverFilename(book)}`,
@@ -232,6 +235,7 @@ export async function downloadBook(
   onProgress?: ProgressHandler,
 ): Promise<void> {
   const owner = requireTransferOwner();
+  if (onlyCover && deviceRemoved(owner, book.hash)) return;
   const download = trackDownload(book, owner);
   try {
     download?.check();
@@ -292,6 +296,8 @@ export async function downloadBook(
     download?.check();
     // some books may not have cover image, so we need to check if the book is downloaded
     if (bookDownloaded || (!onlyCover && !needDownBook)) {
+      await download?.confirm();
+      download?.check();
       book.downloadedAt = Date.now();
     }
     if ((bookCoverDownloaded || !needDownCover) && !book.coverDownloadedAt) {

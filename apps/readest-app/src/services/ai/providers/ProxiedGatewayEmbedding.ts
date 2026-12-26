@@ -1,4 +1,5 @@
 import type { EmbeddingModel } from 'ai';
+import { requireUnrestrictedReader } from '@/integrations/learningbored/private-beta-policy';
 
 interface ProxiedEmbeddingOptions {
   apiKey: string;
@@ -16,6 +17,7 @@ export function createProxiedEmbeddingModel(options: ProxiedEmbeddingOptions): E
     supportsParallelCalls: false,
 
     async doEmbed({ values }: { values: string[] }) {
+      requireUnrestrictedReader();
       const response = await fetch('/api/ai/embed', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

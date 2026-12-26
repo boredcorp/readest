@@ -2,6 +2,8 @@ import { createTransfer, type TransferItem } from '@/store/transferStore';
 import type { Book } from '@/types/book';
 import { isUnfinishedRemoval } from './cloud-deletion';
 import { requireTransferOwner } from './transfer-account';
+import { readerPermanentFile } from './permanent-storage-key';
+import type { FileRecord } from '@/libs/storage';
 
 // Each tab owns a snapshot of ordinary transfers. A later snapshot from
 // another tab must never erase a deletion or republish a settled job.
@@ -10,10 +12,29 @@ const key = (owner: string, hash: string) => prefix(owner) + encodeURIComponent(
 
 function entry(owner: string, hash: string): TransferItem | string | undefined {
   const raw = localStorage.getItem(key(owner, hash));
-  if (!raw) return;
+  if (raw === null) return;
   const job: TransferItem | string = JSON.parse(raw);
-  if (typeof job === 'string') return job;
-  if (!job.id || job.bookHash !== hash || !isUnfinishedRemoval(job)) {
+  if (typeof job === 'string') {
+    if (!job) throw new Error('Empty cloud removal record');
+    return job;
+  }
+  if (
+    !job ||
+    typeof job.id !== 'string' ||
+    !job.id ||
+    job.bookHash !== hash ||
+    !isUnfinishedRemoval(job) ||
+    !['pending', 'in_progress', 'failed', 'cleanup_pending'].includes(job.status) ||
+    (job.remaining !== undefined &&
+      (!Array.isArray(job.remaining) ||
+        job.remaining.some((part) => part !== 'book' && part !== 'cover'))) ||
+    (job.inventory !== undefined &&
+      (!Array.isArray(job.inventory?.keys) ||
+        typeof job.inventory.bookRemoved !== 'boolean' ||
+        job.inventory.keys.some(
+          (file) => typeof file !== 'string' || inventoryHash(owner, file, hash) !== hash,
+        )))
+  ) {
     throw new Error('Invalid cloud removal record');
   }
   return job;
@@ -38,6 +59,7 @@ export function reserveRemoval(
 ) {
   requireTransferOwner(owner);
   const saved = readRemoval(owner, book.hash);
+  if (saved?.inventory) throw new Error('Finish selected file cleanup first');
   if (saved?.removalTarget && (!removeDevice || saved.removalTarget.deletedAt)) return saved;
   const job = saved ?? createTransfer(book.hash, book.title, 'delete', priority, background);
   const target = job.removalTarget ?? { format: book.format, sourceTitle: book.sourceTitle };
@@ -49,22 +71,68 @@ export function reserveRemoval(
   return job;
 }
 
+function inventoryHash(owner: string, fileKey: string, bookHash: string | null) {
+  const file = readerPermanentFile(owner, fileKey);
+  if (!file || (file.hash && bookHash && file.hash !== bookHash))
+    throw new Error('Invalid inventory file.');
+  // Standalone objects have no local copies to invalidate. Keep reversible
+  // filenames in the outstanding keys only, never in the durable journal name.
+  return file.hash ?? bookHash ?? 'standalone';
+}
+
+export function inventoryJobs(owner: string, files: FileRecord[]) {
+  requireTransferOwner(owner);
+  if (!files.length) throw new Error('No files selected');
+  const groups = new Map<string, Set<string>>();
+  for (const file of files) {
+    const hash = inventoryHash(owner, file.file_key, file.book_hash);
+    if (readRemoval(owner, hash)) throw new Error('Finish existing cleanup first');
+    const keys = groups.get(hash) ?? new Set<string>();
+    keys.add(file.file_key);
+    groups.set(hash, keys);
+  }
+  return Array.from(groups, ([hash, keys]) => {
+    const names = Array.from(keys, (k) => readerPermanentFile(owner, k)!.name);
+    const job = createTransfer(hash, names.join(', '), 'delete', 1, true);
+    job.inventory = { keys: [...keys], bookRemoved: false };
+    return job;
+  });
+}
+
+export function reserveInventoryJob(owner: string, job: TransferItem) {
+  requireTransferOwner(owner);
+  if (readRemoval(owner, job.bookHash)) throw new Error('Finish existing cleanup first');
+  localStorage.setItem(key(owner, job.bookHash), JSON.stringify(job));
+}
+
 export function restoreRemovals(owner: string, transfers: Record<string, TransferItem>) {
   const start = prefix(owner);
+  const blocked = new Set<string>();
   for (let i = 0; i < localStorage.length; i++) {
     const name = localStorage.key(i);
     if (!name?.startsWith(start)) continue;
-    const hash = decodeURIComponent(name.slice(start.length));
-    const job = readRemoval(owner, hash);
-    if (job) transfers[job.id] = job;
+    const suffix = name.slice(start.length);
+    try {
+      const hash = decodeURIComponent(suffix);
+      const job = readRemoval(owner, hash);
+      if (job) transfers[job.id] = job;
+    } catch {
+      // Preserve the damaged entry in place. Never treat it as permission to copy.
+      blocked.add(suffix);
+    }
   }
   // Import unfinished work from the previous owner-scoped queue once.
   for (const job of Object.values(transfers)) {
+    if (blocked.has(encodeURIComponent(job.bookHash))) {
+      delete transfers[job.id];
+      continue;
+    }
     if (!isUnfinishedRemoval(job)) continue;
     const saved = entry(owner, job.bookHash);
     if (!saved) localStorage.setItem(key(owner, job.bookHash), JSON.stringify(job));
     else if (typeof saved === 'string' || saved.id !== job.id) delete transfers[job.id];
   }
+  return blocked.size;
 }
 
 export function checkpointRemoval(owner: string, job: TransferItem) {
@@ -82,6 +150,13 @@ export function checkpointRemoval(owner: string, job: TransferItem) {
       ...job,
       removalTarget: saved.removalTarget,
       remaining: remaining ?? job.remaining,
+      inventory:
+        saved.inventory && job.inventory
+          ? {
+              keys: saved.inventory.keys.filter((k) => job.inventory!.keys.includes(k)),
+              bookRemoved: saved.inventory.bookRemoved || job.inventory.bookRemoved,
+            }
+          : saved.inventory,
     }),
   );
 }

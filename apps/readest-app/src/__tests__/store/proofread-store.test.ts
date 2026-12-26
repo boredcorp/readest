@@ -101,6 +101,7 @@ vi.mock('@/store/libraryStore', async () => {
 // ---------------------------------------------------------------------------
 
 import { useProofreadStore, validateReplacementRulePattern } from '@/store/proofreadStore';
+import { proofreadTransformer } from '@/services/transformers/proofread';
 
 const envConfig = {
   getAppService: vi.fn(),
@@ -141,6 +142,75 @@ describe('proofreadStore', () => {
     mockGlobalViewSettingsHolder.current = emptyViewSettings();
     mockSaveConfig.mockClear();
     mockSaveSettings.mockClear();
+  });
+
+  test.each([undefined, 'private_beta'])(
+    'empty legacy corrections stay empty under %s',
+    (profile) => {
+      vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', profile);
+      try {
+        const empty = JSON.parse('{"proofreadRules":null}') as ViewSettings;
+        mockGlobalViewSettingsHolder.current = empty;
+        mockViewSettingsMap['same-book'] = empty;
+        const store = useProofreadStore.getState();
+        expect(store.getGlobalRules()).toEqual([]);
+        expect(store.getBookRules('same-book')).toEqual([]);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  test('private books ignore old library rules and cannot write new ones to device settings', async () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    try {
+      const library = makeRule({ id: 'legacy', scope: 'library', pattern: 'A private selection' });
+      const book = makeRule({ id: 'owned' });
+      mockGlobalViewSettingsHolder.current = emptyViewSettings({ proofreadRules: [library] });
+      mockViewSettingsMap['same-book'] = emptyViewSettings({ proofreadRules: [library, book] });
+      const store = useProofreadStore.getState();
+      expect(store.getGlobalRules()).toEqual([]);
+      expect(store.getBookRules('same-book')).toEqual([book]);
+      expect(store.getMergedRules('same-book')).toEqual([book]);
+      await expect(store.addRule(envConfig, 'same-book', library)).rejects.toThrow('private beta');
+      await expect(
+        store.updateRule(envConfig, 'same-book', 'legacy', { scope: 'library', replacement: 'x' }),
+      ).rejects.toThrow('private beta');
+      expect(mockSaveSettings).not.toHaveBeenCalled();
+      expect(library.replacement).toBe('bar');
+      await store.addRule(envConfig, 'same-book', { ...book, pattern: 'new correction' });
+      expect(mockSaveConfig).toHaveBeenCalledOnce();
+      expect(mockSaveSettings).not.toHaveBeenCalled();
+      expect(mockViewSettingsMap['same-book']?.proofreadRules).not.toContainEqual(library);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  test('private rendering ignores both global and previously merged library corrections', async () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    try {
+      const library = makeRule({
+        id: 'legacy',
+        scope: 'library',
+        pattern: 'planet',
+        replacement: 'leak',
+      });
+      const book = makeRule({ id: 'owned', pattern: 'rings', replacement: 'moons' });
+      mockGlobalViewSettingsHolder.current = emptyViewSettings({ proofreadRules: [library] });
+      const html = await proofreadTransformer.transform({
+        bookKey: 'same-book',
+        viewSettings: emptyViewSettings({ proofreadRules: [library, book] }),
+        content: '<p>planet rings</p>',
+        isFixedLayout: false,
+        userLocale: 'en',
+        transformers: ['proofread'],
+      });
+      expect(html).toContain('planet moons');
+      expect(html).not.toContain('leak');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   // -----------------------------------------------------------------------
