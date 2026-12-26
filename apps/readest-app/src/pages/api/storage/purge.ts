@@ -180,8 +180,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       failed.length > 0 && success.length > 0 ? 207 : failed.length > 0 ? 500 : 200;
 
     return res.status(statusCode).json(response);
-  } catch (error) {
-    console.error(error);
+  } catch {
+    console.error('Reader bulk file deletion failed.');
     return res.status(500).json({ error: 'Something went wrong' });
   }
 }

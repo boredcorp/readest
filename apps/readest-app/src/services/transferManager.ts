@@ -4,6 +4,8 @@ import { useTransferStore, TransferItem } from '@/store/transferStore';
 import { TranslationFunc } from '@/hooks/useTranslation';
 import { ProgressPayload } from '@/utils/transfer';
 import { eventDispatcher } from '@/utils/event';
+import { autoUploadEnabled } from '@/integrations/learningbored/auto-upload';
+import { DeletedReaderUpload } from '@/integrations/learningbored/upload-session-client';
 import type { FileRecord } from '@/libs/storage';
 import {
   deviceGeneration,
@@ -150,6 +152,8 @@ class TransferManager {
   }
 
   queueAutoUpload(book: Book, subject: string, _: TranslationFunc): void {
+    // The import may have started before another tab disabled automatic uploads.
+    if (!autoUploadEnabled(true)) return;
     if (this.queueUpload(book, undefined, subject)) return;
     const owner = transferOwner();
     // A cached user can precede the verified session. Never carry the import
@@ -671,7 +675,11 @@ class TransferManager {
         return;
       }
 
-      if (currentTransfer && currentTransfer.retryCount < currentTransfer.maxRetries) {
+      if (
+        currentTransfer &&
+        currentTransfer.retryCount < currentTransfer.maxRetries &&
+        !(error instanceof DeletedReaderUpload)
+      ) {
         // Schedule retry with exponential backoff
         const delay = RETRY_DELAY_BASE_MS * Math.pow(2, currentTransfer.retryCount);
         currentStore.incrementRetryCount(transfer.id);
@@ -783,10 +791,10 @@ class TransferManager {
       // Restore all transfers using the store's restore method
       // This preserves the original IDs and handles in_progress -> pending conversion
       store.restoreTransfers(data.transfers, data.isQueuePaused);
-    } catch (error) {
+    } catch {
       // Do not replace a legacy queue if there wasn't room to migrate it.
       this.queueRestoreFailed = true;
-      console.error('Failed to load transfer queue:', error);
+      console.error('Failed to load transfer queue.');
     }
   }
 
@@ -810,8 +818,8 @@ class TransferManager {
       if (!key) return false;
       localStorage.setItem(key, JSON.stringify(data));
       return true;
-    } catch (error) {
-      console.error('Failed to persist transfer queue:', error);
+    } catch {
+      console.error('Failed to persist transfer queue.');
       return false;
     }
   }

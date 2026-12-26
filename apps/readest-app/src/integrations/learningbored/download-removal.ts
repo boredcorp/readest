@@ -102,6 +102,37 @@ export function trackDownload(book: Book, owner: string | undefined) {
 
 export type Download = ReturnType<typeof trackDownload>;
 
+// Neither the legacy sample nor the full ID exists when an import starts.
+// Snapshot this account's removal generations before opening the file. A later
+// removal must win even if it completes while parsing or waiting on another import.
+export function beginPrivateImport() {
+  const owner = transferOwner();
+  const generations = new Map<string, string | undefined>();
+  if (owner) {
+    const prefix = deviceKey(owner, '');
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key?.startsWith(prefix)) {
+        generations.set(key.slice(prefix.length), localStorage.getItem(key)?.slice(1));
+      }
+    }
+  }
+  return (book: Book, sampled: string) => {
+    if (transferOwner() !== owner) throw new Error('The active transfer account changed.');
+    if (!owner) return;
+    const download = trackDownload(book, owner);
+    // A legacy removal can also remove the only bytes needed to prove the match,
+    // in which case the same import would otherwise appear to have a new ID.
+    for (const hash of [book.hash, sampled]) {
+      if (deviceGeneration(owner, hash) !== generations.get(encodeURIComponent(hash))) {
+        download?.finish();
+        throw new Error('Book removed');
+      }
+    }
+    return download;
+  };
+}
+
 export async function writeDownload<T>(
   download: Download,
   write: () => Promise<T>,

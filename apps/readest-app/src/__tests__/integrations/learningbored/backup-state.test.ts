@@ -17,6 +17,16 @@ const book = file('Worksheet.pdf');
 const cover = file('cover.png');
 const uploaded = '2026-12-01T12:00:00.000Z';
 const row = { user_id: owner, book_hash: hash, title: 'Worksheet', uploaded_at: uploaded };
+let existing: typeof row & { created_at?: string; deleted_at?: string | null; updated_at?: string };
+const push = (createdAt?: number) =>
+  POST(
+    new NextRequest(url, {
+      method: 'POST',
+      body: JSON.stringify({
+        books: [{ hash, title: 'Worksheet', createdAt, updatedAt: 999, deletedAt: null }],
+      }),
+    }),
+  );
 const rpc = vi.fn();
 const update = vi.fn();
 const upsert = vi.fn();
@@ -58,6 +68,7 @@ const pull = () => GET(new NextRequest(url));
 describe('private Reader backup reconciliation', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    existing = { ...row };
     vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
     rpc
       .mockResolvedValueOnce({
@@ -85,10 +96,11 @@ describe('private Reader backup reconciliation', () => {
         not: () => update.mock.results.at(-1)?.value,
         upsert,
         update: (patch: unknown) => {
-          update(patch);
+          const result = update(patch);
+          query.data = result.data ?? [{ ...existing, ...(patch as Partial<typeof row>) }];
           return query;
         },
-        data: [{ ...row }],
+        data: [{ ...existing }],
       };
       return query;
     });
@@ -115,8 +127,53 @@ describe('private Reader backup reconciliation', () => {
     });
     const result = await POST(new NextRequest(url, { method: 'POST', body }));
     expect(result.status).toBe(200);
-    expect(upsert.mock.calls[0]![0][0]).toMatchObject({ title: 'Renamed', uploaded_at: null });
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Renamed', uploaded_at: null }),
+    );
     expect((await result.json()).books[0].uploaded_at).toBeNull();
+  });
+
+  it.each([undefined, 1, 5])(
+    'returns the deletion to a stale progress push (created %s)',
+    async (createdAt) => {
+      existing.deleted_at = new Date(5).toISOString();
+      existing.updated_at = existing.deleted_at;
+      const result = await push(createdAt);
+      expect(result.status).toBe(200);
+      expect((await result.json()).books[0].deleted_at).toBe(existing.deleted_at);
+      expect(upsert).not.toHaveBeenCalled();
+      expect(update).not.toHaveBeenCalled();
+    },
+  );
+
+  it('allows an explicit later import guarded by the exact removal it supersedes', async () => {
+    existing.deleted_at = new Date(5).toISOString();
+    existing.updated_at = new Date(7).toISOString();
+    expect((await push(6)).status).toBe(200);
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ deleted_at: null }));
+    expect(filters).toHaveBeenCalledWith('books', 'user_id', owner);
+    expect(filters).toHaveBeenCalledWith('books', 'book_hash', hash);
+    expect(filters).toHaveBeenCalledWith('books', 'deleted_at', existing.deleted_at);
+    expect(filters).toHaveBeenCalledWith('books', 'updated_at', existing.updated_at);
+  });
+
+  it('rejects a stale write if a deletion commits between reading and updating', async () => {
+    update.mockReturnValueOnce({ data: [] });
+    expect((await push(1)).status).toBe(500);
+    expect(filters).toHaveBeenCalledWith('books', 'deleted_at', null);
+    expect(upsert).not.toHaveBeenCalled();
+  });
+
+  it('accepts a removal over later progress but preserves a subsequent deliberate import', async () => {
+    const body = JSON.stringify({ books: [{ hash, createdAt: 1, updatedAt: 4, deletedAt: 5 }] });
+    const removeBook = () => POST(new NextRequest(url, { method: 'POST', body }));
+    existing = { ...row, updated_at: new Date(9).toISOString() };
+    const deleted = (await (await removeBook()).json()).books[0];
+    expect(deleted.deleted_at).toBe(new Date(5).toISOString());
+    expect(Date.parse(deleted.updated_at)).toBeGreaterThan(9);
+    existing = { ...existing, created_at: new Date(6).toISOString(), deleted_at: null };
+    expect((await (await removeBook()).json()).books[0].deleted_at).toBeNull();
+    expect(update).toHaveBeenCalledOnce();
   });
 
   it('preserves a surviving book when deleting its cover or a previous filename', async () => {

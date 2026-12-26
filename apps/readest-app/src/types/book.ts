@@ -69,7 +69,7 @@ export interface Book {
   url?: string;
   // if Book is a transient local book we can load the book content via filePath
   filePath?: string;
-  // Partial md5 hash of the book file, used as the unique identifier
+  // 32 hex characters. New private imports use the first 128 bits of the full file's SHA-256.
   hash: string;
   // Metadata md5 hash, used to aggregate different versions of the same book
   metaHash?: string;

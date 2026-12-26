@@ -86,7 +86,7 @@ export const uploadFile = async (
     }
     return temp ? downloadUrl : undefined;
   } catch (error) {
-    console.error('File upload failed:', error);
+    console.error('File upload failed.');
     if (error instanceof Error) {
       throw error;
     }
@@ -126,8 +126,8 @@ export const batchGetDownloadUrls = async (
         downloadUrl: downloadUrls[fileKey],
       };
     });
-  } catch (error) {
-    console.error('Batch get download URLs failed:', error);
+  } catch {
+    console.error('Batch get download URLs failed.');
     throw new Error('Batch get download URLs failed');
   }
 };
@@ -212,7 +212,7 @@ export const downloadFile = async ({
       );
     }
   } catch (error) {
-    console.error(`File '${dst}' download failed:`, error);
+    console.error('File download failed.');
     throw error;
   }
 };
@@ -250,7 +250,7 @@ export const deleteFile = async (filePath: string, owner?: string) => {
     ) {
       return 'deleted' as const;
     }
-    console.error('File deletion failed:', error);
+    console.error('File deletion failed.');
     throw new Error('File deletion failed');
   }
 };
@@ -279,8 +279,8 @@ export const getStorageStats = async (owner?: string): Promise<StorageStats> => 
     );
 
     return await response.json();
-  } catch (error) {
-    console.error('Get storage stats failed:', error);
+  } catch {
+    console.error('Get storage stats failed.');
     throw new Error('Get storage stats failed');
   }
 };
@@ -350,8 +350,8 @@ const listFilesPage = async (
     );
 
     return await response.json();
-  } catch (error) {
-    console.error('List files failed:', error);
+  } catch {
+    console.error('List files failed.');
     throw new Error('List files failed');
   }
 };
@@ -400,8 +400,8 @@ export const purgeFiles = async (
       throw new Error('Invalid inventory removal status.');
     }
     return result;
-  } catch (error) {
-    console.error('Purge files failed:', error);
+  } catch {
+    console.error('Purge files failed.');
     throw new Error('Purge files failed');
   }
 };

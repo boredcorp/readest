@@ -566,6 +566,22 @@ describe('TransferManager', () => {
       expect(infoToasts).toHaveLength(0);
     });
 
+    test('a deleted upload stops until a new explicit request', async () => {
+      const book = makeBook({ hash: 'h1', title: 'Removed copy' });
+      const appService = makeAppService();
+      const { DeletedReaderUpload } =
+        await import('@/integrations/learningbored/upload-session-client');
+      (appService['uploadBook'] as Mock).mockRejectedValue(new DeletedReaderUpload());
+      await transferManager.initialize(appService as never, () => [book], vi.fn(), translationFn);
+      const id = transferManager.queueUpload(book)!;
+      await vi.advanceTimersByTimeAsync(500);
+      expect(useTransferStore.getState().transfers[id]).toMatchObject({
+        status: 'failed',
+        retryCount: 0,
+      });
+      expect(appService['uploadBook']).toHaveBeenCalledTimes(1);
+    });
+
     test('failed transfer with retries schedules retry', async () => {
       const book = makeBook({ hash: 'h1', title: 'Retry Book' });
       const appService = makeAppService();

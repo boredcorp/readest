@@ -24,6 +24,16 @@ import {
 } from '@/utils/book';
 import type { BookNav } from '@/services/nav';
 import { getBookLookupMetaHash } from '@/integrations/learningbored/book';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
+import {
+  privateBookHash,
+  reservePrivateImport,
+} from '@/integrations/learningbored/private-book-files';
+import {
+  type Download,
+  beginPrivateImport,
+  writeDownload,
+} from '@/integrations/learningbored/download-removal';
 import { partialMD5, md5 } from '@/utils/md5';
 import { getBaseFilename, getFilename } from '@/utils/path';
 import { BookDoc, DocumentLoader, EXTS } from '@/libs/document';
@@ -239,7 +249,11 @@ export async function importBook(
     transient = false,
     lookupIndex,
   } = options;
+  let releaseImport: (() => void) | undefined;
+  let importWrite: Download;
   try {
+    const privateImport = getLearningBoredPrivateBetaPolicy().active;
+    const trackImport = privateImport && saveBook && !transient ? beginPrivateImport() : undefined;
     let loadedBook: BookDoc;
     let format: BookFormat;
     let filename: string;
@@ -277,14 +291,20 @@ export async function importBook(
       throw new Error(`Failed to open the book file: ${(error as Error).message || error}`);
     }
 
-    const hash = await partialMD5(fileobj);
+    const lookup = (id: string) =>
+      lookupIndex && !privateImport
+        ? lookupIndex.byHash.get(id)
+        : (lookupIndex?.byHash.get(id) ?? books.find((b) => b.hash === id));
+    const sampled = await partialMD5(fileobj);
+    const hash = privateImport ? await privateBookHash(fs, fileobj, lookup(sampled)) : sampled;
+    if (trackImport) releaseImport = await reservePrivateImport(hash);
     const metaHash = getMetadataHash(loadedBook.metadata);
-    let existingBook = lookupIndex
-      ? lookupIndex.byHash.get(hash)
-      : books.find((b) => b.hash === hash);
+    const previous = lookup(hash);
+    // Keep an existing tombstone and its timestamps intact if an import fails.
+    let existingBook = privateImport && previous ? { ...previous } : previous;
     let metaHashMatch = false;
     let oldBookDir: string | undefined;
-    if (existingBook) {
+    if (existingBook && !privateImport) {
       if (!transient) {
         existingBook.deletedAt = null;
       }
@@ -356,34 +376,42 @@ export async function importBook(
       existingBook.format = book.format;
       existingBook.metaHash = metaHash;
       existingBook.title = existingBook.title.trim() ? existingBook.title.trim() : book.title;
-      existingBook.sourceTitle = existingBook.sourceTitle ?? book.sourceTitle;
+      existingBook.sourceTitle = privateImport
+        ? existingBook.sourceTitle || previous?.title || book.sourceTitle
+        : (existingBook.sourceTitle ?? book.sourceTitle);
       existingBook.author = existingBook.author ?? book.author;
       existingBook.primaryLanguage = existingBook.primaryLanguage ?? book.primaryLanguage;
       existingBook.metadata = book.metadata;
       existingBook.downloadedAt = Date.now();
     }
 
+    importWrite = trackImport?.(book, sampled);
     if (!(await fs.exists(getDir(book), 'Books'))) {
       await fs.createDir(getDir(book), 'Books');
     }
-    const bookFilename = getLocalBookFilename(book);
+    const bookFilename = getLocalBookFilename(privateImport && existingBook ? existingBook : book);
     if (saveBook && !transient && (!(await fs.exists(bookFilename, 'Books')) || overwrite)) {
-      if (/\.txt$/i.test(filename)) {
-        await fs.writeFile(bookFilename, 'Books', fileobj);
-      } else if (typeof file === 'string' && isContentURI(file)) {
-        await fs.copyFile(file, bookFilename, 'Books');
-      } else if (typeof file === 'string' && !isValidURL(file)) {
-        try {
-          // try to copy the file directly first in case of large files to avoid memory issues
-          // on desktop when reading recursively from selected directory the direct copy will fail
-          // due to permission issues, then fallback to read and write files
-          await fs.copyFile(file, bookFilename, 'Books');
-        } catch {
-          await fs.writeFile(bookFilename, 'Books', await fileobj.arrayBuffer());
-        }
-      } else {
-        await fs.writeFile(bookFilename, 'Books', fileobj);
-      }
+      await writeDownload(
+        importWrite,
+        async () => {
+          if (/\.txt$/i.test(filename)) {
+            await fs.writeFile(bookFilename, 'Books', fileobj);
+          } else if (typeof file === 'string' && isContentURI(file)) {
+            await fs.copyFile(file, bookFilename, 'Books');
+          } else if (typeof file === 'string' && !isValidURL(file)) {
+            try {
+              // Direct copy avoids buffering large desktop files. Some selected directories
+              // permit reads but not copies.
+              await fs.copyFile(file, bookFilename, 'Books');
+            } catch {
+              await fs.writeFile(bookFilename, 'Books', await fileobj.arrayBuffer());
+            }
+          } else {
+            await fs.writeFile(bookFilename, 'Books', fileobj);
+          }
+        },
+        () => fs.removeFile(bookFilename, 'Books'),
+      );
     }
     if (saveCover && (!(await fs.exists(getCoverFilename(book), 'Books')) || overwrite)) {
       let cover = await loadedBook.getCover();
@@ -394,22 +422,17 @@ export async function importBook(
         } catch {}
       }
       if (cover) {
-        await fs.writeFile(getCoverFilename(book), 'Books', await cover.arrayBuffer());
+        const bytes = await cover.arrayBuffer();
+        await writeDownload(
+          importWrite,
+          () => fs.writeFile(getCoverFilename(book), 'Books', bytes),
+          () => fs.removeFile(getCoverFilename(book), 'Books'),
+        );
       }
     }
     // Never overwrite the config file only when it's not existed
     if (!existingBook) {
       await saveBookConfigFn(book, INIT_BOOK_CONFIG);
-      books.push(book);
-      if (lookupIndex) {
-        lookupIndex.byHash.set(book.hash, book);
-        if (book.metaHash) {
-          const key = `${book.metaHash}:${book.format}`;
-          const list = lookupIndex.byMetaKey.get(key);
-          if (list) list.push(book);
-          else lookupIndex.byMetaKey.set(key, [book]);
-        }
-      }
     } else if (metaHashMatch && oldBookDir && oldBookDir !== getDir(book)) {
       // Migrate config from old directory to new directory, updating bookHash and metaHash
       // Use aggregated best config when available from deduplication
@@ -459,10 +482,36 @@ export async function importBook(
       await f.close();
     }
 
+    if (importWrite) {
+      await importWrite.confirm();
+      importWrite.check();
+    }
+    if (!existingBook) {
+      books.push(book);
+      if (lookupIndex) {
+        lookupIndex.byHash.set(book.hash, book);
+        if (book.metaHash) {
+          const key = `${book.metaHash}:${book.format}`;
+          const list = lookupIndex.byMetaKey.get(key);
+          if (list) list.push(book);
+          else lookupIndex.byMetaKey.set(key, [book]);
+        }
+      }
+    } else if (privateImport && previous) {
+      if (saveBook && !transient) {
+        existingBook.deletedAt = null;
+        existingBook.createdAt = existingBook.updatedAt = Date.now();
+      }
+      return Object.assign(previous, existingBook);
+    }
     return existingBook || book;
   } catch (error) {
-    console.error('Error importing book:', error);
+    if (getLearningBoredPrivateBetaPolicy().active) console.error('Error importing book.');
+    else console.error('Error importing book:', error);
     throw error;
+  } finally {
+    importWrite?.finish();
+    releaseImport?.();
   }
 }
 

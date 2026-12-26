@@ -67,8 +67,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
       return res.status(200).json({ downloadUrls });
     }
-  } catch (error) {
-    console.error(error);
+  } catch {
+    console.error('Reader download failed.');
     return res.status(500).json({ error: 'Something went wrong' });
   }
 }
@@ -87,7 +87,7 @@ async function processFileKeys(
     .is('deleted_at', null);
 
   if (fileError) {
-    console.error('Error querying files:', fileError);
+    console.error('Reader download lookup failed.');
     return Object.fromEntries(fileKeys.map((key) => [key, undefined]));
   }
 
@@ -153,8 +153,8 @@ async function processFileKeys(
           1800,
         );
         return { fileKey, downloadUrl };
-      } catch (error) {
-        console.error('Error creating signed URL for %s:', fileKey, error);
+      } catch {
+        console.error('Reader download signing failed.');
         return { fileKey, downloadUrl: undefined };
       }
     }),

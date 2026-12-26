@@ -2,6 +2,7 @@ import { DEFAULT_AI_SETTINGS } from '@/services/ai/constants';
 import type { AISettings } from '@/services/ai/types';
 import type { ProofreadRule } from '@/types/book';
 import type { SystemSettings } from '@/types/settings';
+import { autoUploadEnabled } from './auto-upload';
 import { getLearningBoredPrivateBetaPolicy } from './private-beta-policy';
 
 // Device settings have no verified owner. Never copy a previous reader's selected text
@@ -10,6 +11,7 @@ export function readerPreferences(settings: SystemSettings): SystemSettings {
   if (!getLearningBoredPrivateBetaPolicy().active) return settings;
   return {
     ...settings,
+    autoUpload: autoUploadEnabled(settings.autoUpload),
     aiSettings: { ...DEFAULT_AI_SETTINGS },
     globalViewSettings: { ...settings.globalViewSettings, proofreadRules: [] },
   };

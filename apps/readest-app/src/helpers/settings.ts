@@ -5,6 +5,10 @@ import { useBookDataStore } from '@/store/bookDataStore';
 import { useReaderStore } from '@/store/readerStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { getStyles } from '@/utils/style';
+import { saveAutoUploadChoice } from '@/integrations/learningbored/auto-upload';
+import { eventDispatcher } from '@/utils/event';
+import type { TranslationFunc } from '@/hooks/useTranslation';
+import { stubTranslation } from '@/utils/misc';
 
 export const saveViewSettings = async <K extends keyof ViewSettings>(
   envConfig: EnvConfigType,
@@ -54,8 +58,18 @@ export const saveSysSettings = async <K extends keyof SystemSettings>(
   envConfig: EnvConfigType,
   key: K,
   value: SystemSettings[K],
+  _: TranslationFunc = stubTranslation,
 ) => {
   const { settings, setSettings, saveSettings } = useSettingsStore.getState();
+  if (key === 'autoUpload' && typeof value === 'boolean' && !saveAutoUploadChoice(value)) {
+    void eventDispatcher.dispatch('toast', {
+      type: 'error',
+      message: _(
+        'Could not save your automatic upload choice. Check browser storage before importing.',
+      ),
+    });
+    return;
+  }
   if (settings[key] !== value) {
     settings[key] = value;
     setSettings(settings);

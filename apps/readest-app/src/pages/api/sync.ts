@@ -10,6 +10,8 @@ import { SyncData, SyncRecord, SyncResult, SyncType } from '@/libs/sync';
 import { validateUserAndToken } from '@/utils/access';
 import { DBBook, DBBookConfig } from '@/types/records';
 import { reconcileBookBackups } from '@/integrations/learningbored/backup-state';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
+import { newerBook } from '@/integrations/learningbored/library-merge';
 
 const transformsToDB = {
   books: transformBookToDB,
@@ -174,6 +176,7 @@ export async function POST(req: NextRequest) {
     if (records.length === 0) return { data: [] };
 
     const allAuthoritativeRecords: BookDataRecord[] = [];
+    const privateBooks = table === 'books' && getLearningBoredPrivateBetaPolicy().active;
 
     // Process in batches
     for (let i = 0; i < records.length; i += BATCH_SIZE) {
@@ -247,6 +250,50 @@ export async function POST(req: NextRequest) {
           const serverDeletedAt = serverData.deleted_at
             ? new Date(serverData.deleted_at).getTime()
             : 0;
+          if (privateBooks) {
+            const created =
+              'created_at' in serverData && typeof serverData.created_at === 'string'
+                ? new Date(serverData.created_at).getTime()
+                : undefined;
+            // The generic transform defaults missing creation dates to now.
+            // A missing date is never evidence of a deliberate reimport.
+            const imported =
+              'createdAt' in original && typeof original.createdAt === 'number'
+                ? original.createdAt
+                : undefined;
+            if (
+              !newerBook(
+                { createdAt: created, updatedAt: serverUpdatedAt, deletedAt: serverDeletedAt },
+                { createdAt: imported, updatedAt: clientUpdatedAt, deletedAt: clientDeletedAt },
+                false,
+              )
+            ) {
+              batchAuthoritativeRecords.push(serverData);
+              continue;
+            }
+            if (!imported && created) dbRec.created_at = new Date(created).toISOString();
+            // An offline removal can beat a later page turn. Other devices may
+            // already have advanced their incremental cursor past both times.
+            if (Boolean(clientDeletedAt) !== Boolean(serverDeletedAt)) {
+              dbRec.updated_at = new Date(
+                Math.max(Date.now(), serverUpdatedAt + 1, clientUpdatedAt),
+              ).toISOString();
+            }
+            // Do not upsert over a removal that committed after the initial read.
+            let query = supabase
+              .from('books')
+              .update(dbRec)
+              .eq('user_id', user.id)
+              .eq('book_hash', dbRec.book_hash);
+            query = serverData.deleted_at
+              ? query.eq('deleted_at', serverData.deleted_at)
+              : query.is('deleted_at', null);
+            if (serverData.updated_at) query = query.eq('updated_at', serverData.updated_at);
+            const { data, error } = await query.select();
+            if (error || data?.length !== 1) return { error: true };
+            batchAuthoritativeRecords.push(data[0]);
+            continue;
+          }
           const clientIsNewer =
             clientDeletedAt > serverDeletedAt || clientUpdatedAt > serverUpdatedAt;
 

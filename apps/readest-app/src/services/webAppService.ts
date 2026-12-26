@@ -7,6 +7,12 @@ import { RemoteFile } from '@/utils/file';
 import { isPWA } from './environment';
 import { BaseAppService } from './appService';
 import { libraryDatabaseName } from '@/integrations/learningbored/library-account';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
+import { savePrivateLibrary } from '@/integrations/learningbored/library-merge';
+import { deviceRemoved } from '@/integrations/learningbored/download-removal';
+import { transferOwner } from '@/integrations/learningbored/transfer-account';
+import type { Book } from '@/types/book';
+import { getLibraryFilename } from '@/utils/book';
 import {
   DATA_SUBDIR,
   LOCAL_BOOKS_SUBDIR,
@@ -199,6 +205,22 @@ const indexedDBFileSystem: FileSystem = {
       transaction.onerror = () => reject(transaction.error);
     });
   },
+  async listFileNames(path: string, base: BaseDir) {
+    const { fp } = this.resolvePath(path, base);
+    const prefix = fp.endsWith('/') ? fp : fp + '/';
+    const db = await openIndexedDB(fp);
+    return new Promise<string[]>((resolve, reject) => {
+      const store = db.transaction('files', 'readonly').objectStore('files');
+      const request = store.getAllKeys(IDBKeyRange.bound(prefix, prefix + '\uffff'));
+      request.onsuccess = () =>
+        resolve(
+          request.result.flatMap((key) =>
+            typeof key === 'string' ? [key.slice(prefix.length)] : [],
+          ),
+        );
+      request.onerror = () => reject(request.error);
+    });
+  },
   async readDir(path: string, base: BaseDir) {
     const { fp } = this.resolvePath(path, base);
     const prefix = fp.endsWith('/') ? fp : `${fp}/`;
@@ -289,6 +311,18 @@ export class WebAppService extends BaseAppService {
   override appPlatform = 'web' as AppPlatform;
   override supportsCanvasContext2DFilter = !isSafariBrowser();
   override hasSafeAreaInset = isPWA();
+
+  override async saveLibraryBooks(books: Book[]) {
+    if (!getLearningBoredPrivateBetaPolicy().active) return super.saveLibraryBooks(books);
+    const owner = transferOwner();
+    const { fp } = this.resolvePath(getLibraryFilename(), 'Books');
+    const db = await openIndexedDB(fp);
+    try {
+      await savePrivateLibrary(db, fp, books, (hash) => deviceRemoved(owner ?? undefined, hash));
+    } finally {
+      db.close();
+    }
+  }
 
   override async init() {
     await this.loadSettings();

@@ -27,7 +27,8 @@ vi.mock('@/services/environment', () => ({
 }));
 vi.mock('@/services/constants', () => ({ CLOUD_BOOKS_SUBDIR: 'Readest/Books' }));
 vi.mock('@/utils/transfer', () => ({}));
-vi.mock('@/integrations/learningbored/upload-session-client', () => ({
+vi.mock(import('@/integrations/learningbored/upload-session-client'), async (original) => ({
+  ...(await original()),
   uploadPrivateReaderFile: vi.fn(),
 }));
 

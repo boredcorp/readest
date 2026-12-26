@@ -74,7 +74,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   } catch (error) {
     if (error instanceof ReaderUploadError)
       return res.status(error.status).json({ error: error.message });
-    console.error(error);
+    console.error('Reader file deletion failed.');
     return res.status(500).json({ error: 'Something went wrong' });
   }
 }

@@ -13,6 +13,7 @@ import { useRouter } from 'next/navigation';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useResponsiveSize } from '@/hooks/useResponsiveSize';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import { LibraryCoverFitType, LibraryViewModeType } from '@/types/settings';
 import { navigateToLogin } from '@/utils/nav';
 import { formatAuthors, formatDescription } from '@/utils/book';
@@ -50,6 +51,7 @@ const BookItem: React.FC<BookItemProps> = ({
   const { appService } = useEnv();
   const { settings } = useSettingsStore();
   const iconSize15 = useResponsiveSize(15);
+  const privateReader = getLearningBoredPrivateBetaPolicy().active;
 
   return (
     <div
@@ -166,7 +168,8 @@ const BookItem: React.FC<BookItemProps> = ({
                 ></div>
               )
             ) : (
-              (!book.uploadedAt || (book.uploadedAt && !book.downloadedAt)) && (
+              !(privateReader && isSelectMode) &&
+              (!book.uploadedAt || !book.downloadedAt) && (
                 <button
                   type='button'
                   aria-label={`${!book.uploadedAt ? _('Upload Book') : _('Download Book')}: ${book.title}`}
@@ -184,7 +187,7 @@ const BookItem: React.FC<BookItemProps> = ({
                     }
                   }}
                 >
-                  {!book.uploadedAt && settings.autoUpload && (
+                  {!book.uploadedAt && (privateReader || settings.autoUpload) && (
                     <LiaCloudUploadAltSolid size={iconSize15} />
                   )}
                   {book.uploadedAt && !book.downloadedAt && (

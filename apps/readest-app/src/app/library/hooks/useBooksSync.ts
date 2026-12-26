@@ -11,6 +11,7 @@ import { debounce } from '@/utils/debounce';
 import { eventDispatcher } from '@/utils/event';
 import { transferOwner } from '@/integrations/learningbored/transfer-account';
 import { saveDownloadedLibrary } from '@/integrations/learningbored/download-removal';
+import { newerBook } from '@/integrations/learningbored/library-merge';
 
 export const useBooksSync = () => {
   const _ = useTranslation();
@@ -115,6 +116,7 @@ export const useBooksSync = () => {
     const oldBooksNeedsDownload = oldBooks.filter((book) => {
       return (
         !book.deletedAt &&
+        !(owner && syncedByHash.get(book.hash)?.deletedAt) &&
         book.uploadedAt &&
         !book.coverDownloadedAt &&
         !backupRemoved(book, syncedByHash.get(book.hash)!)
@@ -122,16 +124,20 @@ export const useBooksSync = () => {
     });
 
     const processOldBook = async (oldBook: Book) => {
-      if (owner && oldBook.deletedAt) return oldBook;
       const matchingBook = syncedByHash.get(oldBook.hash);
       if (matchingBook) {
+        if (owner && oldBook.deletedAt && !matchingBook.deletedAt && !matchingBook.uploadedAt)
+          return oldBook;
+        const useRemote = owner
+          ? newerBook(oldBook, matchingBook)
+          : matchingBook.updatedAt >= oldBook.updatedAt;
         if (!matchingBook.deletedAt && matchingBook.uploadedAt && !oldBook.coverDownloadedAt) {
           oldBook.coverImageUrl = await appService?.generateCoverImageUrl(oldBook);
         }
-        const mergedBook =
-          matchingBook.updatedAt >= oldBook.updatedAt
-            ? { ...oldBook, ...matchingBook, syncedAt: Date.now() }
-            : { ...matchingBook, ...oldBook, syncedAt: Date.now() };
+        const mergedBook = useRemote
+          ? { ...oldBook, ...matchingBook, syncedAt: Date.now() }
+          : { ...matchingBook, ...oldBook, syncedAt: Date.now() };
+        if (owner) mergedBook.deletedAt = (useRemote ? matchingBook : oldBook).deletedAt ?? null;
         if (backupRemoved(oldBook, matchingBook)) mergedBook.uploadedAt = null;
         return mergedBook;
       }
@@ -158,9 +164,10 @@ export const useBooksSync = () => {
     // Only publish merged metadata for entries that are still current.
     const bySource = new Map(library.map((book, index) => [book, merged[index]!]));
     const updatedLibrary = owner
-      ? useLibraryStore
-          .getState()
-          .library.map((book) => (book.deletedAt ? book : (bySource.get(book) ?? book)))
+      ? useLibraryStore.getState().library.map((book) => {
+          const next = bySource.get(book);
+          return next && newerBook(book, next) ? next : book;
+        })
       : merged;
     setLibrary(updatedLibrary);
     await saveDownloadedLibrary(appService?.saveLibraryBooks(updatedLibrary));

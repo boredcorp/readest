@@ -59,6 +59,8 @@ export interface FileSystem {
   writeFile(path: string, base: BaseDir, content: string | ArrayBuffer | File): Promise<void>;
   removeFile(path: string, base: BaseDir): Promise<void>;
   readDir(path: string, base: BaseDir): Promise<FileItem[]>;
+  /** Web storage can list keys without loading book contents. */
+  listFileNames?(path: string, base: BaseDir): Promise<string[]>;
   createDir(path: string, base: BaseDir, recursive?: boolean): Promise<void>;
   removeDir(path: string, base: BaseDir, recursive?: boolean): Promise<void>;
   exists(path: string, base: BaseDir): Promise<boolean>;

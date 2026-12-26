@@ -33,7 +33,7 @@ export const fetchWithAuth = async (url: string, options: RequestInit, transferO
 
   if (!response.ok) {
     const errorData = await response.json();
-    console.error('Error:', errorData.error || response.statusText);
+    console.error('Authenticated request failed.', response.status);
     throw new FetchResponseError(response.status, errorData.error || 'Request failed');
   }
 

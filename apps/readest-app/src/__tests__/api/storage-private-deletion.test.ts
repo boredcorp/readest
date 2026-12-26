@@ -125,6 +125,22 @@ describe('private Reader deletion and hidden file access', () => {
     });
     expect(mocks.rawDelete).not.toHaveBeenCalled();
   });
+  it('keeps object identities and signing errors out of download logs', async () => {
+    const fileKey = 'owner/fictional-book-key';
+    mocks.rows = [{ user_id: 'owner', file_key: fileKey, storage_object_key: 'owner/attempt' }];
+    mocks.sign.mockRejectedValueOnce(new Error('private-provider-details'));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { res, result } = response();
+      await downloadHandler(request('GET', { fileKey }), res);
+      expect(mocks.sign).toHaveBeenCalledWith('owner/attempt', 1800);
+      expect(result).toEqual({ status: 404, body: { error: 'File not found' } });
+      expect(log.mock.calls).toEqual([['Reader download signing failed.']]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('filters tombstoned files from exact and fallback download queries before signing', async () => {
     const { res, result } = response();
     await downloadHandler(request('GET', { fileKey: 'owner/Readest/Books/hash/book.epub' }), res);

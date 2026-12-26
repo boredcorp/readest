@@ -1,6 +1,10 @@
+import { createHash } from 'node:crypto';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Book } from '@/types/book';
 import { getMetadataHash } from '@/utils/book';
+import { updateTransferSession } from '@/integrations/learningbored/transfer-account';
+import { deviceRemoved } from '@/integrations/learningbored/download-removal';
+import { reservePrivateImport } from '@/integrations/learningbored/private-book-files';
 
 const mockOpen = vi.hoisted(() => vi.fn());
 const mockPartialMD5 = vi.hoisted(() => vi.fn());
@@ -37,6 +41,7 @@ import { buildBookLookupIndex } from '@/services/bookService';
 // Concrete test subclass of BaseAppService with mocked fs
 class TestAppService extends BaseAppService {
   protected fs = {
+    listFileNames: vi.fn().mockResolvedValue([]),
     openFile: vi.fn(),
     readFile: vi.fn(),
     writeFile: vi.fn(),
@@ -117,6 +122,20 @@ function setupMockBookDoc(metadata: Record<string, unknown> = TEST_METADATA) {
   mockOpen.mockResolvedValue({ book: bookDoc, format: 'EPUB' });
 }
 
+// jsdom's Blob slices do not implement arrayBuffer in all supported versions.
+function privateFile(content: string, name = 'worksheet.epub') {
+  const bytes = new TextEncoder().encode(content);
+  const file = new File([bytes], name);
+  return Object.assign(file, {
+    slice: (start: number, end: number) => ({
+      arrayBuffer: async () => bytes.slice(start, end).buffer,
+    }),
+  });
+}
+
+const privateId = (contents: string) =>
+  createHash('sha256').update(contents).digest('hex').slice(0, 32);
+
 describe('importBook metaHash deduplication', () => {
   let service: TestAppService;
 
@@ -132,6 +151,9 @@ describe('importBook metaHash deduplication', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
+    updateTransferSession(null);
+    localStorage.clear();
     vi.unstubAllEnvs();
   });
 
@@ -142,27 +164,227 @@ describe('importBook metaHash deduplication', () => {
       setupMockBookDoc();
       const books: Book[] = [];
       const options = indexed ? { lookupIndex: buildBookLookupIndex(books) } : {};
-      const firstFile = new File(['first content'], 'worksheet.epub');
-      const secondFile = new File(['second content'], 'worksheet.epub');
-      mockPartialMD5.mockImplementation(async (file: File) =>
-        file === firstFile ? 'first' : 'second',
-      );
+      const firstFile = privateFile('first content');
+      const secondFile = privateFile('second content');
+      // Even if legacy sampling reports the same ID, compare the complete files.
+      mockPartialMD5.mockResolvedValue('a'.repeat(32));
       const first = await service.importBook(firstFile, books, options);
       const fs = service.getFs();
-      fs.exists.mockImplementation(async (path: string) => path.startsWith('first'));
+      const firstId = privateId('first content');
+      fs.exists.mockImplementation(async (path: string) => path.startsWith(firstId));
       fs.readFile.mockResolvedValue('{"progress":[5,8],"booknotes":[{"id":"private"}]}');
 
       const second = await service.importBook(secondFile, books, options);
       expect(second?.metaHash).toBeTruthy();
       expect(second?.metaHash).toBe(first?.metaHash);
-      expect(books.map((book) => book.hash)).toEqual(['first', 'second']);
+      expect(books.map((book) => book.hash)).toEqual([firstId, privateId('second content')]);
 
       fs.exists.mockResolvedValue(true);
       expect(await service.importBook(firstFile, books, options)).toBe(first);
       expect(books).toEqual([first, second]);
       expect(books.every((book) => !book.deletedAt)).toBe(true);
       expect(fs.removeDir).not.toHaveBeenCalled();
-      expect(fs.readFile).not.toHaveBeenCalledWith('first/config.json', 'Books', 'text');
+      expect(fs.readFile).not.toHaveBeenCalledWith(firstId + '/config.json', 'Books', 'text');
+    },
+  );
+
+  it.each(['same', 'different', 'absent'])(
+    'reuses a private legacy ID only after checking stored bytes (%s)',
+    async (stored) => {
+      vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+      setupMockBookDoc();
+      const old = makeBook({ hash: 'b'.repeat(32) });
+      const books = [old];
+      mockPartialMD5.mockResolvedValue(old.hash);
+      const fs = service.getFs();
+      fs.exists.mockImplementation(
+        async (path: string) => stored !== 'absent' && path === old.hash + '/Test Book.epub',
+      );
+      fs.openFile.mockResolvedValue(privateFile(stored));
+      const before = structuredClone(old);
+      const imported = await service.importBook(privateFile('same'), books);
+      if (stored === 'same') {
+        expect(imported).toBe(old);
+        expect(fs.openFile).toHaveBeenCalledWith(old.hash + '/Test Book.epub', 'Books');
+      } else {
+        expect(imported?.hash).toBe(privateId('same'));
+        expect(old).toEqual(before);
+        expect(books).toHaveLength(2);
+      }
+    },
+  );
+
+  it.each(['local', 'both'] as const)(
+    'keeps one original filename and clears earlier same-book aliases on %s removal',
+    async (action) => {
+      vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+      const session = { user: { id: 'tester' }, access_token: 'fixture' };
+      localStorage.setItem('user', JSON.stringify(session.user));
+      localStorage.setItem('token', session.access_token);
+      updateTransferSession(session);
+      const fs = service.getFs();
+      const books: Book[] = [];
+      mockPartialMD5.mockResolvedValue('c'.repeat(32));
+      setupMockBookDoc({ title: '' });
+      const first = await service.importBook(privateFile('same', 'draft.epub'), books);
+      expect(first).toBeTruthy();
+      const folder = first!.hash;
+      const original = folder + '/draft.epub';
+      fs.exists.mockImplementation(async (path: string) => !path.endsWith('/final.epub'));
+      fs.openFile.mockResolvedValue(privateFile('same'));
+      setupMockBookDoc({ title: '' });
+      expect(await service.importBook(privateFile('same', 'final.epub'), books)).toBe(first);
+      expect(fs.writeFile).not.toHaveBeenCalledWith(
+        folder + '/final.epub',
+        'Books',
+        expect.anything(),
+      );
+      fs.listFileNames.mockResolvedValue([
+        'draft.epub',
+        'old.epub',
+        'cover.png',
+        'config.json',
+        'other.pdf',
+        '../other.epub',
+        'nested/x.epub',
+      ]);
+      await service.deleteBook(first!, action);
+      expect(fs.listFileNames).toHaveBeenCalledWith(folder, 'Books');
+      expect(fs.removeFile.mock.calls.map(([path]) => path).sort()).toEqual(
+        [
+          original,
+          folder + '/old.epub',
+          ...(action === 'both' ? [folder + '/cover.png'] : []),
+        ].sort(),
+      );
+    },
+  );
+
+  it('does not resurrect a deleted book if the private reimport cannot save its file', async () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => {});
+    setupMockBookDoc();
+    const old = makeBook({ hash: privateId('same'), deletedAt: Date.now(), downloadedAt: null });
+    const before = structuredClone(old);
+    mockPartialMD5.mockResolvedValue(old.hash);
+    service.getFs().writeFile.mockRejectedValueOnce(new Error('device full'));
+    await expect(service.importBook(privateFile('same'), [old])).rejects.toThrow('device full');
+    expect(old).toEqual(before);
+    expect(diagnostic).toHaveBeenCalledWith('Error importing book.');
+  });
+
+  it('keeps a device removal made while a private import is publishing and permits a later import', async () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const session = { user: { id: 'tester' }, access_token: 'fixture' };
+    localStorage.setItem('user', JSON.stringify(session.user));
+    localStorage.setItem('token', session.access_token);
+    updateTransferSession(session);
+    setupMockBookDoc();
+    mockPartialMD5.mockResolvedValue('a'.repeat(32));
+    const hash = privateId('same');
+    const books: Book[] = [];
+    vi.spyOn(service, 'generateCoverImageUrl').mockImplementationOnce(async (book) => {
+      await service.deleteBook(book, 'local');
+      return '';
+    });
+    await expect(service.importBook(privateFile('same'), books)).rejects.toThrow('Book removed');
+    expect(books).toEqual([]);
+    expect(deviceRemoved('tester', hash)).toBe(true);
+    expect((await service.importBook(privateFile('same'), books))?.hash).toBe(hash);
+    expect(deviceRemoved('tester', hash)).toBe(false);
+  });
+
+  it.each(['parse', 'digest', 'predecessor', 'legacy'])(
+    'does not restore a book removed during private import (%s)',
+    async (stage) => {
+      vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const session = { user: { id: 'tester' }, access_token: 'fixture' };
+      localStorage.setItem('user', JSON.stringify(session.user));
+      localStorage.setItem('token', session.access_token);
+      updateTransferSession(session);
+      const sampled = 'a'.repeat(32);
+      const hash = stage === 'legacy' ? sampled : privateId('same');
+      const old = makeBook({ hash });
+      const books = [old];
+      const fs = service.getFs();
+      const file = privateFile('same');
+      const remove = () => service.deleteBook(old, 'both');
+      mockPartialMD5.mockResolvedValue(sampled);
+      mockOpen.mockImplementation(async () => {
+        if (stage === 'parse' || stage === 'legacy') await remove();
+        return {
+          book: { metadata: { ...TEST_METADATA }, getCover: async () => null },
+          format: 'EPUB',
+        };
+      });
+      const slice = vi.spyOn(file, 'slice');
+      if (stage === 'digest') {
+        slice.mockReturnValueOnce({
+          arrayBuffer: async () => {
+            await remove();
+            return new TextEncoder().encode('same').buffer;
+          },
+        } as Blob);
+      }
+      const release = stage === 'predecessor' ? await reservePrivateImport(hash) : undefined;
+      const result = service.importBook(file, books);
+      if (release) {
+        try {
+          await vi.waitFor(() => expect(slice).toHaveBeenCalled());
+          await remove();
+        } finally {
+          release();
+        }
+      }
+      await expect(result).rejects.toThrow('Book removed');
+      expect(fs.writeFile).not.toHaveBeenCalled();
+      expect(books).toEqual([old]);
+      expect(old.deletedAt).toBeTruthy();
+      expect(deviceRemoved('tester', hash)).toBe(true);
+    },
+  );
+
+  it('uses the original title when a private library entry predates sourceTitle', async () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    mockPartialMD5.mockResolvedValue('a'.repeat(32));
+    setupMockBookDoc({ title: '' });
+    const book = makeBook({ hash: privateId('same'), title: 'original' });
+    delete book.sourceTitle;
+    await service.importBook(privateFile('same', 'renamed.epub'), [book]);
+    expect(book.sourceTitle).toBe('original');
+    expect(service.getFs().writeFile).toHaveBeenCalledWith(
+      book.hash + '/original.epub',
+      'Books',
+      expect.anything(),
+    );
+  });
+
+  it.each([true, false])(
+    'gives concurrent identical titleless files a single library entry and path (shared index: %s)',
+    async (shared) => {
+      vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+      mockPartialMD5.mockResolvedValue('a'.repeat(32));
+      mockOpen.mockImplementation(async () => ({
+        book: { metadata: { title: '' }, getCover: async () => null },
+        format: 'EPUB',
+      }));
+      const books: Book[] = [];
+      const options = { lookupIndex: buildBookLookupIndex(books) };
+      const results = await Promise.all(
+        ['one.epub', 'two.epub'].map((name) =>
+          service.importBook(
+            privateFile('same', name),
+            books,
+            shared ? options : { lookupIndex: buildBookLookupIndex(books) },
+          ),
+        ),
+      );
+      expect(books).toHaveLength(1);
+      expect(results[0]).toBe(results[1]);
+      const paths = service.getFs().writeFile.mock.calls.map(([path]) => path as string);
+      expect(new Set(paths.filter((path) => path.endsWith('.epub'))).size).toBe(1);
     },
   );
 

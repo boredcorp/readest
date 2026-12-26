@@ -4,6 +4,8 @@ import { Book, BookConfig, BookNote } from '@/types/book';
 import { EnvConfigType } from '@/services/environment';
 import { BookDoc } from '@/libs/document';
 import { useLibraryStore } from './libraryStore';
+import { deviceRemoved } from '@/integrations/learningbored/download-removal';
+import { transferOwner } from '@/integrations/learningbored/transfer-account';
 
 export interface BookData {
   /* Persistent data shared with different views of the same book */
@@ -87,11 +89,15 @@ export const useBookDataStore = create<BookDataState>((set, get) => ({
     // the existing library array — Zustand subscribers see fresh references
     // and the visibleLibrary cache stays in sync via setLibrary's full update.
     const original = library[idx]!;
+    const owner = transferOwner();
+    if (owner !== undefined && (original.deletedAt || deviceRemoved(owner ?? undefined, hash)))
+      return;
     const updatedBook: Book = {
       ...original,
       progress: config.progress,
       updatedAt: Date.now(),
-      downloadedAt: original.downloadedAt || Date.now(),
+      downloadedAt:
+        owner === undefined ? original.downloadedAt || Date.now() : original.downloadedAt,
     };
     const newLibrary = [updatedBook, ...library.slice(0, idx), ...library.slice(idx + 1)];
     setLibrary(newLibrary);

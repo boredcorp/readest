@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { useBooksSync } from '@/app/library/hooks/useBooksSync';
 import { useLibraryStore } from '@/store/libraryStore';
+import { useBookDataStore } from '@/store/bookDataStore';
 import { deleteBook, downloadBook, downloadBookCovers } from '@/services/cloudService';
 import { transferManager as queue } from '@/services/transferManager';
 import { useTransferStore } from '@/store/transferStore';
@@ -255,6 +256,61 @@ describe('private Reader downloads during removal', () => {
       'push',
     );
     expect(useLibraryStore.getState().getBookByHash(book.hash)?.uploadedAt).toBeNull();
+  });
+
+  it('ignores a stale page turn after another tab removes the device copy', async () => {
+    const stale = { ...book, downloadedAt: 1 };
+    useLibraryStore.getState().setLibrary([stale]);
+    await deleteBook(fs, { ...stale }, 'local');
+    const saveBookConfig = vi.fn();
+    const saveConfig = useBookDataStore.getState().saveConfig;
+    await saveConfig(
+      { getAppService: async () => ({ ...app, saveBookConfig }) } as Parameters<
+        typeof saveConfig
+      >[0],
+      olive,
+      {} as Parameters<typeof saveConfig>[2],
+      {} as Parameters<typeof saveConfig>[3],
+    );
+    expect(saveBookConfig).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expect(useLibraryStore.getState().getBookByHash(olive)).toBe(stale);
+  });
+
+  it.each([1, 5, 6])(
+    'honors deletion over newer progress unless imported again (created %s)',
+    async (createdAt) => {
+      syncedBooks = [
+        { ...book, deletedAt: 5, updatedAt: createdAt === 6 ? 11 : 5, uploadedAt: null },
+      ];
+      useLibraryStore
+        .getState()
+        .setLibrary([{ ...book, createdAt, updatedAt: 10, downloadedAt: 6, deletedAt: null }]);
+      renderHook(() => useBooksSync());
+      await vi.waitFor(() => expect(save).toHaveBeenCalled());
+      expect(useLibraryStore.getState().visibleLibrary).toHaveLength(createdAt === 6 ? 1 : 0);
+      expect(webDownload).not.toHaveBeenCalled();
+    },
+  );
+
+  it('accepts a later import without an optional deletedAt field over a stale removal', async () => {
+    syncedBooks = [{ ...book, deletedAt: 4, updatedAt: 9, uploadedAt: null }];
+    useLibraryStore
+      .getState()
+      .setLibrary([{ ...book, createdAt: 6, updatedAt: 6, downloadedAt: 6 }]);
+    renderHook(() => useBooksSync());
+    await vi.waitFor(() => expect(save).toHaveBeenCalled());
+    expect(useLibraryStore.getState().visibleLibrary).toHaveLength(1);
+  });
+
+  it('shows a later backed-up reimport on a previously removed device', async () => {
+    syncedBooks = [{ ...book, createdAt: 6, updatedAt: 6, uploadedAt: 6 }];
+    useLibraryStore
+      .getState()
+      .setLibrary([{ ...book, deletedAt: 4, updatedAt: 9, uploadedAt: null }]);
+    renderHook(() => useBooksSync());
+    await vi.waitFor(() => expect(save).toHaveBeenCalled());
+    expect(useLibraryStore.getState().visibleLibrary).toHaveLength(1);
   });
 
   it('does not import a metadata-only record on another device after cloud removal', async () => {

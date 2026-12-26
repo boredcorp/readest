@@ -90,6 +90,83 @@ describe('Reader browser service upload', () => {
       (JSON.parse(String(mocks.fetch.mock.calls[1]![1].body)) as { uploadId: string }).uploadId,
     ).toBe(firstId);
   });
+  it.each(['create', 'status', 'chunk', 'finalize'])(
+    'retires a deleted attempt at %s and waits for another upload request',
+    async (stage) => {
+      const file = {
+        name: 'fictional.epub',
+        size: 1,
+        type: 'application/epub+zip',
+        slice: () => ({ arrayBuffer: async () => new Uint8Array([5]).buffer }),
+      } as File;
+      const ids: string[] = [];
+      let uploadId = '';
+      mocks.fetch.mockImplementation(async (url: string, init: RequestInit) => {
+        const create = url.endsWith('/upload');
+        if (create) {
+          uploadId = JSON.parse(String(init.body)).uploadId;
+          ids.push(uploadId);
+        }
+        const chunk = url.includes('/chunks/');
+        if (ids.length === 1 && url.endsWith('/finalize')) throw new Error('lost final receipt');
+        const state =
+          ids.length === 3
+            ? 'ready'
+            : ids.length === 1
+              ? 'uploading'
+              : create && stage === 'status'
+                ? 'unknown'
+                : (create && stage !== 'create') || (chunk && stage === 'finalize')
+                  ? 'uploading'
+                  : 'deleted';
+        return {
+          json: async () => ({
+            uploadId,
+            state,
+            chunkSize: 8388608,
+            nextChunkIndex: chunk ? 1 : 0,
+            byteSize: 1,
+          }),
+        };
+      });
+      const send = () => uploadPrivateReaderFile('/api/storage/upload', file);
+      await expect(send()).rejects.toThrow('lost final receipt');
+      await expect(send()).rejects.toThrow(/deleted/i);
+      expect(ids).toEqual([ids[0], ids[0]]);
+      expect(localStorage.length).toBe(0);
+      await send();
+      expect(ids[2]).not.toBe(ids[0]);
+    },
+  );
+  it.each(['unknown', 'cleanup_pending', 'deleted'])(
+    'keeps a newer reservation on late %s',
+    async (state) => {
+      const file = {
+        name: 'fictional.epub',
+        size: 1,
+        slice: () => ({ arrayBuffer: async () => new Uint8Array([5]).buffer }),
+      } as File;
+      let uploadId = '';
+      mocks.fetch.mockImplementation(async (_url: string, init: RequestInit) => {
+        if (init.body) uploadId = JSON.parse(String(init.body)).uploadId;
+        if (state === 'deleted') localStorage.setItem(localStorage.key(0)!, 'newer');
+        return {
+          json: async () => ({
+            uploadId,
+            state,
+            chunkSize: 8388608,
+            nextChunkIndex: 0,
+            byteSize: 1,
+          }),
+        };
+      });
+      await expect(uploadPrivateReaderFile('/api/storage/upload', file)).rejects.toThrow();
+      expect(localStorage.getItem(localStorage.key(0)!)).toBe(
+        state === 'deleted' ? 'newer' : uploadId,
+      );
+    },
+  );
+
   it('uses the validated attempt key only in private beta and preserves upstream projection', () => {
     const row = { file_key: 'owner/book', storage_object_key: 'owner/book_attempt' };
     expect(readerStorageObjectKey(row, 'owner')).toBe('owner/book_attempt');

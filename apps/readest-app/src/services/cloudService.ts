@@ -16,6 +16,7 @@ import {
 import { ClosableFile } from '@/utils/file';
 import { ProgressHandler } from '@/utils/transfer';
 import { requireTransferOwner } from '@/integrations/learningbored/transfer-account';
+import { localBookCopies } from '@/integrations/learningbored/private-book-files';
 import {
   type Download,
   deviceRemoved,
@@ -38,10 +39,9 @@ export async function deleteBook(
   const owner = deleteAction === 'local' ? undefined : requireTransferOwner();
   if (deleteAction === 'local' || deleteAction === 'both') {
     await removeLocalCopies(book.hash, async () => {
-      const localDeleteFps =
-        deleteAction === 'local' && !removal?.removeLocalCover
-          ? [getLocalBookFilename(book)]
-          : [getLocalBookFilename(book), getCoverFilename(book)];
+      const localDeleteFps = await localBookCopies(fs, book);
+      if (deleteAction === 'both' || removal?.removeLocalCover)
+        localDeleteFps.push(getCoverFilename(book));
       for (const fp of localDeleteFps) {
         if (await fs.exists(fp, 'Books')) {
           await fs.removeFile(fp, 'Books');
@@ -92,7 +92,6 @@ export async function uploadFileToCloud(
   temp: boolean = false,
   owner = requireTransferOwner(),
 ): Promise<string | undefined> {
-  console.log('Uploading file:', lfp, 'to', cfp);
   const file = await fs.openFile(lfp, base, cfp);
   try {
     const localFullpath = await resolveFilePath(lfp, base);
@@ -170,7 +169,6 @@ export async function downloadCloudFile(
   owner = requireTransferOwner(),
   download?: Download,
 ): Promise<void> {
-  console.log('Downloading file:', cfp, 'to', lfp);
   const dstPath = `${localBooksDir}/${lfp}`;
   await downloadFile({ appService, cfp, dst: dstPath, onProgress, owner, download });
 }
@@ -215,8 +213,8 @@ export async function downloadBookCovers(
           if (!book.coverDownloadedAt) {
             book.coverDownloadedAt = Date.now();
           }
-        } catch (error) {
-          console.log(`Failed to download cover file for book: '${file.lfp}'`, error);
+        } catch {
+          console.error('Reader cover download failed.');
         }
       }),
     );
@@ -274,10 +272,10 @@ export async function downloadBook(
         );
         bookCoverDownloaded = true;
       }
-    } catch (error) {
+    } catch {
       download?.check();
       // don't throw error here since some books may not have cover images at all
-      console.log(`Failed to download cover file for book: '${book.title}'`, error);
+      console.error('Reader cover download failed.');
     } finally {
       if (needDownCover) {
         completedFiles.count++;

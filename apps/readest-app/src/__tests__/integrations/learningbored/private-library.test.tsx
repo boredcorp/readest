@@ -1,5 +1,6 @@
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Book } from '@/types/book';
 
 type TestSession = { user: { id: string }; access_token: string; refresh_token: string };
 let sessionChanged: (event: string, session: TestSession | null) => void;
@@ -21,6 +22,7 @@ vi.mock('@/utils/ua', () => ({ isSafariBrowser: () => false }));
 vi.mock('@/utils/access', () => ({ getAccessToken: async () => localStorage.getItem('token') }));
 vi.mock('@/services/environment', () => ({ getAPIBaseUrl: () => '/api', isPWA: () => false }));
 vi.mock('@/services/appService', () => ({ BaseAppService: class {} }));
+vi.mock('@/utils/book', () => ({ getLibraryFilename: () => 'library.json' }));
 vi.mock('@/utils/misc', () => ({ getOSPlatform: () => 'macos', isValidURL: () => false }));
 vi.mock('@/utils/file', () => ({ RemoteFile: class {} }));
 vi.mock('@/services/constants', () => ({ LOCAL_BOOKS_SUBDIR: 'Readest/Books' }));
@@ -80,6 +82,91 @@ describe('private web library ownership', () => {
     localStorage.setItem('token', 'fiction-b');
     await expect(client.pushChanges({ books: [{ title: 'Local' }] })).rejects.toThrow();
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it('merges stale snapshots in a single transaction without losing a local import or reviving a removal', async () => {
+    await page();
+    change(session('a'));
+    const { WebAppService } = await import('@/services/webAppService');
+    const app = new WebAppService();
+    const path = 'Readest/Books/library.json';
+    const removed = { hash: 'removed', createdAt: 1, deletedAt: 4, updatedAt: 4 };
+    const local = { hash: 'local', createdAt: 7, updatedAt: 7 };
+    const values = new Map([[path, JSON.stringify([removed, local])]]);
+    const request = <T,>(result: T) => {
+      const req = { result, onsuccess: () => {} };
+      queueMicrotask(() => req.onsuccess());
+      return req;
+    };
+    const tx = {
+      oncomplete: () => {},
+      onabort: () => {},
+      abort: () => tx.onabort(),
+      objectStore: () => ({
+        get: (key: string) => request(values.has(key) ? { content: values.get(key) } : undefined),
+        put: (entry: { path: string; content: string }) => {
+          values.set(entry.path, entry.content);
+          if (entry.path === path) queueMicrotask(() => tx.oncomplete());
+        },
+      }),
+    };
+    const transaction = vi.fn(() => tx);
+    vi.stubGlobal('indexedDB', { open: () => request({ transaction, close: vi.fn() }) });
+    const stale = {
+      hash: 'removed',
+      createdAt: 1,
+      updatedAt: 9,
+      deletedAt: null,
+      coverImageUrl: 'blob:temp',
+    };
+    await app.saveLibraryBooks([stale as Book]);
+    expect(transaction).toHaveBeenCalledExactlyOnceWith('files', 'readwrite');
+    expect(JSON.parse(values.get(path)!)).toEqual([removed, local]);
+    expect(values.get(path + '.bak')).toBe(values.get(path));
+    await app.saveLibraryBooks([{ ...stale, createdAt: 10, updatedAt: 10 } as Book]);
+    expect(JSON.parse(values.get(path)!)[0]).toMatchObject({ createdAt: 10, deletedAt: null });
+    expect(values.get(path)).not.toContain('blob:temp');
+    values.set(path, 'corrupt');
+    await app.saveLibraryBooks([removed as Book]);
+    expect(JSON.parse(values.get(path)!)[0]).toMatchObject({ createdAt: 10, deletedAt: null });
+    expect(JSON.parse(values.get(path)!)[1]).toEqual(local);
+    values.set(path, 'corrupt');
+    values.set(path + '.bak', 'corrupt');
+    await expect(app.saveLibraryBooks([])).rejects.toThrow('Could not save');
+    expect(values.get(path)).toBe('corrupt');
+  });
+
+  it('enumerates only file keys in the active book directory when checking for aliases', async () => {
+    const { fs } = await page();
+    change(session('a'));
+    const prefix = 'Readest/Books/test-hash/';
+    const range = { lower: prefix, upper: prefix + '\uffff' };
+    const bound = vi.fn(() => range);
+    vi.stubGlobal('IDBKeyRange', { bound });
+    const getAllKeys = vi.fn(() => {
+      const request = {
+        result: [prefix + 'first.epub', prefix + 'second.epub'],
+        onsuccess: () => {},
+      };
+      queueMicrotask(() => request.onsuccess());
+      return request;
+    });
+    vi.stubGlobal('indexedDB', {
+      open: () => {
+        const request = {
+          result: { transaction: () => ({ objectStore: () => ({ getAllKeys }) }) },
+          onsuccess: () => {},
+        };
+        queueMicrotask(() => request.onsuccess());
+        return request;
+      },
+    });
+    await expect(fs.listFileNames!('test-hash', 'Books')).resolves.toEqual([
+      'first.epub',
+      'second.epub',
+    ]);
+    expect(bound).toHaveBeenCalledWith(prefix, prefix + '\uffff');
+    expect(getAllKeys).toHaveBeenCalledWith(range);
   });
 
   it('keeps identical books, configurations and resolved download paths separate across page loads', async () => {

@@ -86,8 +86,8 @@ export const CommandPaletteProvider: React.FC<CommandPaletteProviderProps> = ({ 
 
   const toggleAutoUpload = useCallback(() => {
     const newValue = !settings.autoUpload;
-    saveSysSettings(envConfig, 'autoUpload', newValue);
-  }, [envConfig, settings.autoUpload]);
+    saveSysSettings(envConfig, 'autoUpload', newValue, _);
+  }, [envConfig, settings.autoUpload, _]);
 
   const reloadPage = useCallback(() => {
     window.location.reload();
