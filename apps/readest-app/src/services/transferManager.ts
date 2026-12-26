@@ -390,9 +390,9 @@ class TransferManager {
         await this.appService.downloadBook(book, false, false, progressHandler);
         book.downloadedAt = Date.now();
       } else if (owner && transfer.type === 'delete') {
-        let remaining: CloudPart[] =
-          transfer.remaining ??
-          (book.uploadedAt || this.uncertainUploads.has(book.hash) ? ['book', 'cover'] : []);
+        // Only a receipt can settle an object. Inventory changes and partial
+        // uploads can leave a cover behind with no book upload timestamp.
+        let remaining: CloudPart[] = transfer.remaining ?? ['book', 'cover'];
         // Repeat the local removal after any in-flight download has settled.
         await this.appService.deleteBook(book, book.deletedAt ? 'both' : 'cloud', {
           remaining,

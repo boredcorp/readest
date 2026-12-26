@@ -116,6 +116,8 @@ describe('private Reader book removal', () => {
     queue.pauseQueue();
     queue.queueAutoUpload(book, owner, (key) => key);
     queue.queueDownload(book, 10, owner);
+    // Neither an unstarted copy nor a cleared marker proves prior objects are absent.
+    send.mockResolvedValueOnce(missing()).mockResolvedValueOnce(missing());
     book.deletedAt = 4;
     const id = queue.queueDelete(book, 1, false, owner)!;
     expect(transfers()[id]?.status).toBe('pending');
@@ -126,9 +128,19 @@ describe('private Reader book removal', () => {
     queue.retryAllFailed();
     expect(upload).not.toHaveBeenCalled();
     expect(download).not.toHaveBeenCalled();
-    expect(send).not.toHaveBeenCalled();
+    expect(send.mock.calls.map(([, options]) => options?.method)).toEqual(['DELETE', 'DELETE']);
+    expect(paths()).toEqual(['book.epub', 'cover.png']);
     expect(book.deletedAt).toBe(4);
     expect(book.uploadedAt).toBeNull();
+  });
+
+  it('checks both private objects when an earlier inventory change cleared the upload marker', async () => {
+    book.uploadedAt = null;
+    book.deletedAt = 4;
+    send.mockResolvedValueOnce(missing()).mockResolvedValueOnce(deleted());
+    const id = queue.queueDelete(book, 1, false, owner)!;
+    await vi.waitFor(() => expect(transfers()[id]?.status).toBe('completed'));
+    expect(paths()).toEqual(['book.epub', 'cover.png']);
   });
 
   it('refuses to upload a cover alone or to resurrect a deleted book', async () => {

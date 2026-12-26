@@ -3,12 +3,22 @@ import { describe, expect, it } from 'vitest';
 import {
   buildReaderPermanentStorageKey,
   encodeReaderPermanentStorageName,
+  readerPermanentFileName,
 } from '@/integrations/learningbored/permanent-storage-key';
 
 const userId = '11111111-1111-4111-8111-111111111111';
 const bookHash = '0123456789abcdef0123456789abcdef';
 
 describe('LearningBored permanent Reader storage keys', () => {
+  it('only reads the UTF-8 leaf from a canonical key for the current owner', () => {
+    const key = buildReaderPermanentStorageKey(userId, 'Readest/Books/Café.epub');
+    expect(readerPermanentFileName(userId, key)).toBe('Café.epub');
+    expect(readerPermanentFileName('21111111-1111-4111-8111-111111111111', key)).toBeNull();
+    expect(readerPermanentFileName(userId, key + '=')).toBeNull();
+    expect(readerPermanentFileName(userId, userId + '/_w')).toBeNull();
+    expect(readerPermanentFileName(userId, userId + '/' + btoa('other/book.epub'))).toBeNull();
+  });
+
   it('uses one opaque base64url segment beneath the canonical owner prefix', () => {
     const relativePath = 'Readest/Books/Fictional apparatus ?#% å.epub';
     const key = buildReaderPermanentStorageKey(userId.toUpperCase(), relativePath);

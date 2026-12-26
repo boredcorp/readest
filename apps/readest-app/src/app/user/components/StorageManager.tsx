@@ -8,6 +8,7 @@ import { useLibraryStore } from '@/store/libraryStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useLibrary } from '@/hooks/useLibrary';
 import { useStorageOwner, useStorageOwnerCheck } from '@/integrations/learningbored/storage-owner';
+import { readerPermanentFileName } from '@/integrations/learningbored/permanent-storage-key';
 import {
   listFiles,
   getStorageStats,
@@ -114,6 +115,7 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
   }, [files]);
 
   const getFileName = (fileKey: string): string => {
+    if (owner) return readerPermanentFileName(owner, fileKey) ?? fileKey;
     const parts = fileKey.split('/');
     return parts[parts.length - 1] || fileKey;
   };
@@ -200,7 +202,14 @@ const StorageInventory = ({ owner }: { owner: string | undefined }) => {
       if (removed.size) {
         // A failed book deletion or removing only a cover leaves the book available.
         const hashes = new Set(
-          files.filter((f) => removed.has(f.file_key) && !isCoverFile(f)).map((f) => f.book_hash),
+          files
+            .filter(
+              (f) =>
+                removed.has(f.file_key) &&
+                (!owner || readerPermanentFileName(owner, f.file_key) !== null) &&
+                !isCoverFile(f),
+            )
+            .map((f) => f.book_hash),
         );
         if (hashes.size) {
           const { library, setLibrary } = useLibraryStore.getState();

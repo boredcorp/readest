@@ -70,3 +70,23 @@ export function buildReaderPermanentStorageKey(userId: string, relativePath: str
   }
   return fileKey;
 }
+
+// Use the original key for storage operations. Decode only canonical keys
+// belonging to this inventory, for presentation and book/cover classification.
+export function readerPermanentFileName(owner: string, key: string): string | null {
+  if (key.length > MAX_READER_FILE_KEY_BYTES || !key.startsWith(owner.toLowerCase() + '/')) {
+    return null;
+  }
+  try {
+    const encoded = key
+      .slice(owner.length + 1)
+      .replaceAll('-', '+')
+      .replaceAll('_', '/');
+    const bytes = Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
+    const path = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    if (buildReaderPermanentStorageKey(owner, path) !== key) return null;
+    return path.slice(path.lastIndexOf('/') + 1);
+  } catch {
+    return null;
+  }
+}

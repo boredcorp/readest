@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import StorageManager from '@/app/user/components/StorageManager';
+import { buildReaderPermanentStorageKey } from '@/integrations/learningbored/permanent-storage-key';
 import { updateTransferSession } from '@/integrations/learningbored/transfer-account';
 import { getStorageStats, listFiles, purgeFiles } from '@/libs/storage';
 import { eventDispatcher } from '@/utils/event';
@@ -181,6 +182,34 @@ describe('private Reader cloud inventory', () => {
     );
     expect(eventDispatcher.dispatch).toHaveBeenCalledTimes(1);
     expect(listFiles).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows the original title and keeps the book uploaded after purging only an encoded cover', async () => {
+    const owner = '11111111-1111-4111-8111-111111111111';
+    authenticate(owner);
+    const hash = 'a'.repeat(32);
+    state.library = [{ hash, uploadedAt: 1 }];
+    const path = 'Readest/Books/' + hash + '/';
+    const cover = buildReaderPermanentStorageKey(owner, path + 'cover.png');
+    const book = buildReaderPermanentStorageKey(owner, path + 'Café.epub');
+    const response = inventory(cover);
+    response.files.push(...inventory(book).files);
+    for (const file of response.files) file.book_hash = hash;
+    vi.mocked(listFiles).mockResolvedValueOnce(response);
+    vi.mocked(purgeFiles).mockResolvedValueOnce({
+      success: [cover],
+      failed: [{ fileKey: book, error: 'Unavailable' }],
+      deletedCount: 1,
+      failedCount: 1,
+    });
+    render(<StorageManager />);
+    await screen.findByText('Café.epub');
+    fireEvent.click(screen.getByLabelText('Select all files'));
+    fireEvent.click(screen.getByText('Delete Selected'));
+    fireEvent.click(screen.getByText('Confirm'));
+    await waitFor(() => expect(listFiles).toHaveBeenCalledTimes(2));
+    expect(purgeFiles).toHaveBeenCalledWith([cover, book], true, owner);
+    expect(state.saveLibraryBooks).not.toHaveBeenCalled();
   });
 
   it('keeps the book uploaded when only its cover was deleted', async () => {
