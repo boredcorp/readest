@@ -6,6 +6,7 @@ import { useEffect, Suspense } from 'react';
 import { useRouter } from 'next/navigation';
 
 import { useEnv } from '@/context/EnvContext';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import { useTheme } from '@/hooks/useTheme';
 import { useLibrary } from '@/hooks/useLibrary';
 import { useThemeStore } from '@/store/themeStore';
@@ -176,9 +177,13 @@ const Reader: React.FC<{ ids?: string }> = ({ ids }) => {
         <AboutWindow />
         <KeyboardShortcutsHelp />
         <UpdaterWindow />
-        <KOSyncSettingsWindow />
-        <ReadwiseSettingsWindow />
-        <HardcoverSettingsWindow />
+        {getLearningBoredPrivateBetaPolicy().allowExternalSync && (
+          <>
+            <KOSyncSettingsWindow />
+            <ReadwiseSettingsWindow />
+            <HardcoverSettingsWindow />
+          </>
+        )}
         <ProofreadRulesManager />
         <Toast />
       </Suspense>

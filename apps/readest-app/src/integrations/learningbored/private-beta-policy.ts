@@ -11,6 +11,7 @@ export interface LearningBoredPrivateBetaEnvironment {
 export interface LearningBoredPrivateBetaPolicy {
   active: boolean;
   allowExternalLookups: boolean;
+  allowExternalSync: boolean;
   allowReadAloud: boolean;
   allowTelemetry: boolean;
   allowSignUpLinks: boolean;
@@ -45,6 +46,7 @@ export function getLearningBoredPrivateBetaPolicy(
   return {
     active,
     allowExternalLookups: !active,
+    allowExternalSync: !active,
     // Both Edge and the browser's default speech voice can send book text off device.
     allowReadAloud: !active,
     allowTelemetry: !active,
@@ -53,6 +55,12 @@ export function getLearningBoredPrivateBetaPolicy(
     allowPayments: !active,
     allowSelfServiceAccountDeletion: !active,
   };
+}
+
+// Device settings can contain a previous account's sync credentials.
+export function requireExternalSync(): void {
+  if (!getLearningBoredPrivateBetaPolicy().allowExternalSync)
+    throw new Error(LEARNINGBORED_PRIVATE_BETA_DISABLED_MESSAGE);
 }
 
 // Saved quick actions can outlive the build that offered them.
