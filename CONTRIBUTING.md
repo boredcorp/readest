@@ -18,7 +18,7 @@ the current Rust and platform prerequisites.
 
 Basically you need to install or update the following development tools:
 
-- **Node.js 24.22.3** and **pnpm 11.28.13** through Corepack for Next.js development
+- **Node.js 24.24.0** and **pnpm 11.28.13** through Corepack for Next.js development
 - **Rust** and **Cargo** for Tauri development
 
 ```bash

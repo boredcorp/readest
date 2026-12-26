@@ -85,7 +85,7 @@ allowBuilds:
   sharp: true
   workerd: true
 
-nodeVersion: 24.22.3
+nodeVersion: 24.24.0
 engineStrict: true
 minimumReleaseAge: 1440
 minimumReleaseAgeStrict: true
