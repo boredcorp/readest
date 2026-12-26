@@ -13,6 +13,10 @@ import { downloadFile } from '@/libs/storage';
 import { Toast } from '@/components/Toast';
 import { useThemeStore } from '@/store/themeStore';
 import { useTranslation } from '@/hooks/useTranslation';
+import {
+  getLearningBoredPrivateBetaPolicy,
+  LEARNINGBORED_PRIVATE_BETA_DISABLED_MESSAGE,
+} from '@/integrations/learningbored/private-beta-policy';
 import { confirmLearningBoredImport } from '@/integrations/learningbored/presentation/import-privacy';
 import { useLibraryStore } from '@/store/libraryStore';
 import { useSettingsStore } from '@/store/settingsStore';
@@ -64,6 +68,19 @@ interface HistoryEntry {
 }
 
 export default function BrowserPage() {
+  const _ = useTranslation();
+  if (!getLearningBoredPrivateBetaPolicy().allowExternalSync) {
+    return (
+      <main>
+        <p>{_(LEARNINGBORED_PRIVATE_BETA_DISABLED_MESSAGE)}</p>
+        <a href='/library'>{_('Go to Library')}</a>
+      </main>
+    );
+  }
+  return <CatalogBrowser />;
+}
+
+function CatalogBrowser() {
   const _ = useTranslation();
   const router = useRouter();
   const { appService } = useEnv();

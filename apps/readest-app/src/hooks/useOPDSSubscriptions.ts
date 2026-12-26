@@ -4,6 +4,7 @@ import { useEnv } from '@/context/EnvContext';
 import { useLibraryStore } from '@/store/libraryStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useTranslation } from '@/hooks/useTranslation';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import { syncSubscribedCatalogs } from '@/services/opds';
 import { AUTO_CHECK_INTERVAL_MS } from '@/services/opds/types';
 import { transferManager } from '@/services/transferManager';
@@ -15,10 +16,11 @@ export function useOPDSSubscriptions() {
   const { user } = useAuth();
   const { libraryLoaded } = useLibraryStore();
   const isSyncingRef = useRef(false);
+  const { allowExternalSync } = getLearningBoredPrivateBetaPolicy();
 
   const checkOPDSSubscriptions = useCallback(
     async (verbose = false) => {
-      if (!appService || !libraryLoaded) return;
+      if (!allowExternalSync || !appService || !libraryLoaded) return;
       if (isSyncingRef.current) return;
 
       const { settings } = useSettingsStore.getState();
@@ -85,7 +87,7 @@ export function useOPDSSubscriptions() {
         eventDispatcher.dispatch('opds-sync-complete');
       }
     },
-    [_, appService, libraryLoaded, user],
+    [_, allowExternalSync, appService, libraryLoaded, user],
   );
 
   // Auto-trigger on startup after library is loaded
@@ -98,22 +100,23 @@ export function useOPDSSubscriptions() {
   // on a catalog and we want to sync immediately rather than wait for the
   // next app launch).
   useEffect(() => {
+    if (!allowExternalSync) return;
     const handler = () => checkOPDSSubscriptions(true);
     eventDispatcher.on('check-opds-subscriptions', handler);
     return () => eventDispatcher.off('check-opds-subscriptions', handler);
-  }, [checkOPDSSubscriptions]);
+  }, [allowExternalSync, checkOPDSSubscriptions]);
 
   // Periodic background check. Silent (no toasts) so it doesn't surprise the
   // user with notifications every 5 minutes; new books just appear in the
   // library when they finish downloading. The function is a no-op when no
   // catalogs have autoDownload enabled, so the timer is cheap.
   useEffect(() => {
-    if (!libraryLoaded) return;
+    if (!allowExternalSync || !libraryLoaded) return;
     const intervalId = setInterval(() => {
       checkOPDSSubscriptions(false);
     }, AUTO_CHECK_INTERVAL_MS);
     return () => clearInterval(intervalId);
-  }, [libraryLoaded, checkOPDSSubscriptions]);
+  }, [allowExternalSync, libraryLoaded, checkOPDSSubscriptions]);
 
   return { checkOPDSSubscriptions };
 }

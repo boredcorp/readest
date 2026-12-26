@@ -3,6 +3,7 @@ import { MdRssFeed } from 'react-icons/md';
 import { IoFileTray } from 'react-icons/io5';
 import { useEnv } from '@/context/EnvContext';
 import { useTranslation } from '@/hooks/useTranslation';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import MenuItem from '@/components/MenuItem';
 import Menu from '@/components/Menu';
 
@@ -54,11 +55,13 @@ const ImportMenu: React.FC<ImportMenuProps> = ({
           onClick={handleImportFromDirectory}
         />
       )}
-      <MenuItem
-        label={appService?.isOnlineCatalogsAccessible ? _('Online Library') : _('OPDS Catalogs')}
-        Icon={<MdRssFeed className='h-5 w-5' />}
-        onClick={handleOpenCatalogManager}
-      />
+      {getLearningBoredPrivateBetaPolicy().allowExternalSync && (
+        <MenuItem
+          label={appService?.isOnlineCatalogsAccessible ? _('Online Library') : _('OPDS Catalogs')}
+          Icon={<MdRssFeed className='h-5 w-5' />}
+          onClick={handleOpenCatalogManager}
+        />
+      )}
     </Menu>
   );
 };

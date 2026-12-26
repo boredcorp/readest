@@ -33,7 +33,32 @@ describe('opdsReq', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
+
+  it('refuses to serialize a catalog credential into a private-beta proxy URL', () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    expect(() => getProxiedURL('https://catalog.example.test/feed', 'fictional')).toThrow(
+      /unavailable/,
+    );
+  });
+
+  it.each([true, false])(
+    'blocks OPDS before issuing any request in private beta (proxy=%s)',
+    async (proxy) => {
+      vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+      const fetcher = vi.fn().mockResolvedValue(new Response());
+      vi.stubGlobal('fetch', fetcher);
+      const { fetchWithAuth, probeAuth } = await import('@/app/opds/utils/opdsReq');
+      const url = 'https://catalog.example.test/feed';
+      await expect(probeAuth(url, 'fictional', 'example', proxy)).rejects.toThrow(/unavailable/);
+      await expect(fetchWithAuth(url, 'fictional', 'example', proxy)).rejects.toThrow(
+        /unavailable/,
+      );
+      expect(fetcher).not.toHaveBeenCalled();
+    },
+  );
 
   describe('needsProxy', () => {
     it('should return true for HTTP URLs on web platform', () => {

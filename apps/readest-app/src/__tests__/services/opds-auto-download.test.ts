@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { OPDSCatalog } from '@/types/opds';
 import type { AppService } from '@/types/system';
 import type { OPDSSubscriptionState, PendingItem } from '@/services/opds/types';
@@ -77,6 +77,24 @@ describe('OPDS auto-download orchestrator', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     appService = createMockAppService();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('leaves restored catalogs and retries untouched during private beta', async () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    const result = await syncSubscribedCatalogs(
+      [{ id: 'cat-1', name: 'Fictional', url: 'https://catalog.example.test', autoDownload: true }],
+      appService,
+      [],
+    );
+    expect(result).toEqual({ newBooks: [], totalNewBooks: 0, errors: [] });
+    expect(loadSubscriptionState).not.toHaveBeenCalled();
+    expect(checkFeedForNewItems).not.toHaveBeenCalled();
+    expect(downloadFile).not.toHaveBeenCalled();
+    expect(appService.importBook).not.toHaveBeenCalled();
   });
 
   it('skips catalogs without autoDownload enabled', async () => {

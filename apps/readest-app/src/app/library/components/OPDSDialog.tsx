@@ -2,6 +2,7 @@ import { clsx } from 'clsx';
 import { useEnv } from '@/context/EnvContext';
 import { CatalogManager } from '@/app/opds/components/CatalogManager';
 import { useTranslation } from '@/hooks/useTranslation';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import Dialog from '@/components/Dialog';
 
 interface CatalogDialogProps {
@@ -11,6 +12,8 @@ interface CatalogDialogProps {
 export function CatalogDialog({ onClose }: CatalogDialogProps) {
   const _ = useTranslation();
   const { appService } = useEnv();
+  // A restored /library?opds=true URL can request the dialog without opening the menu.
+  if (!getLearningBoredPrivateBetaPolicy().allowExternalSync) return null;
   return (
     <Dialog
       isOpen={true}

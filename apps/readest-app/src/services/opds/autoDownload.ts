@@ -2,6 +2,7 @@ import type { Book } from '@/types/book';
 import type { AppService } from '@/types/system';
 import type { OPDSCatalog } from '@/types/opds';
 import { downloadFile } from '@/libs/storage';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import { getFileExtFromMimeType } from '@/libs/document';
 import { needsProxy, getProxiedURL, probeAuth, probeFilename } from '@/app/opds/utils/opdsReq';
 import { resolveURL, parseMediaType, getFileExtFromPath } from '@/app/opds/utils/opdsUtils';
@@ -229,7 +230,10 @@ export async function syncSubscribedCatalogs(
   appService: AppService,
   books: Book[],
 ): Promise<SyncResult> {
-  const eligible = catalogs.filter((c) => c.autoDownload && !c.disabled);
+  // Catalog credentials and failed-download records belong to the device, not a Reader session.
+  const eligible = getLearningBoredPrivateBetaPolicy().allowExternalSync
+    ? catalogs.filter((c) => c.autoDownload && !c.disabled)
+    : [];
   if (eligible.length === 0) {
     return { newBooks: [], totalNewBooks: 0, errors: [] };
   }
