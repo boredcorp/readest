@@ -7,6 +7,7 @@ import { PiSpeakerHigh, PiSun, PiMoon } from 'react-icons/pi';
 import { TbSunMoon } from 'react-icons/tb';
 import { MdRefresh } from 'react-icons/md';
 import { IconType } from 'react-icons';
+import { isTauriAppPlatform } from '@/services/environment';
 import { stubTranslation as _ } from '@/utils/misc';
 
 export type CommandCategory = 'settings' | 'actions' | 'navigation';
@@ -485,6 +486,7 @@ const controlPanelItems = [
     labelKey: _('Allow JavaScript'),
     keywords: ['javascript', 'js', 'script', 'security', 'allow'],
     section: 'Security',
+    isAvailable: isTauriAppPlatform,
   },
 ];
 
@@ -625,6 +627,7 @@ export const buildCommandRegistry = (options: CommandRegistryOptions): CommandIt
 
   // add control panel items
   for (const def of controlPanelItems) {
+    if (def.isAvailable && !def.isAvailable()) continue;
     items.push(createSettingsItem(def, 'Control', 'Behavior'));
   }
 
