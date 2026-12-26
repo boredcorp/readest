@@ -1,0 +1,188 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { AppService } from '@/types/system';
+import type { Book } from '@/types/book';
+import { createBackupZip, restoreFromBackupZip } from '@/services/backupService';
+import { removeLocalCopies } from '@/integrations/learningbored/download-removal';
+import { reserveRemoval } from '@/integrations/learningbored/removal-journal';
+import { updateTransferSession } from '@/integrations/learningbored/transfer-account';
+
+vi.mock('@/utils/zip', () => ({ configureZip: vi.fn() }));
+vi.mock('@zip.js/zip.js', () => ({
+  BlobWriter: class {
+    getData() {
+      return { arrayBuffer: async () => new ArrayBuffer(0) };
+    }
+  },
+  ZipWriter: class {
+    add() {}
+    close() {}
+  },
+  Uint8ArrayReader: class {},
+  BlobReader: class {},
+  Uint8ArrayWriter: class {},
+  ZipReader: class {
+    getEntries() {
+      return entries;
+    }
+    close() {}
+  },
+}));
+
+const entries: { filename: string; getData: () => Promise<Uint8Array> }[] = [];
+const entry = (filename: string, value: string) => ({
+  filename,
+  getData: vi.fn(async () => new TextEncoder().encode(value)),
+});
+const book = (id: string): Book => ({
+  hash: id.repeat(32),
+  title: 'The Moon',
+  author: 'A. Writer',
+  format: 'EPUB',
+  createdAt: 1,
+  updatedAt: 2,
+});
+function fixture(library: Book[], backup: Book[], files = backup) {
+  entries.push(entry('library.json', JSON.stringify(backup)));
+  for (const { hash } of files) {
+    for (const name of ['The Moon.epub', 'cover.png', 'config.json']) {
+      entries.push(entry(hash + '/' + name, '{}'));
+    }
+  }
+  const service = {
+    loadLibraryBooks: vi.fn(async () => library),
+    saveLibraryBooks: vi.fn(),
+    exists: vi.fn(async () => false),
+    createDir: vi.fn(),
+    readFile: vi.fn(async () => '{}'),
+    writeFile: vi.fn(),
+    importBook: vi.fn(),
+    resolveFilePath: vi.fn(),
+  };
+  return {
+    service,
+    restore: () => restoreFromBackupZip(service as unknown as AppService, new Blob()),
+  };
+}
+
+beforeEach(() => {
+  vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+  const session = { user: { id: 'tester' }, access_token: 'fixture' };
+  localStorage.setItem('user', JSON.stringify(session.user));
+  localStorage.setItem('token', session.access_token);
+  updateTransferSession(session);
+});
+
+afterEach(() => {
+  entries.length = 0;
+  updateTransferSession(null);
+  localStorage.clear();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+it('skips removed books before restoring files and counts only usable additions and updates', async () => {
+  const deleted = { ...book('a'), deletedAt: 10, updatedAt: 10 };
+  const pending = book('b');
+  const local = book('c');
+  const unchanged = [deleted, pending, local];
+  const library = [...unchanged, book('d')];
+  const before = structuredClone(unchanged);
+  const old = { ...book('f'), deletedAt: 4 };
+  const { service, restore } = fixture(library, [
+    book('a'),
+    pending,
+    local,
+    book('d'),
+    book('e'),
+    old,
+  ]);
+  reserveRemoval('tester', pending, true, 1, false);
+  await removeLocalCopies(local.hash, async () => {});
+
+  expect(await restore()).toMatchObject({ booksAdded: 1, booksUpdated: 1, booksSkipped: 4 });
+  expect(unchanged).toEqual(before);
+  expect(library.map((b) => b.hash)).toEqual(['a', 'b', 'c', 'd', 'e'].map((id) => id.repeat(32)));
+  expect(service.writeFile).toHaveBeenCalledTimes(6);
+  for (const file of entries.slice(1)) {
+    if (!/^[de]/u.test(file.filename)) expect(file.getData).not.toHaveBeenCalled();
+  }
+});
+
+it('does not extract private unlisted directories or retry them as explicit imports', async () => {
+  const pending = book('a');
+  reserveRemoval('tester', pending, true, 1, false);
+  const { service, restore } = fixture([], [], [pending, book('b')]);
+  expect(await restore()).toMatchObject({ booksAdded: 0, booksUpdated: 0, booksSkipped: 2 });
+  expect(service.writeFile).not.toHaveBeenCalled();
+  expect(service.importBook).not.toHaveBeenCalled();
+  expect(service.saveLibraryBooks).not.toHaveBeenCalled();
+});
+
+it('keeps current lifetimes and cloud markers instead of taking them from the archive', async () => {
+  const active = { ...book('a'), createdAt: 12, updatedAt: 13, uploadedAt: null };
+  const cloud = { ...book('b'), uploadedAt: 7 };
+  const library: Book[] = [active, cloud];
+  const { restore } = fixture(library, [
+    { ...book('a'), updatedAt: 24, uploadedAt: 16 },
+    { ...book('b'), updatedAt: 24, uploadedAt: null },
+    { ...book('c'), uploadedAt: 19 },
+  ]);
+  expect(await restore()).toMatchObject({ booksUpdated: 2, booksAdded: 1 });
+  expect(active.createdAt).toBe(12);
+  expect(library.map((b) => b.uploadedAt)).toEqual([null, 7, null]);
+});
+
+it('respects an explicit device removal when signed out without access to owner markers', async () => {
+  updateTransferSession(null);
+  const active = { ...book('a'), downloadedAt: null };
+  const { service, restore } = fixture([active], [book('a')]);
+  expect(await restore()).toMatchObject({ booksSkipped: 1, booksUpdated: 0 });
+  expect(service.writeFile).not.toHaveBeenCalled();
+  expect(service.saveLibraryBooks).not.toHaveBeenCalled();
+});
+
+it('stops private restore before writing when the original account changes', async () => {
+  const active = book('a');
+  const { service, restore } = fixture([active], [active]);
+  entries[1]!.getData = async () => {
+    updateTransferSession(null);
+    return new Uint8Array();
+  };
+  await expect(restore()).rejects.toThrow();
+  expect(service.writeFile).not.toHaveBeenCalled();
+  expect(service.saveLibraryBooks).not.toHaveBeenCalled();
+});
+
+it('does not log private names or filesystem errors when a backup file is unavailable', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const service = {
+    loadLibraryBooks: vi.fn(async () => []),
+    resolveFilePath: vi.fn(),
+    readDirectory: vi.fn(async () => [{ path: 'Hidden.epub', size: 12 }]),
+    readFile: vi.fn().mockRejectedValue(new Error('private data')),
+  };
+  await createBackupZip(service as unknown as AppService);
+  expect(warn).toHaveBeenCalledWith('Skipping an unreadable backup file.');
+  expect(warn).toHaveBeenCalledOnce();
+});
+
+it('rechecks device removal after reading an archive entry', async () => {
+  const active = book('a');
+  const { service, restore } = fixture([active], [active]);
+  entries[1]!.getData = async () => {
+    await removeLocalCopies(active.hash, async () => {});
+    return new Uint8Array();
+  };
+  await expect(restore()).rejects.toThrow();
+  expect(service.writeFile).not.toHaveBeenCalled();
+});
+
+it('preserves ordinary Reader restore semantics outside the private profile', async () => {
+  updateTransferSession(null);
+  vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', undefined);
+  vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_ENABLED', undefined);
+  const removed = { ...book('a'), deletedAt: 8 };
+  const { restore } = fixture([removed], [book('a')]);
+  expect(await restore()).toMatchObject({ booksUpdated: 1, booksAdded: 0 });
+  expect(removed.deletedAt).toBeNull();
+});

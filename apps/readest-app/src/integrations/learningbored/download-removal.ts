@@ -59,7 +59,11 @@ function release(hash: string, state: Activity) {
   if (!state.downloads && !state.removals) active.delete(hash);
 }
 
-export function trackDownload(book: Book, owner: string | undefined) {
+export function trackDownload(
+  book: Pick<Book, 'hash' | 'deletedAt'>,
+  owner: string | undefined,
+  signal?: AbortSignal,
+) {
   if (!owner) return;
   const state = activity(book.hash);
   const key = deviceKey(owner, book.hash);
@@ -68,6 +72,7 @@ export function trackDownload(book: Book, owner: string | undefined) {
   state.downloads++;
   return {
     key,
+    signal,
     removedDuringWrite() {
       return (
         transferOwner() === owner &&
@@ -76,6 +81,7 @@ export function trackDownload(book: Book, owner: string | undefined) {
       );
     },
     check() {
+      signal?.throwIfAborted();
       requireTransferOwner(owner);
       if (
         book.deletedAt ||

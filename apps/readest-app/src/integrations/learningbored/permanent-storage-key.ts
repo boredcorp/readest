@@ -71,6 +71,16 @@ export function buildReaderPermanentStorageKey(userId: string, relativePath: str
   return fileKey;
 }
 
+// Only complete base64 digits of the ASCII directory are independent of the filename.
+// Always decode and verify the actual hash before acting on a candidate.
+export function readerBookFilePrefix(owner: string, hash: string): string {
+  if (!CANONICAL_SUPABASE_SUBJECT.test(owner) || !READER_BOOK_HASH.test(hash)) {
+    throw new Error('Invalid Reader book directory.');
+  }
+  const directory = `${READER_CLOUD_BOOK_PREFIX}${hash}/`;
+  return `${owner.toLowerCase()}/${bytesToBase64Url(directory).slice(0, Math.floor((directory.length * 8) / 6))}`;
+}
+
 // Use the original key for storage operations. Decode only canonical keys
 // belonging to this inventory, for presentation and book/cover classification.
 export function readerPermanentFile(owner: string, key: string) {

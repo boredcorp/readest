@@ -14,6 +14,8 @@ import {
 } from 'react-icons/md';
 import { useTransferQueue } from '@/hooks/useTransferQueue';
 import { isUnfinishedRemoval } from '@/integrations/learningbored/cloud-deletion';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
+import { canRetryInBulk } from '@/integrations/learningbored/transfer-account';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useResponsiveSize } from '@/hooks/useResponsiveSize';
 import { useKeyDownActions } from '@/hooks/useKeyDownActions';
@@ -90,6 +92,18 @@ const TransferItemRow: React.FC<{
     delete: _('Deleted'),
   };
 
+  const cancelledLabel = () => {
+    if (transfer.startedAt && getLearningBoredPrivateBetaPolicy().active) {
+      if (transfer.type === 'upload')
+        return _(
+          'Upload stopped. Parts already sent may remain in the cloud. Choose Retry to finish uploading or contact support if removal is pending.',
+        );
+      if (transfer.type === 'download')
+        return _('Download stopped. Files already saved may remain on this device.');
+    }
+    return _('Cancelled');
+  };
+
   return (
     <div className='hover:bg-base-200 flex items-center gap-3 rounded-lg p-3'>
       <StatusIcon status={transfer.status} type={transfer.type} size={iconSize} />
@@ -109,7 +123,7 @@ const TransferItemRow: React.FC<{
             <span className='text-error'>{transfer.error || _('Failed')}</span>
           )}
           {transfer.status === 'completed' && (completedLabel[transfer.type] || _('Completed'))}
-          {transfer.status === 'cancelled' && _('Cancelled')}
+          {transfer.status === 'cancelled' && cancelledLabel()}
           {' · '}
           {formatDateTime(transfer.completedAt || transfer.startedAt || transfer.createdAt)}
         </div>
@@ -332,10 +346,12 @@ const TransferQueuePanel: React.FC = () => {
 
         {/* Footer actions */}
         <div className='border-base-300 flex flex-wrap items-center justify-evenly gap-2 border-t p-4'>
-          {stats.failed > 0 && (
+          {transfers.some(canRetryInBulk) && (
             <button onClick={retryAllFailed} className='btn btn-ghost btn-sm gap-1'>
               <MdRefresh size={iconSize - 2} />
-              {_('Retry All')}
+              {getLearningBoredPrivateBetaPolicy().active
+                ? _('Retry failed transfers')
+                : _('Retry All')}
             </button>
           )}
           {stats.completed > 0 && (

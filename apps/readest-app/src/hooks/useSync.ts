@@ -184,7 +184,8 @@ export function useSync(bookKey?: string) {
       if (op === 'pull' || op === 'both') {
         return await pullChanges(
           'books',
-          since ?? lastSyncedAtBooks + 1,
+          // The server compares strictly greater than this cursor. A deletion can be just 1 ms newer.
+          since ?? lastSyncedAtBooks,
           setLastSyncedAtBooks,
           setSyncingBooks,
         );

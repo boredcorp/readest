@@ -34,6 +34,7 @@ import {
 } from '@/integrations/learningbored/removal-journal';
 import {
   type TransferSession,
+  canRetryInBulk,
   transferOwner,
   updateTransferSession,
 } from '@/integrations/learningbored/transfer-account';
@@ -349,7 +350,7 @@ class TransferManager {
 
   retryAllFailed(): void {
     const store = useTransferStore.getState();
-    const failed = store.getFailedTransfers();
+    const failed = store.getFailedTransfers().filter(canRetryInBulk);
     failed.forEach((transfer) => {
       store.retryTransfer(transfer.id);
     });
@@ -509,6 +510,7 @@ class TransferManager {
     const store = useTransferStore.getState();
     const abortController = new AbortController();
     this.abortControllers.set(transfer.id, abortController);
+    const signal = owner ? abortController.signal : undefined;
     const stopped = () => abortController.signal.aborted || owner !== transferOwner();
 
     store.setTransferStatus(transfer.id, 'in_progress');
@@ -560,10 +562,10 @@ class TransferManager {
       }
       if (transfer.type === 'upload') {
         if (owner && !this.persistQueue()) throw new Error('Could not save cloud cleanup state');
-        await this.appService.uploadBook(book, progressHandler);
+        await this.appService.uploadBook(book, progressHandler, signal);
         book.uploadedAt = Date.now();
       } else if (transfer.type === 'download') {
-        await this.appService.downloadBook(book, false, false, progressHandler);
+        await this.appService.downloadBook(book, false, false, progressHandler, signal);
         book.downloadedAt = Date.now();
       } else if (owner && transfer.type === 'delete') {
         // Only a receipt can settle an object. Inventory changes and partial
@@ -616,7 +618,7 @@ class TransferManager {
         const latest = this.getLibrary().find((entry) => entry.hash === book.hash);
         const update = latest && resolve(latest);
         if (update && transfer.type === 'download') {
-          const download = trackDownload(update, owner);
+          const download = trackDownload(update, owner, signal);
           try {
             if (deviceGeneration(owner, update.hash) !== transfer.deviceGeneration) {
               store.removeTransfer(transfer.id);

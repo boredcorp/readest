@@ -1,6 +1,23 @@
 import type { AppService } from '@/types/system';
-import { getLearningBoredPrivateBetaPolicy } from '../private-beta-policy';
+import {
+  getLearningBoredPrivateBetaPolicy,
+  PENDING_BOOK_REMOVAL_MESSAGE,
+} from '../private-beta-policy';
 import type { LearningBoredTranslationFunc } from './context';
+
+// File names, source URLs and parser errors can all identify a private book.
+export function logImportDetails(level: 'log' | 'info' | 'error', ...details: unknown[]) {
+  if (!getLearningBoredPrivateBetaPolicy().active) console[level](...details);
+}
+
+// Keep only a safe batch notice. Removal guidance takes priority over a generic failure.
+export function getPrivateImportFailure(error: unknown, previous?: string | null) {
+  if (!getLearningBoredPrivateBetaPolicy().active) return null;
+  return previous === PENDING_BOOK_REMOVAL_MESSAGE ||
+    (error instanceof Error && error.message === PENDING_BOOK_REMOVAL_MESSAGE)
+    ? PENDING_BOOK_REMOVAL_MESSAGE
+    : 'The book could not be imported. Check the file and try again.';
+}
 
 export function getLearningBoredSyncNotice(translate: LearningBoredTranslationFunc) {
   return translate(

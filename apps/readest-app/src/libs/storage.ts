@@ -57,11 +57,19 @@ export const uploadFile = async (
   bookHash?: string,
   temp = false,
   owner?: string,
+  signal?: AbortSignal,
 ) => {
   try {
     if (getLearningBoredPrivateBetaPolicy().active) {
       if (temp) throw new Error('Temporary public storage is unavailable.');
-      await uploadPrivateReaderFile(API_ENDPOINTS.upload, file, onProgress, bookHash, owner);
+      await uploadPrivateReaderFile(
+        API_ENDPOINTS.upload,
+        file,
+        onProgress,
+        bookHash,
+        owner,
+        signal,
+      );
       return undefined;
     }
     const response = await fetchWithAuth(API_ENDPOINTS.upload, {
@@ -86,6 +94,7 @@ export const uploadFile = async (
     }
     return temp ? downloadUrl : undefined;
   } catch (error) {
+    signal?.throwIfAborted();
     console.error('File upload failed.');
     if (error instanceof Error) {
       throw error;
@@ -170,6 +179,7 @@ export const downloadFile = async ({
         `${API_ENDPOINTS.download}?fileKey=${encodeURIComponent(fileKey)}`,
         {
           method: 'GET',
+          signal: download?.signal,
         },
         owner,
       );
@@ -189,12 +199,14 @@ export const downloadFile = async ({
         downloadUrl,
         onProgress,
         headers,
+        download?.signal,
       );
+      download?.check();
       const bytes = await blob.arrayBuffer();
       if (owner) requireTransferOwner(owner);
       await writeDownload(
         download,
-        () => appService.writeFile(dst, 'None', bytes),
+        () => appService.writeFile(dst, 'None', bytes, download?.signal),
         () => appService.deleteFile(dst, 'None'),
       );
       return responseHeaders;
@@ -212,12 +224,17 @@ export const downloadFile = async ({
       );
     }
   } catch (error) {
+    download?.signal?.throwIfAborted();
     console.error('File download failed.');
     throw error;
   }
 };
 
-export const deleteFile = async (filePath: string, owner?: string) => {
+export const deleteFile = async (
+  filePath: string,
+  owner?: string,
+  scope: 'fileKey' | 'bookFileKey' = 'fileKey',
+) => {
   try {
     const userId = owner ?? (await getUserID());
     if (!userId) {
@@ -226,7 +243,7 @@ export const deleteFile = async (filePath: string, owner?: string) => {
 
     const fileKey = buildPermanentFileKey(userId, filePath);
     const response = await fetchWithAuth(
-      `${API_ENDPOINTS.delete}?fileKey=${encodeURIComponent(fileKey)}`,
+      `${API_ENDPOINTS.delete}?${scope}=${encodeURIComponent(fileKey)}`,
       {
         method: 'DELETE',
       },
@@ -240,10 +257,11 @@ export const deleteFile = async (filePath: string, owner?: string) => {
     }
     return undefined;
   } catch (error) {
-    // The owner-scoped API removes the row once cleanup is settled. A retry
-    // after a lost response and an absent optional cover both yield this reply.
+    // An absent exact key settles an optional cover. Whole-book removal
+    // needs an explicit receipt for all filenames even if the first is absent.
     if (
       owner &&
+      scope === 'fileKey' &&
       error instanceof FetchResponseError &&
       error.status === 404 &&
       error.message === 'File not found.'

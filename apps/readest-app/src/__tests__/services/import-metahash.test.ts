@@ -5,6 +5,7 @@ import { getMetadataHash } from '@/utils/book';
 import { updateTransferSession } from '@/integrations/learningbored/transfer-account';
 import { deviceRemoved } from '@/integrations/learningbored/download-removal';
 import { reservePrivateImport } from '@/integrations/learningbored/private-book-files';
+import { reserveRemoval, settleRemoval } from '@/integrations/learningbored/removal-journal';
 
 const mockOpen = vi.hoisted(() => vi.fn());
 const mockPartialMD5 = vi.hoisted(() => vi.fn());
@@ -257,6 +258,37 @@ describe('importBook metaHash deduplication', () => {
           ...(action === 'both' ? [folder + '/cover.png'] : []),
         ].sort(),
       );
+    },
+  );
+
+  it.each(['pending', 'in_progress', 'failed', 'cleanup_pending'] as const)(
+    'blocks a reimport from another tab until both-copy removal settles (%s)',
+    async (status) => {
+      vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const session = { user: { id: 'tester' }, access_token: 'fixture' };
+      localStorage.setItem('user', JSON.stringify(session.user));
+      localStorage.setItem('token', session.access_token);
+      updateTransferSession(session);
+      setupMockBookDoc();
+      mockPartialMD5.mockResolvedValue('b'.repeat(32));
+      const book = makeBook({ hash: privateId('same') });
+      const stale = { ...book };
+      const job = reserveRemoval('tester', book, true, 1, false);
+      await service.deleteBook(book, 'local');
+      const key = 'learningbored:remove:v1:tester:' + book.hash;
+      localStorage.setItem(key, JSON.stringify({ ...job, status }));
+      const fs = service.getFs();
+      const before = { ...stale };
+      await expect(service.importBook(privateFile('same'), [stale])).rejects.toThrow(
+        'Finish removing this book',
+      );
+      expect(stale).toEqual(before);
+      expect(fs.writeFile).not.toHaveBeenCalled();
+      expect(deviceRemoved('tester', book.hash)).toBe(true);
+      settleRemoval('tester', job, true);
+      expect(await service.importBook(privateFile('same'), [stale])).toBe(stale);
+      expect(deviceRemoved('tester', book.hash)).toBe(false);
     },
   );
 

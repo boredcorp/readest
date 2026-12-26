@@ -49,11 +49,14 @@ export const webDownload = async (
   downloadUrl: string,
   onProgress?: ProgressHandler,
   headers?: Record<string, string>,
+  signal?: AbortSignal,
 ) => {
   const response = await fetch(downloadUrl, {
     method: 'GET',
     headers: headers ? headers : undefined,
+    signal,
   });
+  signal?.throwIfAborted();
   if (!response.ok) {
     if (response.status === 401 || response.status === 403) {
       throw new Error(UploadFileError.Unauthorized);
@@ -75,6 +78,7 @@ export const webDownload = async (
   const startTime = Date.now();
   while (true) {
     const { done, value } = await reader.read();
+    signal?.throwIfAborted();
     if (done) break;
 
     chunks.push(value);

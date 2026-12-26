@@ -1,4 +1,6 @@
 export const LEARNINGBORED_PRIVATE_BETA_PROFILE = 'private_beta';
+export const PENDING_BOOK_REMOVAL_MESSAGE =
+  'Finish removing this book in the transfer queue before importing it again.';
 export const LEARNINGBORED_SUPPORT_EMAIL = 'support@learningbored.com';
 export const LEARNINGBORED_PRIVATE_BETA_DISABLED_MESSAGE =
   'This feature is unavailable during the LearningBored private beta.';

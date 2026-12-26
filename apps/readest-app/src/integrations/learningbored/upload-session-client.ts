@@ -17,12 +17,17 @@ export async function uploadPrivateReaderFile(
   onProgress?: ProgressHandler,
   bookHash?: string,
   expectedOwner?: string,
+  signal?: AbortSignal,
 ) {
   const userId = await getUserID();
   if (!userId || (expectedOwner !== undefined && expectedOwner !== userId))
     throw new Error('Not authenticated');
-  const send = (url: string, options: RequestInit) => fetchWithAuth(url, options, userId);
-  const sha256 = await fileSha256(file);
+  const send = (url: string, options: RequestInit) => {
+    signal?.throwIfAborted();
+    return fetchWithAuth(url, { ...options, signal }, userId);
+  };
+  const sha256 = await fileSha256(file, signal);
+  signal?.throwIfAborted();
   const storageKey = `learningbored:reader-upload:${userId}:${sha256}:${file.name}`;
   const uploadId = localStorage.getItem(storageKey) ?? crypto.randomUUID();
   // Retain the caller-chosen id before creation: a lost HTTP response must not create another upload.
@@ -32,6 +37,8 @@ export async function uploadPrivateReaderFile(
   };
   const readReceipt = async (response: Response, allowExisting = false) => {
     const receipt = uploadSessionResponseSchema.parse(await response.json());
+    // A dispatched request may have landed. Keep the attempt for Retry to reconcile.
+    signal?.throwIfAborted();
     if (
       receipt.byteSize !== file.size ||
       (receipt.uploadId !== uploadId && !(allowExisting && receipt.state === 'ready'))
@@ -65,6 +72,7 @@ export async function uploadPrivateReaderFile(
     throw new Error('This upload is not settled. Contact support before trying again.');
   const started = Date.now();
   while (session.state !== 'ready' && session.nextChunkIndex * UPLOAD_CHUNK_BYTES < file.size) {
+    signal?.throwIfAborted();
     const index = session.nextChunkIndex;
     const part = file.slice(
       index * UPLOAD_CHUNK_BYTES,

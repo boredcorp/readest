@@ -2,6 +2,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   deleteFile: vi.fn(),
+  deleteBookFiles: vi.fn(),
   sign: vi.fn(),
   rows: [] as unknown[],
   queries: [] as Array<{ filters: Record<string, unknown> }>,
@@ -16,6 +17,7 @@ vi.mock('@/integrations/learningbored/private-beta-policy', () => ({
 }));
 vi.mock('@/integrations/learningbored/file-deletion', () => ({
   deletePrivateReaderFile: mocks.deleteFile,
+  deletePrivateReaderBookFiles: mocks.deleteBookFiles,
 }));
 vi.mock('@/integrations/learningbored/upload-session-server', () => ({
   ReaderUploadError: class extends Error {
@@ -83,6 +85,22 @@ describe('private Reader deletion and hidden file access', () => {
     vi.clearAllMocks();
     mocks.rows = [];
     mocks.queries = [];
+  });
+  it('uses the verified owner for library removal and rejects ambiguous scope', async () => {
+    mocks.deleteBookFiles.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    for (const status of [202, 200]) {
+      const { res, result } = response();
+      await deleteHandler(request('DELETE', { bookFileKey: 'owner/book' }), res);
+      expect(result.status).toBe(status);
+      expect(result.body).toMatchObject({ state: status === 200 ? 'deleted' : 'cleanup_pending' });
+    }
+    const { res, result } = response();
+    await deleteHandler(request('DELETE', { fileKey: 'owner/a', bookFileKey: 'owner/book' }), res);
+    expect(result.status).toBe(400);
+    expect(mocks.deleteBookFiles).toHaveBeenCalledTimes(2);
+    expect(mocks.deleteBookFiles).toHaveBeenCalledWith('owner', 'owner/book', 'fictional');
+    expect(mocks.deleteFile).not.toHaveBeenCalled();
+    expect(mocks.rawDelete).not.toHaveBeenCalled();
   });
   it('reports ordinary unresolved deletion as202 and permits retry with the same file identity', async () => {
     mocks.deleteFile.mockResolvedValue(false);

@@ -62,7 +62,11 @@ export async function deleteBook(
       owner,
       (part) => {
         const fp = part === 'book' ? getRemoteBookFilename(book) : getCoverFilename(book);
-        return deleteCloudFile(`${CLOUD_BOOKS_SUBDIR}/${fp}`, owner);
+        return deleteCloudFile(
+          `${CLOUD_BOOKS_SUBDIR}/${fp}`,
+          owner,
+          part === 'book' ? 'bookFileKey' : 'fileKey',
+        );
       },
       removal,
     );
@@ -91,11 +95,14 @@ export async function uploadFileToCloud(
   hash: string,
   temp: boolean = false,
   owner = requireTransferOwner(),
+  signal?: AbortSignal,
 ): Promise<string | undefined> {
+  signal?.throwIfAborted();
   const file = await fs.openFile(lfp, base, cfp);
   try {
     const localFullpath = await resolveFilePath(lfp, base);
-    return await uploadFile(file, localFullpath, handleProgress, hash, temp, owner);
+    signal?.throwIfAborted();
+    return await uploadFile(file, localFullpath, handleProgress, hash, temp, owner, signal);
   } finally {
     const f = file as ClosableFile;
     if (f && f.close) await f.close();
@@ -107,6 +114,7 @@ export async function uploadBook(
   resolveFilePath: (path: string, base: BaseDir) => Promise<string>,
   book: Book,
   onProgress?: ProgressHandler,
+  signal?: AbortSignal,
 ): Promise<void> {
   const owner = requireTransferOwner();
   if (owner && book.deletedAt) throw new Error('Book removed');
@@ -122,8 +130,17 @@ export async function uploadBook(
     toUploadFpCount++;
   }
   if (!bookFileExist && book.url) {
-    const fileobj = await fs.openFile(book.url, 'None');
-    await fs.writeFile(getLocalBookFilename(book), 'Books', await fileobj.arrayBuffer());
+    signal?.throwIfAborted();
+    const source = (await fs.openFile(book.url, 'None', undefined, signal)) as ClosableFile;
+    try {
+      signal?.throwIfAborted();
+      const bytes = await source.arrayBuffer();
+      signal?.throwIfAborted();
+      requireTransferOwner(owner);
+      await fs.writeFile(getLocalBookFilename(book), 'Books', bytes, signal);
+    } finally {
+      await source.close?.();
+    }
     bookFileExist = true;
   }
 
@@ -142,7 +159,9 @@ export async function uploadBook(
       book.hash,
       false,
       owner,
+      signal,
     );
+    signal?.throwIfAborted();
     uploaded = true;
     completedFiles.count++;
   };
@@ -231,10 +250,11 @@ export async function downloadBook(
   onlyCover: boolean = false,
   redownload: boolean = false,
   onProgress?: ProgressHandler,
+  signal?: AbortSignal,
 ): Promise<void> {
   const owner = requireTransferOwner();
   if (onlyCover && deviceRemoved(owner, book.hash)) return;
-  const download = trackDownload(book, owner);
+  const download = trackDownload(book, owner, signal);
   try {
     download?.check();
     let bookDownloaded = false;
@@ -254,7 +274,7 @@ export async function downloadBook(
     const handleProgress = createProgressHandler(toDownloadFpCount, completedFiles, onProgress);
 
     if (!(await fs.exists(getDir(book), 'Books'))) {
-      await writeDownload(download, () => fs.createDir(getDir(book), 'Books'));
+      await writeDownload(download, () => fs.createDir(getDir(book), 'Books', undefined, signal));
     }
 
     try {

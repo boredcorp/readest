@@ -26,6 +26,7 @@ import type { BookNav } from '@/services/nav';
 import { getBookLookupMetaHash } from '@/integrations/learningbored/book';
 import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import {
+  assertPrivateImportAvailable,
   privateBookHash,
   reservePrivateImport,
 } from '@/integrations/learningbored/private-book-files';
@@ -297,7 +298,10 @@ export async function importBook(
         : (lookupIndex?.byHash.get(id) ?? books.find((b) => b.hash === id));
     const sampled = await partialMD5(fileobj);
     const hash = privateImport ? await privateBookHash(fs, fileobj, lookup(sampled)) : sampled;
-    if (trackImport) releaseImport = await reservePrivateImport(hash);
+    if (trackImport) {
+      releaseImport = await reservePrivateImport(hash);
+      assertPrivateImportAvailable(hash, sampled);
+    }
     const metaHash = getMetadataHash(loadedBook.metadata);
     const previous = lookup(hash);
     // Keep an existing tombstone and its timestamps intact if an import fails.
@@ -483,6 +487,7 @@ export async function importBook(
     }
 
     if (importWrite) {
+      assertPrivateImportAvailable(hash, sampled);
       await importWrite.confirm();
       importWrite.check();
     }

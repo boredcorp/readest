@@ -1,6 +1,15 @@
+import type { TransferItem } from '@/store/transferStore';
 import { getLearningBoredPrivateBetaPolicy } from './private-beta-policy';
 
 export type TransferSession = { user: { id: string }; access_token: string };
+
+// Private copies stopped by the user need their own explicit Retry.
+export function canRetryInBulk(transfer: TransferItem) {
+  return (
+    transfer.status === 'failed' ||
+    (transfer.status === 'cancelled' && !getLearningBoredPrivateBetaPolicy().active)
+  );
+}
 
 // Only the existing Supabase auth callback can establish the account. Hold its
 // token in memory and never serialize it with the queue or an upload attempt.

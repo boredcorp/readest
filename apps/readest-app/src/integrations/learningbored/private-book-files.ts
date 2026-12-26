@@ -2,7 +2,25 @@ import type { Book } from '@/types/book';
 import type { FileSystem } from '@/types/system';
 import { getLocalBookFilename } from '@/utils/book';
 import { fileSha256 } from './file-content';
-import { getLearningBoredPrivateBetaPolicy } from './private-beta-policy';
+import {
+  getLearningBoredPrivateBetaPolicy,
+  PENDING_BOOK_REMOVAL_MESSAGE,
+} from './private-beta-policy';
+import { readRemoval } from './removal-journal';
+import { transferOwner } from './transfer-account';
+
+// A stale tab may still show an active book after device cleanup. Until the
+// full removal settles, a retry can delete the local file again. Check the
+// journal directly, including the legacy ID whose bytes may already be gone.
+export function assertPrivateImportAvailable(hash: string, sampled: string) {
+  const owner = transferOwner();
+  if (!owner) return;
+  for (const id of [hash, sampled]) {
+    if (readRemoval(owner, id)?.removalTarget?.deletedAt) {
+      throw new Error(PENDING_BOOK_REMOVAL_MESSAGE);
+    }
+  }
+}
 
 // Batch imports run concurrently. Wait only for another import of the exact same
 // book, then look it up again once the first import has published or failed.

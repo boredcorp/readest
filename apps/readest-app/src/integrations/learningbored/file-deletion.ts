@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { createSupabaseAdminClient } from '@/utils/supabase';
 import { clearRemovedBackup } from './backup-state';
+import { readerBookFilePrefix, readerPermanentFile } from './permanent-storage-key';
 import { deletePrivateReaderObject, ReaderUploadError } from './upload-session-server';
 
 const admissionSchema = z.object({
@@ -15,6 +16,26 @@ const outstandingUploads = z.array(
     fileKey: z.string().regex(/^[^/]+\/[A-Za-z0-9_-]+$/u),
   }),
 );
+
+async function pendingUploadKeys(
+  supabase: ReturnType<typeof createSupabaseAdminClient>,
+  userId: string,
+) {
+  const sessions = await supabase.rpc(
+    'learningbored_reader_upload_cleanup_sessions',
+    { p_user_id: userId },
+    { count: 'exact' },
+  );
+  const uploads = outstandingUploads.safeParse(sessions.data);
+  if (
+    sessions.error ||
+    !uploads.success ||
+    sessions.count !== uploads.data.length ||
+    uploads.data.some((s) => s.userId !== userId || !s.fileKey.startsWith(`${userId}/`))
+  )
+    throw new ReaderUploadError(503, 'File deletion state is unavailable.');
+  return uploads.data.map((s) => s.fileKey);
+}
 
 /** Hide the file and retain its exact remote identity before any DELETE can leave the service. */
 export async function deletePrivateReaderFile(
@@ -31,20 +52,7 @@ export async function deletePrivateReaderFile(
   let admission = await admit();
   if (admission.error?.code === 'LB005') {
     // A file row only exists after publication. An interrupted upload can still publish later.
-    const sessions = await supabase.rpc(
-      'learningbored_reader_upload_cleanup_sessions',
-      { p_user_id: userId },
-      { count: 'exact' },
-    );
-    const uploads = outstandingUploads.safeParse(sessions.data);
-    if (
-      sessions.error ||
-      !uploads.success ||
-      sessions.count !== uploads.data.length ||
-      uploads.data.some((s) => s.userId !== userId || !s.fileKey.startsWith(`${userId}/`))
-    )
-      throw new ReaderUploadError(503, 'File deletion state is unavailable.');
-    if (uploads.data.some((s) => s.fileKey === fileKey)) return false;
+    if ((await pendingUploadKeys(supabase, userId)).includes(fileKey)) return false;
     // Finalization can replace the obligation with a file between the two reads.
     admission = await admit();
   }
@@ -76,4 +84,49 @@ export async function deletePrivateReaderFile(
     return false;
   }
   return clearRemovedBackup(userId, fileKey, token);
+}
+
+/** Library removal includes other filenames for the same book. Covers have a separate receipt. */
+export async function deletePrivateReaderBookFiles(
+  userId: string,
+  bookFileKey: string,
+  token: string,
+): Promise<boolean> {
+  const source = readerPermanentFile(userId, bookFileKey);
+  if (!source?.hash || source.name === 'cover.png') {
+    throw new ReaderUploadError(400, 'Invalid Reader book file.');
+  }
+  const hash = source.hash;
+  const prefix = readerBookFilePrefix(userId, hash);
+  const supabase = createSupabaseAdminClient();
+  const isBookCopy = (key: string) => {
+    const file = readerPermanentFile(userId, key);
+    if (!file) throw new ReaderUploadError(503, 'Book file identity is unavailable.');
+    return file.hash === hash && file.name !== 'cover.png';
+  };
+  const inventory = async () => {
+    // Include hidden rows so an interrupted deletion resumes against the same object.
+    const { data, error, count } = await supabase
+      .from('files')
+      .select('file_key', { count: 'exact' })
+      .eq('user_id', userId)
+      .like('file_key', prefix + '%');
+    if (error || !data || count !== data.length) {
+      throw new ReaderUploadError(503, 'Book file inventory is unavailable.');
+    }
+    return data.map((row) => row.file_key).filter(isBookCopy);
+  };
+  let pending = false;
+  for (const key of await inventory()) {
+    try {
+      if (!(await deletePrivateReaderFile(userId, key, token))) pending = true;
+    } catch (error) {
+      // Another removal may have settled this exact key after the inventory read.
+      if (!(error instanceof ReaderUploadError && error.status === 404)) throw error;
+    }
+  }
+  if (pending || (await pendingUploadKeys(supabase, userId)).some(isBookCopy)) return false;
+  // Publication can replace an outstanding upload with a new filename between reads.
+  if ((await inventory()).length) return false;
+  return clearRemovedBackup(userId, bookFileKey, token);
 }

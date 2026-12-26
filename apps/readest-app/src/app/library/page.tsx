@@ -94,7 +94,11 @@ import LearningBoredLibraryPresentation, {
   type LearningBoredLibraryPresentationContext,
 } from '@/integrations/learningbored/presentation/LearningBoredLibraryPresentation';
 import SelectedRoutePresentation from '@/integrations/learningbored/presentation/SelectedRoutePresentation';
-import { confirmLearningBoredImport } from '@/integrations/learningbored/presentation/import-privacy';
+import {
+  confirmLearningBoredImport,
+  getPrivateImportFailure,
+  logImportDetails,
+} from '@/integrations/learningbored/presentation/import-privacy';
 import {
   getLearningBoredRoutePresentation,
   type LearningBoredRoutePresentation,
@@ -392,8 +396,9 @@ const LibraryPageContent = ({
       if (!(await confirmLearningBoredImport(appService, _))) return false;
       const settings = await appService.loadSettings();
       const bookIds: string[] = [];
+      let privateFailure: string | null = null;
       for (const file of openWithFiles) {
-        console.log('Open with book:', file);
+        logImportDetails('log', 'Open with book:', file);
         try {
           const temp = appService.isMobile ? false : !settings.autoImportBooksOnOpen;
           const book = await appService.importBook(file, libraryBooks, { transient: temp });
@@ -407,13 +412,21 @@ const LibraryPageContent = ({
             }, 3000);
           }
         } catch (error) {
-          console.log('Failed to import book:', file, error);
+          logImportDetails('log', 'Failed to import book:', file, error);
+          privateFailure = getPrivateImportFailure(error, privateFailure);
         }
+      }
+      if (privateFailure) {
+        eventDispatcher.dispatch('toast', {
+          type: 'error',
+          message: _(privateFailure),
+          timeout: 5000,
+        });
       }
       setLibrary(libraryBooks);
       appService.saveLibraryBooks(libraryBooks);
 
-      console.log('Opening books:', bookIds);
+      logImportDetails('log', 'Opening books:', bookIds);
       if (bookIds.length > 0) {
         setPendingNavigationBookIds(bookIds);
         return true;
@@ -437,7 +450,7 @@ const LibraryPageContent = ({
         bookIds.push(book.hash);
       }
     }
-    console.log('Opening last books:', bookIds);
+    logImportDetails('log', 'Opening last books:', bookIds);
     if (bookIds.length > 0) {
       setPendingNavigationBookIds(bookIds);
       return true;
@@ -596,6 +609,7 @@ const LibraryPageContent = ({
     // the same batch see the additions.
     const lookupIndex = buildBookLookupIndex(library);
     const failedImports: Array<{ filename: string; errorMessage: string }> = [];
+    let privateFailure: string | null = null;
     const successfulImports: string[] = [];
 
     const processFile = async (selectedFile: SelectedFile): Promise<Book | null> => {
@@ -621,11 +635,13 @@ const LibraryPageContent = ({
         successfulImports.push(book.title);
         return book;
       } catch (error) {
+        privateFailure = getPrivateImportFailure(error, privateFailure);
+        if (privateFailure) return null;
         const filename = typeof file === 'string' ? file : file.name;
         const baseFilename = getFilename(filename);
         const errorMessage = error instanceof Error ? _(getImportErrorMessage(error.message)) : '';
         failedImports.push({ filename: baseFilename, errorMessage });
-        console.error('Failed to import book:', filename, error);
+        logImportDetails('error', 'Failed to import book:', filename, error);
         return null;
       }
     };
@@ -650,7 +666,13 @@ const LibraryPageContent = ({
 
     pushLibrary();
 
-    if (failedImports.length > 0) {
+    if (privateFailure) {
+      eventDispatcher.dispatch('toast', {
+        type: 'error',
+        message: _(privateFailure),
+        timeout: 5000,
+      });
+    } else if (failedImports.length > 0) {
       const filenames = failedImports.map((f) => f.filename);
       const errorMessage = failedImports.find((f) => f.errorMessage)?.errorMessage || '';
 

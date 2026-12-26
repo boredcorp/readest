@@ -48,7 +48,8 @@ const missing = () => Response.json({ error: 'File not found.' }, { status: 404 
 const transfers = () => useTransferStore.getState().transfers;
 const paths = () =>
   send.mock.calls.map(([url]) => {
-    const key = new URL(String(url), 'https://reader.localhost').searchParams.get('fileKey')!;
+    const query = new URL(String(url), 'https://reader.localhost').searchParams;
+    const key = query.get('bookFileKey') ?? query.get('fileKey')!;
     expect(key.split('/')[0]).toBe(owner);
     return atob(key.split('/')[1]!).split('/').pop();
   });
@@ -113,13 +114,24 @@ describe('private Reader book removal', () => {
     vi.unstubAllGlobals();
   });
 
+  it('requests every book filename but keeps the optional cover a separate exact-key deletion', async () => {
+    send.mockImplementation(async () => deleted());
+    await deleteBook(fs, book, 'cloud');
+    const calls = send.mock.calls.map(([url]) => new URL(String(url), 'https://reader.localhost'));
+    expect(calls.map((url) => [...url.searchParams.keys()])).toEqual([
+      ['bookFileKey'],
+      ['fileKey'],
+    ]);
+    expect(paths()).toEqual(['book.epub', 'cover.png']);
+  });
+
   it('discards queued copies on removal, even after reloading the paused queue', async () => {
     book.uploadedAt = null;
     queue.pauseQueue();
     queue.queueAutoUpload(book, owner, (key) => key);
     queue.queueDownload(book, 10, owner);
     // Neither an unstarted copy nor a cleared marker proves prior objects are absent.
-    send.mockResolvedValueOnce(missing()).mockResolvedValueOnce(missing());
+    send.mockResolvedValueOnce(deleted()).mockResolvedValueOnce(missing());
     book.deletedAt = 4;
     const id = queue.queueDelete(book, 1, false, owner)!;
     expect(transfers()[id]?.status).toBe('pending');
@@ -139,7 +151,7 @@ describe('private Reader book removal', () => {
   it('checks both private objects when an earlier inventory change cleared the upload marker', async () => {
     book.uploadedAt = null;
     book.deletedAt = 4;
-    send.mockResolvedValueOnce(missing()).mockResolvedValueOnce(deleted());
+    send.mockResolvedValueOnce(deleted()).mockResolvedValueOnce(deleted());
     const id = queue.queueDelete(book, 1, false, owner)!;
     await vi.waitFor(() => expect(transfers()[id]?.status).toBe('completed'));
     expect(paths()).toEqual(['book.epub', 'cover.png']);
@@ -517,7 +529,10 @@ describe('private Reader book removal', () => {
       signIn(other);
       signIn(owner);
       expect(transfers()[copy]).toBeUndefined();
-      send.mockImplementation(async () => (remote.delete(paths().at(-1)!) ? deleted() : missing()));
+      send.mockImplementation(async () => {
+        const path = paths().at(-1)!;
+        return remote.delete(path) || path === 'book.epub' ? deleted() : missing();
+      });
       book.deletedAt = 4;
       const id = queue.queueDelete(book, 1, false, owner)!;
       await vi.waitFor(() => expect(transfers()[id]?.status).toBe('completed'));
@@ -596,7 +611,7 @@ describe('private Reader book removal', () => {
     send
       .mockRejectedValueOnce(new Error('Lost response'))
       .mockResolvedValueOnce(deleted())
-      .mockResolvedValueOnce(missing());
+      .mockResolvedValueOnce(deleted());
     const id = queue.queueDelete(book, 1, false, owner)!;
     await vi.waitFor(() => expect(transfers()[id]?.status).toBe('completed'));
     expect(paths()).toEqual(['book.epub', 'cover.png', 'book.epub']);
@@ -608,6 +623,7 @@ describe('private Reader book removal', () => {
     await deleteBook(fs, book, 'cloud');
     expect(book.uploadedAt).toBeNull();
     for (const invalid of [
+      missing(),
       Response.json({ error: 'Wrong route' }, { status: 404 }),
       Response.json({}),
     ]) {

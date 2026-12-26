@@ -86,9 +86,9 @@ const indexedDBFileSystem: FileSystem = {
   async getImageURL(path: string) {
     return await this.getBlobURL(path, 'None');
   },
-  async openFile(path: string, base: BaseDir, filename?: string) {
+  async openFile(path: string, base: BaseDir, filename?: string, signal?: AbortSignal) {
     if (isValidURL(path)) {
-      return await new RemoteFile(path, filename).open();
+      return await new RemoteFile(path, filename).open(signal);
     } else {
       const content = await this.readFile(path, base, 'binary');
       return new File([content], filename || path);
@@ -149,22 +149,34 @@ const indexedDBFileSystem: FileSystem = {
       request.onerror = () => reject(request.error);
     });
   },
-  async writeFile(path: string, base: BaseDir, content: string | ArrayBuffer | File) {
+  async writeFile(path, base, content, signal) {
     const { fp } = this.resolvePath(path, base);
     const db = await openIndexedDB(fp);
 
     if (content instanceof File) {
       content = await content.arrayBuffer();
     }
-    return new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction('files', 'readwrite');
-      const store = transaction.objectStore('files');
-
-      store.put({ path: fp, content });
-
-      transaction.oncomplete = () => resolve();
-      transaction.onerror = () => reject(transaction.error);
-    });
+    signal?.throwIfAborted();
+    const transaction = db.transaction('files', 'readwrite');
+    const abort = () => {
+      try {
+        transaction.abort();
+      } catch (error) {
+        // A transaction that has already started committing cannot be stopped.
+        if (!(error instanceof DOMException && error.name === 'InvalidStateError')) throw error;
+      }
+    };
+    signal?.addEventListener('abort', abort);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        transaction.oncomplete = () => resolve();
+        transaction.onerror = () => reject(transaction.error);
+        transaction.onabort = () => reject(signal?.reason ?? transaction.error);
+        transaction.objectStore('files').put({ path: fp, content });
+      });
+    } finally {
+      signal?.removeEventListener('abort', abort);
+    }
   },
   async removeFile(path: string, base: BaseDir) {
     const { fp } = this.resolvePath(path, base);
@@ -180,8 +192,8 @@ const indexedDBFileSystem: FileSystem = {
       transaction.onerror = () => reject(transaction.error);
     });
   },
-  async createDir(path: string, base: BaseDir) {
-    return await this.writeFile(path, base, '');
+  async createDir(path, base, _recursive, signal) {
+    return await this.writeFile(path, base, '', signal);
   },
   async removeDir(path: string, base: BaseDir) {
     const { fp } = this.resolvePath(path, base);

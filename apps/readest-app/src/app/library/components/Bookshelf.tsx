@@ -26,7 +26,11 @@ import { useAutoFocus } from '@/hooks/useAutoFocus';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useLibraryStore } from '@/store/libraryStore';
 import { useTranslation } from '@/hooks/useTranslation';
-import { confirmLearningBoredImport } from '@/integrations/learningbored/presentation/import-privacy';
+import {
+  confirmLearningBoredImport,
+  getPrivateImportFailure,
+  logImportDetails,
+} from '@/integrations/learningbored/presentation/import-privacy';
 import { useResponsiveSize } from '@/hooks/useResponsiveSize';
 import { navigateToLibrary, navigateToReader, showReaderWindow } from '@/utils/nav';
 import {
@@ -328,15 +332,20 @@ const Bookshelf: React.FC<BookshelfProps> = ({
     if (importBookUrl && appService) {
       const importBook = async () => {
         if (!(await confirmLearningBoredImport(appService, _))) return;
-        console.log('Importing book from URL:', importBookUrl);
+        logImportDetails('log', 'Importing book from URL:', importBookUrl);
         const book = await appService.importBook(importBookUrl, libraryBooks);
         if (book) {
           setLibrary(libraryBooks);
-          appService.saveLibraryBooks(libraryBooks);
+          await appService.saveLibraryBooks(libraryBooks);
           navigateToReader(router, [book.hash]);
         }
       };
-      importBook();
+      void importBook().catch((error: unknown) => {
+        logImportDetails('error', 'Failed to import book:', error);
+        const message = getPrivateImportFailure(error);
+        if (message)
+          eventDispatcher.dispatch('toast', { type: 'error', message: _(message), timeout: 5000 });
+      });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [importBookUrl, appService]);

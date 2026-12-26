@@ -53,15 +53,20 @@ export interface FileSystem {
   getURL(path: string): string;
   getBlobURL(path: string, base: BaseDir): Promise<string>;
   getImageURL(path: string): Promise<string>;
-  openFile(path: string, base: BaseDir, filename?: string): Promise<File>;
+  openFile(path: string, base: BaseDir, filename?: string, signal?: AbortSignal): Promise<File>;
   copyFile(srcPath: string, dstPath: string, base: BaseDir): Promise<void>;
   readFile(path: string, base: BaseDir, mode: 'text' | 'binary'): Promise<string | ArrayBuffer>;
-  writeFile(path: string, base: BaseDir, content: string | ArrayBuffer | File): Promise<void>;
+  writeFile(
+    path: string,
+    base: BaseDir,
+    content: string | ArrayBuffer | File,
+    signal?: AbortSignal,
+  ): Promise<void>;
   removeFile(path: string, base: BaseDir): Promise<void>;
   readDir(path: string, base: BaseDir): Promise<FileItem[]>;
   /** Web storage can list keys without loading book contents. */
   listFileNames?(path: string, base: BaseDir): Promise<string[]>;
-  createDir(path: string, base: BaseDir, recursive?: boolean): Promise<void>;
+  createDir(path: string, base: BaseDir, recursive?: boolean, signal?: AbortSignal): Promise<void>;
   removeDir(path: string, base: BaseDir, recursive?: boolean): Promise<void>;
   exists(path: string, base: BaseDir): Promise<boolean>;
   stats(path: string, base: BaseDir): Promise<FileInfo>;
@@ -104,7 +109,7 @@ export interface AppService {
   openFile(path: string, base: BaseDir): Promise<File>;
   copyFile(srcPath: string, dstPath: string, base: BaseDir): Promise<void>;
   readFile(path: string, base: BaseDir, mode: 'text' | 'binary'): Promise<string | ArrayBuffer>;
-  writeFile(path: string, base: BaseDir, content: string | ArrayBuffer | File): Promise<void>;
+  writeFile(...args: Parameters<FileSystem['writeFile']>): Promise<void>;
   createDir(path: string, base: BaseDir, recursive?: boolean): Promise<void>;
   deleteFile(path: string, base: BaseDir): Promise<void>;
   deleteDir(path: string, base: BaseDir, recursive?: boolean): Promise<void>;
@@ -133,12 +138,13 @@ export interface AppService {
   importBook(file: string | File, books: Book[], options?: ImportBookOptions): Promise<Book | null>;
   refreshBookMetadata(book: Book): Promise<boolean>;
   deleteBook(book: Book, deleteAction: DeleteAction, removal?: PrivateRemoval): Promise<void>;
-  uploadBook(book: Book, onProgress?: ProgressHandler): Promise<void>;
+  uploadBook(book: Book, onProgress?: ProgressHandler, signal?: AbortSignal): Promise<void>;
   downloadBook(
     book: Book,
     onlyCover?: boolean,
     redownload?: boolean,
     onProgress?: ProgressHandler,
+    signal?: AbortSignal,
   ): Promise<void>;
   uploadFileToCloud(
     lfp: string,
