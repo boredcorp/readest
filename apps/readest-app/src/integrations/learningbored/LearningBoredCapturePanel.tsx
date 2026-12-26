@@ -377,10 +377,14 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
   const [machine, dispatch] = useReducer(panelMachineReducer, session, createInitialMachineState);
   const [reportBoardId, setReportBoardId] = useState<string | null>(null);
   const reportOpen = reportBoardId !== null && reportBoardId === machine.board?.id;
-  const [reportCategory, setReportCategory] =
-    useState<LearningBoredFeedbackCategory>('factually_wrong');
+  const [reportCategory, setReportCategory] = useState<LearningBoredFeedbackCategory | ''>(
+    'factually_wrong',
+  );
   const [reportComment, setReportComment] = useState('');
-  const [reportNodeId, setReportNodeId] = useState('');
+  const [reportSelection, setReportSelection] = useState<{
+    id: string;
+    figure?: LearningBoredBoardFigure;
+  } | null>(null);
   const reportDescriptionId = useId();
   const [themeRefreshRevision, setThemeRefreshRevision] = useState(0);
   const [themeRefreshError, setThemeRefreshError] = useState<string | null>(null);
@@ -754,20 +758,48 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     setFeedbackError(null);
     setReportBoardId(null);
     setReportComment('');
-    setReportNodeId('');
+    setReportSelection(null);
     setReportCategory('factually_wrong');
   }, [machine.board?.id, machine.generation?.id]);
 
   // Only content and figure entries have canonical Board node IDs.
-  const reportTargets = machine.board?.outline.filter(
-    (item) =>
-      (item.kind === 'content' || item.kind === 'figure') &&
-      (showScaffold || item.provenance !== 'scaffold'),
+  const visibleTargets =
+    machine.board?.outline.filter(
+      (item) =>
+        (item.kind === 'content' || item.kind === 'figure') &&
+        (showScaffold || item.provenance !== 'scaffold'),
+    ) ?? [];
+  // Structural fallbacks retain a figure node for its description. A picture
+  // report needs the actual image from the same visible Board projection.
+  const pictures = new Map<string, LearningBoredBoardFigure>();
+  for (const figure of machine.board?.figures ?? []) {
+    if (figure.failed || !figure.imageUrl || !figure.id) continue;
+    const node = visibleTargets.find((item) => item.id === figure.nodeId);
+    if (node?.kind === 'figure' && !node.figureFailed && node.provenance === figure.provenance) {
+      pictures.set(node.id, figure);
+    }
+  }
+  const pictureReport = reportCategory === 'figure_misleading';
+  const reportTargets = pictureReport
+    ? visibleTargets.filter((item) => pictures.has(item.id))
+    : visibleTargets;
+  // Regeneration can replace the bytes in place without changing the figure ID.
+  const selectedPicture = reportSelection && pictures.get(reportSelection.id);
+  const samePicture =
+    selectedPicture &&
+    selectedPicture.id === reportSelection?.figure?.id &&
+    selectedPicture.imageUrl === reportSelection.figure.imageUrl;
+  const reportTarget = reportTargets.find(
+    (item) => item.id === reportSelection?.id && (!pictureReport || samePicture),
   );
-  const reportTarget = reportTargets?.find((item) => item.id === reportNodeId);
+  const canSendReport =
+    !!reportCategory && (!!reportTarget || (!pictureReport && !reportSelection));
   useEffect(() => {
-    if (reportNodeId && !reportTarget) setReportNodeId('');
-  }, [reportNodeId, reportTarget]);
+    if (reportSelection && !reportTarget) setReportSelection(null);
+    // A redraw or hiding Added help must not turn a picture report into a
+    // whole-Board correction or silently target a replacement picture.
+    if (pictureReport && !pictures.size) setReportCategory('');
+  }, [reportSelection, reportTarget, pictureReport, pictures.size]);
 
   const handleCancel = async () => {
     const generationId = machine.generation?.id;
@@ -900,9 +932,9 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     }
   };
 
-  const sendFeedback = async (category: LearningBoredFeedbackCategory, comment?: string) => {
+  const sendFeedback = async () => {
     if (!client || !machine.generation?.id || !machine.board || feedbackInFlightRef.current) return;
-    if (reportNodeId && !reportTarget) return;
+    if (!reportCategory || !canSendReport) return;
     const request = Symbol();
     feedbackInFlightRef.current = request;
     setFeedbackSubmitting(true);
@@ -913,14 +945,15 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
         generationId: machine.generation.id,
         boardId: machine.board.id,
         ...(reportTarget ? { nodeId: reportTarget.id } : {}),
-        category,
-        ...(comment?.trim() ? { comment: comment.trim() } : {}),
+        ...(pictureReport && selectedPicture ? { figureId: selectedPicture.id } : {}),
+        category: reportCategory,
+        ...(reportComment.trim() ? { comment: reportComment.trim() } : {}),
       });
       if (feedbackInFlightRef.current !== request) return;
       setFeedbackMessage(_('Thanks — your feedback was recorded.'));
       setReportBoardId(null);
       setReportComment('');
-      setReportNodeId('');
+      setReportSelection(null);
     } catch {
       if (feedbackInFlightRef.current !== request) return;
       setFeedbackError(_('Your feedback could not be sent. Please try again.'));
@@ -1062,7 +1095,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
                   className={learningBoredWorkSurfaceStyles['reportForm']}
                   onSubmit={(event) => {
                     event.preventDefault();
-                    void sendFeedback(reportCategory, reportComment);
+                    void sendFeedback();
                   }}
                 >
                   <label className={learningBoredWorkSurfaceStyles['field']}>
@@ -1076,7 +1109,14 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
                         setReportCategory(event.target.value as LearningBoredFeedbackCategory)
                       }
                     >
-                      {REPORT_CATEGORIES.map((category) => (
+                      {!reportCategory && (
+                        <option value='' disabled>
+                          {_('Choose a reason')}
+                        </option>
+                      )}
+                      {REPORT_CATEGORIES.filter(
+                        (category) => category.value !== 'figure_misleading' || pictures.size > 0,
+                      ).map((category) => (
                         <option key={category.value} value={category.value}>
                           {_(category.label)}
                         </option>
@@ -1091,9 +1131,15 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
                         value={reportTarget?.id ?? ''}
                         disabled={feedbackSubmitting}
                         aria-describedby={reportTarget ? reportDescriptionId : undefined}
-                        onChange={(event) => setReportNodeId(event.target.value)}
+                        required={pictureReport}
+                        onChange={(event) => {
+                          const id = event.target.value;
+                          setReportSelection(id ? { id, figure: pictures.get(id) } : null);
+                        }}
                       >
-                        <option value=''>{_('Whole Board')}</option>
+                        <option value='' disabled={pictureReport}>
+                          {pictureReport ? _('Choose a picture') : _('Whole Board')}
+                        </option>
                         {reportTargets.map((item, index) => (
                           <option key={item.id} value={item.id}>
                             {index + 1}.{' '}
@@ -1137,7 +1183,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
                   <button
                     type='submit'
                     className={`${learningBoredWorkSurfaceStyles['primaryButton']} ${learningBoredWorkSurfaceStyles['fullWidth']}`}
-                    disabled={feedbackSubmitting}
+                    disabled={feedbackSubmitting || !canSendReport}
                   >
                     <Send aria-hidden='true' />
                     {_('Send report')}

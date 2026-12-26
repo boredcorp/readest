@@ -1552,6 +1552,127 @@ describe('LearningBored reader result panel', () => {
   const reportTarget = () =>
     screen.getByRole('combobox', { name: 'Which part of the Board?' }) as HTMLSelectElement;
 
+  function illustratedBoard(id = 'figure-private') {
+    const board = createBoard();
+    const imageUrl = 'data:image/png;base64,AA==';
+    const figure = {
+      ...board.figures[0]!,
+      id,
+      nodeId: 'node-figure-private',
+      imageUrl,
+      projectionSvg: createFigureProjection(id, imageUrl),
+      failed: false,
+    };
+    board.figures = [figure];
+    board.outline.push({
+      ...board.outline[0]!,
+      id: figure.nodeId,
+      kind: 'figure',
+      label: 'Signal diagram',
+      description: figure.description,
+    });
+    return board;
+  }
+
+  const pictureCategory = () => screen.queryByRole('option', { name: 'A picture is misleading' });
+  const choosePicture = () =>
+    fireEvent.change(screen.getByLabelText('What needs attention?'), {
+      target: { value: 'figure_misleading' },
+    });
+  const sendReport = () => screen.getByRole('button', { name: 'Send report' }) as HTMLButtonElement;
+
+  it.each(['structural', 'failure', 'unavailable', 'unmatched'])(
+    'omits misleading-picture feedback when the Board image is %s',
+    async (state) => {
+      vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+      const board = illustratedBoard();
+      if (state === 'structural') {
+        board.figures = [];
+        board.outline.pop();
+      } else if (state === 'failure') board.figures[0]!.failed = true;
+      else if (state === 'unavailable') {
+        board.figures[0]!.imageUrl = null;
+        board.figures[0]!.projectionSvg = null;
+      } else board.figures[0]!.nodeId = 'node-1';
+      const client = await openReport(board);
+      expect(pictureCategory()).toBeNull();
+      expect(sendReport().disabled).toBe(false);
+      fireEvent.click(sendReport());
+      await flushProjectionEffects();
+      expect(client.submitFeedback).toHaveBeenCalledExactlyOnceWith({
+        generationId: 'generation-1',
+        boardId: 'board-1',
+        category: 'factually_wrong',
+      });
+    },
+  );
+
+  it('requires a visible picture and keeps its exact IDs for retry on an older illustrated Board', async () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    const client = await openReport(illustratedBoard());
+    vi.mocked(client.submitFeedback).mockRejectedValueOnce(new Error('synthetic failure'));
+    fireEvent.change(reportTarget(), { target: { value: 'node-1' } });
+    expect(pictureCategory()).toBeTruthy();
+    choosePicture();
+    expect(sendReport().disabled).toBe(true);
+    expect(Array.from(reportTarget().options, (option) => option.value)).toEqual([
+      '',
+      'node-figure-private',
+    ]);
+    expect(screen.queryByRole('option', { name: 'Whole Board' })).toBeNull();
+    fireEvent.submit(document.getElementById('learningbored-report-form')!);
+    expect(client.submitFeedback).not.toHaveBeenCalled();
+    fireEvent.change(reportTarget(), { target: { value: 'node-figure-private' } });
+    fireEvent.click(sendReport());
+    await flushProjectionEffects();
+    expect(screen.getByText('Your feedback could not be sent. Please try again.')).toBeTruthy();
+    fireEvent.click(sendReport());
+    await flushProjectionEffects();
+    const input = {
+      generationId: 'generation-1',
+      boardId: 'board-1',
+      category: 'figure_misleading',
+      nodeId: 'node-figure-private',
+      figureId: 'figure-private',
+    };
+    expect(vi.mocked(client.submitFeedback).mock.calls).toEqual([[input], [input]]);
+  });
+
+  it.each(['figure-private', 'figure-new'])(
+    'does not retarget a picture report when a redraw replaces the image on the same node (%s)',
+    async (figureId) => {
+      const replacement = illustratedBoard(figureId);
+      const imageUrl = 'data:image/png;base64,AQ==';
+      replacement.figures[0]!.imageUrl = imageUrl;
+      replacement.figures[0]!.projectionSvg = createFigureProjection(figureId, imageUrl);
+      replacement.kind = 'concept_map';
+      const client = await openReport(illustratedBoard(), replacement);
+      choosePicture();
+      fireEvent.change(reportTarget(), { target: { value: 'node-figure-private' } });
+      fireEvent.change(screen.getByLabelText('Board shape'), { target: { value: 'concept_map' } });
+      await flushProjectionEffects();
+      expect(reportTarget().value).toBe('');
+      expect(sendReport().disabled).toBe(true);
+      fireEvent.submit(document.getElementById('learningbored-report-form')!);
+      expect(client.submitFeedback).not.toHaveBeenCalled();
+    },
+  );
+
+  it('drops hidden picture targets without turning a pending report into a general correction', async () => {
+    const board = illustratedBoard();
+    board.outline[2]!.provenance = 'scaffold';
+    board.figures[0]!.provenance = 'scaffold';
+    const client = await openReport(board);
+    choosePicture();
+    fireEvent.change(reportTarget(), { target: { value: 'node-figure-private' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Added help' }));
+    expect(pictureCategory()).toBeNull();
+    expect(reportTarget().value).toBe('');
+    expect(sendReport().disabled).toBe(true);
+    fireEvent.submit(document.getElementById('learningbored-report-form')!);
+    expect(client.submitFeedback).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['node-1', 'From your passage', 'Core signal', 'factually_wrong'],
     ['node-2', 'Added help', 'Helpful bridge', 'scaffold_wrong'],
