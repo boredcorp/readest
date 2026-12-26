@@ -48,6 +48,7 @@ export async function deleteBook(
       }
       if (deleteAction === 'local') {
         book.downloadedAt = null;
+        if (removal?.removeLocalCover) book.coverDownloadedAt = null;
       } else {
         book.deletedAt = owner && book.deletedAt ? book.deletedAt : Date.now();
         book.downloadedAt = null;

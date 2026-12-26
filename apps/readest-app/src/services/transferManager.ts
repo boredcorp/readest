@@ -495,16 +495,18 @@ class TransferManager {
                 }
               : { ...current, uploadedAt: null };
           }
-          if (readRemoval(owner, current.hash)) return;
-          if (current.deletedAt) return;
+          if (current.deletedAt || readRemoval(owner, current.hash)) return;
+          if (transfer.type === 'upload') {
+            return {
+              ...current,
+              uploadedAt: book.uploadedAt,
+              updatedAt: Math.max(book.updatedAt, current.updatedAt),
+            };
+          }
           return {
             ...current,
             downloadedAt: book.downloadedAt,
             coverDownloadedAt: book.coverDownloadedAt,
-            ...(transfer.type === 'upload' && {
-              uploadedAt: book.uploadedAt,
-              updatedAt: Math.max(book.updatedAt, current.updatedAt),
-            }),
           };
         };
         const latest = this.getLibrary().find((entry) => entry.hash === book.hash);

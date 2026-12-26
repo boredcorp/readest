@@ -350,14 +350,54 @@ describe('private Reader book removal', () => {
   });
 
   it('keeps a local-only cover until full removal is requested', async () => {
+    book.coverDownloadedAt = 3;
     local.add('book.epub');
     local.add('cover.png');
     await deleteBook(fs, book, 'local');
     expect([...local]).toEqual(['cover.png']);
+    expect(book.coverDownloadedAt).toBe(3);
     await deleteBook(fs, book, 'local', { removeLocalCover: true });
     expect(local.size).toBe(0);
+    expect(book.coverDownloadedAt).toBeNull();
     expect(send).not.toHaveBeenCalled();
   });
+
+  it.each(['upload', 'save'])(
+    'keeps device removal during a delayed %s while retaining cloud availability',
+    async (step) => {
+      const gate = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<void>();
+      const wait = () => {
+        started.resolve();
+        return gate.promise;
+      };
+      book.uploadedAt = null;
+      book.downloadedAt = book.coverDownloadedAt = 2;
+      local.add('book.epub');
+      local.add('cover.png');
+      if (step === 'save') beforeSave = wait;
+      upload.mockImplementationOnce(async (copy: Book) => {
+        if (step === 'upload') await wait();
+        copy.downloadedAt = copy.coverDownloadedAt = copy.updatedAt = 4;
+      });
+      const id = queue.queueUpload(book, 1, owner)!;
+      await started.promise;
+      queue.prepareRemoval(book, owner, 'local');
+      await deleteBook(fs, book, 'local', { removeLocalCover: true });
+      book = { ...book, title: 'Revised', updatedAt: 5 };
+      gate.resolve();
+      await vi.waitFor(() => expect(transfers()[id]?.status).toBe('completed'));
+      expect(book).toMatchObject({
+        title: 'Revised',
+        updatedAt: 5,
+        downloadedAt: null,
+        coverDownloadedAt: null,
+      });
+      expect(book.uploadedAt).toBeTruthy();
+      expect(local.size).toBe(0);
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
 
   it('discards a queued download waiting to save when local removal wins', async () => {
     const started = Promise.withResolvers<void>();
