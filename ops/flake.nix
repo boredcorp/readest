@@ -38,7 +38,17 @@
           ];
         };
         nodePkgs = import nodejs-nixpkgs { inherit system; };
-        nodeRuntime = assert nodePkgs.nodejs_24.version == "24.22.3"; nodePkgs.nodejs_24;
+        # Reuse the pinned platform patches, including Intel Mac support.
+        # Pass the release to the builder so its source, tests and metadata agree.
+        nodeSlim = nodePkgs.nodejs-slim_24.override {
+          callPackage = path: args: source:
+            nodePkgs.callPackage path args (source // {
+              version = "24.24.0";
+              sha256 = "8ee4652b61182ed3770d20d2d2e3ac9cdab571328ebd3f0289359ae2392fbbdd";
+            });
+        };
+        nodeCandidate = nodePkgs.nodejs_24.override { nodejs-slim = nodeSlim; };
+        nodeRuntime = assert nodeCandidate.version == "24.24.0"; nodeCandidate;
         # android-studio is not available in aarch64-darwin
         androidConditionalPackages = if pkgs.system != "aarch64-darwin" then [ pkgs.android-studio ] else [ ];
         commonPackages = with pkgs; [

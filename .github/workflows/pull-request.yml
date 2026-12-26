@@ -62,7 +62,7 @@ jobs:
       - name: activate and verify pinned pnpm
         run: |
           corepack install --global pnpm@11.28.13
-          test "$(node --version)" = "v24.22.3"
+          test "$(node --version)" = "v24.24.0"
           test "$(corepack pnpm --version)" = "11.28.13"
 
       - name: cache Next.js build
@@ -132,7 +132,7 @@ jobs:
       - name: activate and verify pinned pnpm
         run: |
           corepack install --global pnpm@11.28.13
-          test "$(node --version)" = "v24.22.3"
+          test "$(node --version)" = "v24.24.0"
           test "$(corepack pnpm --version)" = "11.28.13"
 
       - name: cache Next.js build
