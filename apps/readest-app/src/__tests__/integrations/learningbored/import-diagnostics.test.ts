@@ -79,6 +79,16 @@ it('clears loading on every batch exit and waits for durable private imports bef
     /const book = await appService\?\.importBook\([^]*?if \(!book\) return null;[^]*?transferManager\.queueAutoUpload/u,
   );
   expect(batch).toMatch(/if \(!atomicImport && successfulImports\.length > 0\)/u);
+  expect(batch).toMatch(
+    /await publishImportBatch\([^]*?batch\.map\(processFile\)[^]*?transferManager\.queueAutoUpload/u,
+  );
+  const open = page.slice(
+    page.indexOf('const processOpenWithFiles ='),
+    page.indexOf('const handleOpenLastBooks ='),
+  );
+  expect(open).toMatch(
+    /setLibrary\(libraryBooks\)[^]*?queueIndexedImports\([^]*?transferManager\.queueAutoUpload/u,
+  );
 });
 
 it.each([

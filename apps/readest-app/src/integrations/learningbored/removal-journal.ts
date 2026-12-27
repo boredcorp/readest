@@ -50,6 +50,23 @@ export function lastRemoval(owner: string, hash: string) {
   return typeof saved === 'string' ? saved : undefined;
 }
 
+// Read the pending job or its receipt in one snapshot. A removal can settle
+// between two separate reads, even before the first download check.
+function cloudCopyGeneration(owner: string, hash: string) {
+  try {
+    const saved = entry(owner, hash);
+    return typeof saved === 'object' ? null : saved;
+  } catch {
+    // An unreadable record blocks this book only, including in a cover batch.
+    return null;
+  }
+}
+
+export function trackCloudCopy(owner: string, hash: string) {
+  const generation = cloudCopyGeneration(owner, hash);
+  return () => generation !== null && generation === cloudCopyGeneration(owner, hash);
+}
+
 export function reserveRemoval(
   owner: string,
   book: Book,

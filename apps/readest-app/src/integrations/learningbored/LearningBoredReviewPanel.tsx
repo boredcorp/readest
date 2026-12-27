@@ -292,9 +292,11 @@ export function LearningBoredReviewPresentation({
         <p className={styles['description']} role='alert'>
           {screen.message}
         </p>
+        <ReviewRecoveryNotice recovery={screen.recovery} actions={actions} translate={translate} />
         <button
           type='button'
           className={`${styles['secondaryButton']} ${styles['startAction']}`}
+          disabled={busy}
           onClick={actions.onTryAgain}
         >
           <RefreshCw className={styles['buttonIcon']} aria-hidden='true' />
@@ -703,12 +705,12 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
   );
 
   const loadQueue = useCallback(
-    async (
-      signal?: AbortSignal,
-      options: { preserveError?: boolean; resetProgress?: boolean } = {},
-    ) => {
+    async (options: { resetProgress?: boolean } = {}) => {
+      const signal = reviewSignal.current ?? undefined;
       setLoading(true);
-      if (!options.preserveError) setError(null);
+      // Reconciliation can advance the current occurrence. Retire it before
+      // fetching so a failed refresh cannot expose it again via shortcuts.
+      setItems([]);
       try {
         const result = await client.getNextReviewItems(
           {
@@ -718,6 +720,7 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
           },
           { signal },
         );
+        if (signal?.aborted) return;
         setItems(result.items);
         setQueue(result.queue);
         const potentialCount = result.queue.dueNow + result.queue.newAvailable;
@@ -729,11 +732,9 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
         } else {
           setSessionPlannedCount((count) => Math.max(count, result.items.length));
         }
-        return result;
-      } catch (loadError) {
-        if (loadError instanceof Error && loadError.name === 'AbortError') return;
-        setError(translateRef.current('Your review queue could not be loaded. Please try again.'));
-        return undefined;
+      } catch {
+        // A queue failure is independent of any pending grade recovery.
+        if (!signal?.aborted) setQueue(null);
       } finally {
         if (!signal?.aborted) setLoading(false);
       }
@@ -1147,8 +1148,6 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
       releasePendingGrade();
     }
     setStarted(false);
-    setItems([]);
-    setQueue(null);
     setSessionPlannedCount(0);
     setReviewedCount(0);
     setRemovedCount(0);
@@ -1156,8 +1155,9 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
     setAnswer(null);
     setSelectedOptionId(null);
     setGradeRecovery(null);
+    setError(null);
     setStatusMessage(_('Reloading the review queue.'));
-    void loadQueue(undefined, { resetProgress: true });
+    void loadQueue({ resetProgress: true });
   }, [
     _,
     account,
@@ -1172,20 +1172,20 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
   const continueQueue = useCallback(() => {
     setAnswer(null);
     setSelectedOptionId(null);
+    setError(null);
     setStatusMessage(_('Loading the next review questions.'));
-    void loadQueue(undefined, { resetProgress: false });
+    void loadQueue();
   }, [_, loadQueue]);
 
   useEffect(() => {
     const controller = new AbortController();
     reviewSignal.current = controller.signal;
     const initialize = async () => {
-      let preserveError = false;
+      setError(null);
       const result = outboxStore.read();
       const stored = result instanceof Promise ? await result : result;
       if (controller.signal.aborted || (account && !account.isCurrent())) return;
       if (stored.status === 'unavailable') {
-        preserveError = true;
         setError(
           translateRef.current(
             'Retry-safe grade storage is unavailable. Questions remain readable, but a grade will not be sent unless its safety record can be saved.',
@@ -1215,9 +1215,7 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
             setStatusMessage(translateRef.current('Your previous grade was confirmed.'));
           } else if (cleared.status === 'conflict') {
             holdConflictingGrade(cleared.entry);
-            preserveError = true;
           } else {
-            preserveError = true;
             setError(
               translateRef.current(
                 'Your previous grade was saved, but its local safety record could not be cleared. Retry before grading another question.',
@@ -1226,7 +1224,6 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
           }
         } catch (gradeError) {
           if (gradeError instanceof Error && gradeError.name === 'AbortError') return;
-          preserveError = true;
           if (isDefinitiveGradeFailure(gradeError)) {
             const cleared = await outboxStore.clear(entry.request.clientRequestId);
             if (controller.signal.aborted) return;
@@ -1253,7 +1250,7 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
       }
 
       if (!controller.signal.aborted) {
-        await loadQueue(controller.signal, { preserveError, resetProgress: true });
+        await loadQueue({ resetProgress: true });
       }
     };
     void initialize();
@@ -1283,14 +1280,14 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
 
   let visualState: LearningBoredReviewVisualState;
   if (loading) visualState = 'loading';
-  else if (error && !queue) visualState = 'load-error';
+  else if (pendingAction === 'grade') visualState = 'grading';
+  else if (!queue) visualState = 'load-error';
   else if (pendingAction === 'suppress') visualState = 'suppression';
   else if (pendingAction === 'reveal') visualState = 'reveal-request';
-  else if (pendingAction === 'grade') visualState = 'grading';
   else if (gradeRecovery === 'retry' && pendingGrade) visualState = 'pending-outbox';
   else if (gradeRecovery !== null) visualState = 'rejection-recovery';
   else if (pendingGrade) visualState = 'pending-outbox';
-  else if (!started && queue !== null && items.length === 0) visualState = 'empty';
+  else if (!started && items.length === 0) visualState = 'empty';
   else if (!started) visualState = 'start';
   else if (!current && remainingCount > 0 && !continuationExhausted) {
     visualState = 'continuation';
@@ -1303,9 +1300,13 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
   let screen: LearningBoredReviewScreen;
   if (loading) {
     screen = { kind: 'loading', recovery };
-  } else if (error && !queue) {
-    screen = { kind: 'load-error', message: error, recovery };
-  } else if (!started && queue !== null && items.length === 0) {
+  } else if (!queue) {
+    screen = {
+      kind: 'load-error',
+      message: _('Your review queue could not be loaded. Please try again.'),
+      recovery,
+    };
+  } else if (!started && items.length === 0) {
     screen = {
       kind: 'summary',
       mode: 'empty',
@@ -1320,8 +1321,8 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
     screen = {
       kind: 'start',
       remainingCount,
-      reviewedToday: queue?.reviewedToday ?? 0,
-      dailyTarget: queue?.dailyTarget ?? 0,
+      reviewedToday: queue.reviewedToday,
+      dailyTarget: queue.dailyTarget,
       hasItems: items.length > 0,
       continuationExhausted,
       beginBlocked: items.length === 0 || pendingGrade !== null || gradeRecovery === 'reload',
@@ -1376,7 +1377,7 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
           setStarted(true);
           setStatusMessage(_('Review started.'));
         },
-        onTryAgain: () => void loadQueue(),
+        onTryAgain: () => void loadQueue({ resetProgress: !started }),
         onContinue: continueQueue,
         onReveal: () => void reveal(),
         onSelectOption: setSelectedOptionId,

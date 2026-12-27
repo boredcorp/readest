@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import BookshelfItem from '@/app/library/components/BookshelfItem';
 import { removeLocalCopies } from '@/integrations/learningbored/download-removal';
+import { reserveRemoval, settleRemoval } from '@/integrations/learningbored/removal-journal';
 import { updateTransferSession } from '@/integrations/learningbored/transfer-account';
 import { useLibraryStore } from '@/store/libraryStore';
 import type { Book } from '@/types/book';
@@ -171,6 +172,25 @@ describe('bookshelf click to open', () => {
     expect(download).not.toHaveBeenCalled();
     expect(service.saveLibraryBooks).not.toHaveBeenCalled();
     expect(navigateToReader).not.toHaveBeenCalled();
+  });
+
+  it('does not start a cloud download if removal settled during the local file check', async () => {
+    service.isBookAvailable.mockImplementationOnce(async () => {
+      const job = reserveRemoval('cedar', book, false, 1, false);
+      settleRemoval('cedar', job, false);
+      return false;
+    });
+    await clickBook();
+    expect(download).not.toHaveBeenCalled();
+    expect(navigateToReader).not.toHaveBeenCalled();
+  });
+
+  it('keeps the existing local file readable during cloud-only removal', async () => {
+    reserveRemoval('cedar', book, false, 1, false);
+    service.isBookAvailable.mockResolvedValue(true);
+    await clickBook();
+    expect(download).not.toHaveBeenCalled();
+    expect(navigateToReader).toHaveBeenCalledOnce();
   });
 
   it('merges on-device availability into the current record', async () => {

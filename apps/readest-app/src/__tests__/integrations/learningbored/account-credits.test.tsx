@@ -328,6 +328,64 @@ describe('Return to practice from Account', () => {
     expect(screen.queryByLabelText('From your passage')).toBeNull();
   });
 
+  async function draftSavedBoardReport() {
+    const account = studyAccount(0);
+    fireEvent.click((await viewSavedBoards())[0]!);
+    fireEvent.click(await screen.findByRole('button', { name: 'Report' }));
+    const draft = screen.getByLabelText('Details (optional)');
+    fireEvent.change(draft, { target: { value: 'Please check the second step.' } });
+    const shape = screen.getByRole('combobox', { name: 'Board shape' }) as HTMLSelectElement;
+    return { account, draft, shape };
+  }
+
+  it('retains the saved Board and unsent feedback while retrying a transient reshape failure', async () => {
+    const { account, draft, shape } = await draftSavedBoardReport();
+    const original = shape.value;
+    account.transport.mockRejectedValueOnce(new TypeError('offline'));
+    fireEvent.change(shape, { target: { value: 'process_flow' } });
+    await screen.findByRole('alert');
+    expect(screen.getByText('The orchard cycle')).toBeTruthy();
+    expect(screen.getByDisplayValue('Please check the second step.')).toBe(draft);
+    expect(shape.value).toBe(original);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => {
+      expect(shape.disabled).toBe(false);
+      expect(shape.value).toBe('process_flow');
+    });
+    for (const status of [503, 404]) {
+      account.transport.mockResolvedValueOnce(new Response('Temporary proxy error', { status }));
+      fireEvent.change(shape, { target: { value: original } });
+      await screen.findByRole('alert');
+      expect(shape.value).toBe('process_flow');
+      expect(screen.getByDisplayValue('Please check the second step.')).toBe(draft);
+    }
+    fireEvent.change(shape, { target: { value: original } });
+    await waitFor(() => expect(shape.disabled).toBe(false));
+    expect(shape.value).toBe(original);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByDisplayValue('Please check the second step.')).toBe(draft);
+    expect(account.transport.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true);
+    account.switchUser();
+    expect(screen.queryByDisplayValue('Please check the second step.')).toBeNull();
+  });
+
+  it.each([401, 403, 404, 'wrong document', 'wrong Board'] as const)(
+    'clears the saved Board and feedback on a rejected reshape (%s)',
+    async (failure) => {
+      const { account, shape } = await draftSavedBoardReport();
+      if (failure === 'wrong document') account.saved.documentId = 'doc_one';
+      else if (failure === 'wrong Board') account.saved.id = 'another_board';
+      else
+        account.transport.mockResolvedValueOnce(
+          Response.json({ error: 'not_found' }, { status: failure }),
+        );
+      fireEvent.change(shape, { target: { value: 'process_flow' } });
+      await screen.findByRole('alert');
+      expect(screen.queryByText('The orchard cycle')).toBeNull();
+      expect(screen.queryByDisplayValue('Please check the second step.')).toBeNull();
+    },
+  );
+
   it('offers the same optional clarity and correction actions at zero Chalk without creating study material', async () => {
     const account = studyAccount(0);
     fireEvent.click((await viewSavedBoards())[0]!);

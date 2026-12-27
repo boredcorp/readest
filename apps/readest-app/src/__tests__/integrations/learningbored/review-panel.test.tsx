@@ -937,6 +937,90 @@ describe('LearningBored review panel', () => {
     ).toEqual(['interactive', 'recovered']);
   });
 
+  it.each(['offline', 'rejected'] as const)(
+    'keeps the %s grade recovery action across a failed queue load and reconnect',
+    async (result) => {
+      const previous = reserveOtherBookGrade();
+      const item = dueItem('recall-one', 'Which fictional component moves?');
+      const client = createClient([item]);
+      vi.mocked(client.submitReviewGrade).mockRejectedValueOnce(
+        result === 'offline'
+          ? new Error('Offline')
+          : Object.assign(new Error('Stale'), { status: 400, code: 'invalid_request' }),
+      );
+      vi.mocked(client.getNextReviewItems).mockRejectedValueOnce(new Error('Offline'));
+      render(<LearningBoredReviewPanel client={client} onClose={vi.fn()} />);
+
+      const reconnect = await screen.findByRole('button', { name: 'Try again' });
+      const retry = result === 'offline';
+      const action = { name: retry ? 'Retry grade' : 'Reload review' };
+      expect(screen.getByRole('button', action)).toBeTruthy();
+      fireEvent.click(reconnect);
+      const blocked = await screen.findByRole('button', {
+        name: 'Confirm the pending grade first',
+      });
+      expect((blocked as HTMLButtonElement).disabled).toBe(true);
+      expect(client.submitReviewGrade).toHaveBeenCalledTimes(1);
+      expect(localStorage).toHaveLength(retry ? 1 : 0);
+      fireEvent.click(screen.getByRole('button', action));
+
+      await beginReview();
+      expect(screen.getByText('Question 1 of 1')).toBeTruthy();
+      expect(client.submitReviewGrade).toHaveBeenCalledTimes(retry ? 2 : 1);
+      for (const [request] of vi.mocked(client.submitReviewGrade).mock.calls) {
+        expect(request).toEqual({ ...previous, delivery: 'recovered' });
+      }
+      expect(globalThis.crypto.randomUUID).not.toHaveBeenCalled();
+      expect(localStorage).toHaveLength(0);
+    },
+  );
+
+  it('retires a confirmed retry even when the new queue fails to load', async () => {
+    const first = dueItem('recall-one', 'Which fictional component moves?');
+    const second = dueItem('recall-two', 'What remains stationary?', 'short_answer');
+    const client = createClient([second]);
+    vi.mocked(client.submitReviewGrade).mockRejectedValueOnce(new Error('Lost receipt'));
+    vi.mocked(client.getNextReviewItems)
+      .mockResolvedValueOnce(reviewQueue([first, second]))
+      .mockRejectedValueOnce(new Error('Offline'));
+    render(<LearningBoredReviewPanel client={client} onClose={vi.fn()} />);
+    await beginReview();
+    fireEvent.keyDown(window, { key: ' ', code: 'Space' });
+    await screen.findByText('The inner fictional rotor moves.');
+    await waitForGradesReady();
+    fireEvent.keyDown(window, { key: '3', code: 'Digit3' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry grade' }));
+
+    await screen.findByText('Your review queue could not be loaded. Please try again.');
+    expect(screen.queryByText(first.recallItem.stem)).toBeNull();
+    expect(localStorage).toHaveLength(0);
+    fireEvent.keyDown(window, { key: ' ', code: 'Space' });
+    expect(client.revealReviewItem).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText(second.recallItem.stem)).toBeTruthy();
+    expect(screen.getByText('Question 2 of 2')).toBeTruthy();
+    expect(client.submitReviewGrade).toHaveBeenCalledTimes(2);
+    expect(globalThis.crypto.randomUUID).toHaveBeenCalledTimes(1);
+  });
+
+  it('can confirm a saved grade directly while the initial queue is unavailable', async () => {
+    const previous = reserveOtherBookGrade();
+    const client = createClient([]);
+    vi.mocked(client.submitReviewGrade).mockRejectedValueOnce(new Error('Offline'));
+    vi.mocked(client.getNextReviewItems).mockRejectedValueOnce(new Error('Offline'));
+    render(<LearningBoredReviewPanel client={client} onClose={vi.fn()} />);
+    const reconnect = await screen.findByRole('button', { name: 'Try again' });
+    fireEvent.click(screen.getByRole('button', { name: 'Retry grade' }));
+    expect((reconnect as HTMLButtonElement).disabled).toBe(true);
+    await waitFor(() => expect(client.getNextReviewItems).toHaveBeenCalledTimes(2));
+    expect(client.submitReviewGrade).toHaveBeenLastCalledWith({
+      ...previous,
+      delivery: 'recovered',
+    });
+    expect(localStorage).toHaveLength(0);
+    expect(screen.queryByRole('button', { name: 'Retry grade' })).toBeNull();
+  });
+
   it('excludes a previous grade from session progress when reopening requires a retry', async () => {
     const previous = reserveOtherBookGrade();
     const item = dueItem('recall-one', 'Which fictional component moves?');

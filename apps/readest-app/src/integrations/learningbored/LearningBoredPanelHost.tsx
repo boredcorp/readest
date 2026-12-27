@@ -7,7 +7,8 @@ import { nanoid } from 'nanoid';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useReaderStore } from '@/store/readerStore';
 import { useSidebarStore } from '@/store/sidebarStore';
-import type { BookNote } from '@/types/book';
+import type { Book, BookNote } from '@/types/book';
+import { eventDispatcher } from '@/utils/event';
 import { getLearningBoredBookId } from './book';
 import { subscribeToLearningBoredCaptures } from './bridge';
 import type { LearningBoredClient, LearningBoredReaderDocument } from './client';
@@ -17,7 +18,7 @@ import LearningBoredProgressPanel from './LearningBoredProgressPanel';
 import LearningBoredReviewPanel from './LearningBoredReviewPanel';
 import { isLearningBoredPrivateBetaProfile } from './private-beta-policy';
 import { subscribeToStudyDocumentRemoval } from './study-document-removal';
-import { isSupportedPassageLength } from './capture-preflight';
+import { CAPTURE_NOT_SENT, prepareCaptureRequest } from './capture-preflight';
 import { StudyAccountContext } from './study-storage';
 import { resolveLearningBoredCfiLocation } from './location';
 import {
@@ -72,6 +73,15 @@ const LearningBoredPanelHost: React.FC<LearningBoredPanelHostProps> = (props) =>
   return <StudyPanels key={account?.revision} {...props} />;
 };
 
+function captureDocument(bookKey: string, book: Book): LearningBoredReaderDocument {
+  return {
+    bookId: getLearningBoredBookId(bookKey, book),
+    title: book.title,
+    ...(book.author?.trim() ? { author: book.author.trim() } : {}),
+    format: book.format,
+  };
+}
+
 const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOverride }) => {
   const account = useContext(StudyAccountContext) ?? undefined;
   const _ = useLearningBoredTranslation();
@@ -100,15 +110,31 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
 
   useEffect(() => {
     return subscribeToLearningBoredCaptures(({ bookKey, passage }) => {
-      if ((account && !account.isCurrent()) || !isSupportedPassageLength(passage.selectedText))
+      if (account && !account.isCurrent()) return;
+      const book = getBookData(bookKey)?.book;
+      const request =
+        book &&
+        prepareCaptureRequest(
+          captureDocument(bookKey, book),
+          passage,
+          isLearningBoredPrivateBetaProfile(),
+        );
+      if (!request) {
+        void eventDispatcher.dispatch('toast', {
+          type: 'warning',
+          message: _(CAPTURE_NOT_SENT),
+          timeout: 4000,
+        });
         return;
+      }
+      const { chapter: _chapter, ...source } = passage;
       const previous = readLearningBoredReaderSession(passage.bookId, account);
       const session: LearningBoredReaderSession = {
         version: 2,
         ...(account ? { captureId: nanoid() } : {}),
         bookId: passage.bookId,
         panelOpen: true,
-        passage,
+        passage: request.chapter ? passage : source,
         generationId: null,
         boardId: null,
         showScaffold: previous?.showScaffold ?? true,
@@ -137,7 +163,7 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
         revision: (current?.revision ?? 0) + 1,
       }));
     });
-  }, [account, sideBarBookKey, setSideBarBookKey]);
+  }, [_, account, getBookData, sideBarBookKey, setSideBarBookKey]);
 
   const bookId =
     sideBarBookKey && activeBookData?.book
@@ -176,12 +202,7 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
   const document = useMemo<LearningBoredReaderDocument | null>(() => {
     const book = panelBookData?.book;
     if (!active || !book) return null;
-    return {
-      bookId: active.session.bookId,
-      title: book.title,
-      ...(book.author?.trim() ? { author: book.author.trim() } : {}),
-      format: book.format,
-    };
+    return captureDocument(active.bookKey, book);
   }, [active, panelBookData?.book]);
 
   const highlighter = useMemo(() => {

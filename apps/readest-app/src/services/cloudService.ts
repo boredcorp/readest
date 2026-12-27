@@ -206,7 +206,7 @@ export async function downloadBookCovers(
     cfp: `${CLOUD_BOOKS_SUBDIR}/${getCoverFilename(book)}`,
   }));
   // Capture before the URL request, which can itself outlive a removal.
-  const downloads = books.map((book) => trackDownload(book, owner));
+  const downloads = books.map((book) => trackDownload(book, owner, undefined, 'cloud'));
   try {
     const downloadUrls = await batchGetDownloadUrls(filePaths, owner);
     await Promise.all(
@@ -254,7 +254,7 @@ export async function downloadBook(
 ): Promise<void> {
   const owner = requireTransferOwner();
   if (onlyCover && deviceRemoved(owner, book.hash)) return;
-  const download = trackDownload(book, owner, signal);
+  const download = trackDownload(book, owner, signal, 'cloud');
   try {
     download?.check();
     let bookDownloaded = false;

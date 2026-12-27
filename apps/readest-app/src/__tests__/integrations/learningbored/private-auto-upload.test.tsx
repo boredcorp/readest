@@ -4,10 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import BookItem from '@/app/library/components/BookItem';
 import { saveSysSettings } from '@/helpers/settings';
 import { observeAutoUploadChoice } from '@/integrations/learningbored/auto-upload';
+import {
+  publishImportBatch,
+  queueIndexedImports,
+} from '@/integrations/learningbored/import-uploads';
 import { eventDispatcher } from '@/utils/event';
 import { loadSettings, saveSettings } from '@/services/settingsService';
 import { transferManager } from '@/services/transferManager';
 import { useSettingsStore } from '@/store/settingsStore';
+import { useLibraryStore } from '@/store/libraryStore';
 import type { EnvConfigType } from '@/services/environment';
 import type { Book } from '@/types/book';
 import type { FileSystem } from '@/types/system';
@@ -56,9 +61,61 @@ describe('private whole-book upload choice', () => {
 
   afterEach(() => {
     cleanup();
+    useLibraryStore.getState().setLibrary([]);
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     localStorage.clear();
+  });
+
+  it('indexes slow and later batches before an immediate upload receipt can arrive', async () => {
+    const first = { ...book };
+    const slow = { ...book, hash: 'slow' };
+    const later = { ...book, hash: 'later' };
+    const pending = Promise.withResolvers<Book>();
+    const receipts: Promise<void>[] = [];
+    const saved = vi.fn();
+    const config = {
+      getAppService: async () => ({ saveLibraryBooks: saved }),
+    } as unknown as EnvConfigType;
+    const enqueue = vi.fn((row: Book) => {
+      const store = useLibraryStore.getState();
+      expect(store.getBookByHash(row.hash)).toBe(row);
+      receipts.push(store.updateBook(config, row, (current) => ({ ...current, uploadedAt: 123 })));
+    });
+    const batch = publishImportBatch(
+      config,
+      [Promise.resolve(first), pending.promise, Promise.resolve(null)],
+      enqueue,
+    );
+    await Promise.resolve();
+    expect(enqueue).not.toHaveBeenCalled();
+    pending.resolve(slow);
+    await batch;
+    await Promise.all(receipts);
+    await publishImportBatch(config, [Promise.resolve(later)], enqueue);
+    await Promise.all(receipts);
+    expect(enqueue).toHaveBeenCalledTimes(3);
+    expect(saved).toHaveBeenLastCalledWith(
+      [first, slow, later].map((row) => ({ ...row, uploadedAt: 123 })),
+    );
+  });
+
+  it('checks the live row before a delayed open-with upload', () => {
+    const enqueue = vi.fn();
+    for (const rows of [
+      [],
+      [{ ...book, deletedAt: 3 }],
+      [{ ...book, uploadedAt: 4 }],
+      [{ ...book, createdAt: 5 }],
+    ]) {
+      useLibraryStore.getState().setLibrary(rows);
+      queueIndexedImports([book], enqueue);
+    }
+    expect(enqueue).not.toHaveBeenCalled();
+    const live = { ...book, updatedAt: 7 };
+    useLibraryStore.getState().setLibrary([live]);
+    queueIndexedImports([book], enqueue);
+    expect(enqueue).toHaveBeenCalledExactlyOnceWith(live);
   });
 
   it('keeps an explicit opt-out through an older tab saving a library sync and a reload', async () => {

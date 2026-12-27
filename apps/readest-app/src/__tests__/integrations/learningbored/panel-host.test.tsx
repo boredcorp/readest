@@ -39,6 +39,7 @@ vi.mock('@/store/readerStore', () => ({
   useReaderStore: () => ({ getView: () => null }),
 }));
 
+import { eventDispatcher } from '@/utils/event';
 import { publishLearningBoredCapture } from '@/integrations/learningbored/bridge';
 import type { LearningBoredClient } from '@/integrations/learningbored/client';
 import LearningBoredPanelHost from '@/integrations/learningbored/LearningBoredPanelHost';
@@ -240,6 +241,39 @@ describe('LearningBored panel host', () => {
     expect(createGeneration).toHaveBeenCalledOnce();
     expect(JSON.stringify(localStorage)).toBe(before);
     expect(screen.getByText('The original selection is valid.')).toBeTruthy();
+  });
+
+  it('keeps the previous capture on invalid evidence and omits overlong chapter labels from storage', () => {
+    const createGeneration = vi.fn<LearningBoredClient['createGeneration']>(
+      () => new Promise(() => {}),
+    );
+    const reader = privateReader({ ...createLearningBoredPreviewClient(), createGeneration });
+    reader.setAccount('learner-a');
+    const passage = createPassage('The original selection is valid.');
+    const chapter = 'x'.repeat(513);
+    act(() =>
+      publishLearningBoredCapture({ bookKey: 'book-key', passage: { ...passage, chapter } }),
+    );
+    expect(createGeneration).toHaveBeenCalledOnce();
+    const before = JSON.stringify(localStorage);
+    expect(before).not.toContain(chapter);
+    const location = { ...passage.location, sectionHref: 'x'.repeat(4097) };
+    const warning = vi.fn();
+    eventDispatcher.on('toast', warning);
+    try {
+      act(() =>
+        publishLearningBoredCapture({ bookKey: 'book-key', passage: { ...passage, location } }),
+      );
+      expect(warning.mock.calls[0]?.[0].detail).toMatchObject({
+        type: 'warning',
+        message: expect.stringMatching(/not sent/i),
+      });
+    } finally {
+      eventDispatcher.off('toast', warning);
+    }
+    expect(createGeneration).toHaveBeenCalledOnce();
+    expect(JSON.stringify(localStorage)).toBe(before);
+    expect(screen.getByText(passage.selectedText)).toBeTruthy();
   });
 
   it.each([20, 12000])('submits the exact %i character selection', (length) => {

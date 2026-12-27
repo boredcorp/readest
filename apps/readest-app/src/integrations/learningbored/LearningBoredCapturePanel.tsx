@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useId, useReducer, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState } from 'react';
 import { Ellipsis, Trash2 } from 'lucide-react';
 
 import {
@@ -16,6 +16,7 @@ import {
   type LearningBoredReaderDocument,
   type LearningBoredSourceSpan,
 } from './client';
+import { CAPTURE_NOT_SENT, prepareCaptureRequest } from './capture-preflight';
 import { startLearningBoredPoller } from './polling';
 import { isLearningBoredPrivateBetaProfile } from './private-beta-policy';
 import type { LearningBoredReaderSession } from './session';
@@ -612,8 +613,15 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     themeRefreshRevision,
   ]);
 
+  const request = useMemo(
+    () =>
+      document && session.passage && !machine.generation
+        ? prepareCaptureRequest(document, session.passage, structuralOnly)
+        : null,
+    [document, session.passage, machine.generation, structuralOnly],
+  );
   const startGeneration = useCallback(async () => {
-    if (!client || !document || !session.passage || machine.operation === 'creating') return;
+    if (!client || !request || machine.operation === 'creating') return;
 
     operationControllerRef.current?.abort();
     const controller = new AbortController();
@@ -621,24 +629,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     dispatch({ type: 'operation_started', operation: 'creating' });
 
     try {
-      const snapshot = await client.createGeneration(
-        {
-          document,
-          selectedText: session.passage.selectedText,
-          surroundingContext: session.passage.surroundingContext,
-          contextOffset: session.passage.contextOffset,
-          ...(session.passage.chapter ? { chapter: session.passage.chapter } : {}),
-          ...(session.passage.location.pageLabel
-            ? { pageLabel: session.passage.location.pageLabel }
-            : {}),
-          location: session.passage.location,
-          // session.kind is a free display choice. It must never change the generation fingerprint.
-          recallItemTarget: 6,
-          allowFigures: !structuralOnly,
-          allowScaffold: true,
-        },
-        { signal: controller.signal },
-      );
+      const snapshot = await client.createGeneration(request, { signal: controller.signal });
       if (!controller.signal.aborted) await applySnapshot(snapshot, controller.signal);
     } catch (error) {
       if (!controller.signal.aborted) {
@@ -654,7 +645,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     } finally {
       if (operationControllerRef.current === controller) operationControllerRef.current = null;
     }
-  }, [_, applySnapshot, client, document, machine.operation, session.passage, structuralOnly]);
+  }, [_, applySnapshot, client, machine.operation, request]);
 
   useEffect(() => {
     if (
@@ -987,16 +978,22 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
         </p>
       ) : null}
       {!machine.generation && machine.operation !== 'creating' ? (
-        <LearningBoredGenerationState
-          state={{
-            kind: 'ready',
-            connected: Boolean(client && document),
-            resubmission: !freshCapture || Boolean(machine.error),
-            error: machine.error,
-          }}
-          onStart={() => void handleRetry()}
-          translate={_}
-        />
+        document && session.passage && !request ? (
+          <p role='alert' className={learningBoredWorkSurfaceStyles['warning']}>
+            {_(CAPTURE_NOT_SENT)}
+          </p>
+        ) : (
+          <LearningBoredGenerationState
+            state={{
+              kind: 'ready',
+              connected: Boolean(client && document),
+              resubmission: !freshCapture || Boolean(machine.error),
+              error: machine.error,
+            }}
+            onStart={() => void handleRetry()}
+            translate={_}
+          />
+        )
       ) : null}
 
       {machine.operation === 'creating' || (status && isActiveGeneration(status)) ? (

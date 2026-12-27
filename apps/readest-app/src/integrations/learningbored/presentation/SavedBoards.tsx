@@ -16,6 +16,20 @@ type Props = {
   onClose: () => void;
 };
 
+// Keep a confirmed view only for temporary read failures. Identity errors,
+// lost access and a confirmed deletion must unmount the Board and its draft.
+function isTransientReadFailure(error: unknown) {
+  if (!error || typeof error !== 'object') return false;
+  if (!('status' in error)) return error instanceof TypeError;
+  const { status } = error;
+  return (
+    status === 408 ||
+    status === 429 ||
+    (typeof status === 'number' && status >= 500) ||
+    (status === 404 && 'code' in error && error.code === 'http_error')
+  );
+}
+
 // Reading, reshaping and checking answer status are free reads. Only a
 // deliberate response or correction may write from this view.
 export default function SavedBoards({ account, client, documentId, onClose }: Props) {
@@ -23,12 +37,16 @@ export default function SavedBoards({ account, client, documentId, onClose }: Pr
   const theme = useLearningBoredPresentationTheme();
   const [links, setLinks] = useState<Map<string, string> | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
-  const [board, setBoard] = useState<LearningBoredBoardResult | null>(null);
-  const [kind, setKind] = useState<LearningBoredBoardResult['kind'] | null>(null);
+  const [confirmed, setConfirmed] = useState<{
+    board: LearningBoredBoardResult;
+    kind: LearningBoredBoardResult['kind'];
+  } | null>(null);
+  const [request, setRequest] = useState<{ kind?: LearningBoredBoardResult['kind'] }>({});
   const [reshaping, setReshaping] = useState(false);
   const [help, setHelp] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [retry, setRetry] = useState(0);
+  const board = confirmed?.board;
+  const displayedKind = failed ? confirmed?.kind : (request.kind ?? confirmed?.kind);
 
   useEffect(() => {
     if (!account.isCurrent() || (!selected && links)) return;
@@ -37,6 +55,7 @@ export default function SavedBoards({ account, client, documentId, onClose }: Pr
     const options = { signal: controller.signal };
     const load = async () => {
       if (selected) {
+        const { kind } = request;
         const view = { includeScaffold: false, includeSource: true };
         const result = kind
           ? await client.rerenderBoard(selected, { ...view, kind }, options)
@@ -44,7 +63,7 @@ export default function SavedBoards({ account, client, documentId, onClose }: Pr
         if (result.id !== selected || result.documentId !== documentId || !result.selectedText)
           throw new Error();
         if (current()) {
-          setBoard(result);
+          setConfirmed({ board: result, kind: kind ?? result.kind });
           setReshaping(false);
         }
       } else {
@@ -60,15 +79,17 @@ export default function SavedBoards({ account, client, documentId, onClose }: Pr
         if (current()) setLinks(unique);
       }
     };
-    void load().catch(() => {
+    void load().catch((error: unknown) => {
       if (current()) {
-        setBoard(null);
+        if (!request.kind || !isTransientReadFailure(error)) setConfirmed(null);
         setReshaping(false);
         setFailed(true);
       }
     });
     return () => controller.abort();
-  }, [account, client, documentId, links, selected, kind, retry]);
+  }, [account, client, documentId, links, selected, request]);
+
+  if (!account.isCurrent()) return null;
 
   return (
     <WorkSurface stageLabel='Saved Boards' theme={theme} translate={_} onClose={onClose}>
@@ -78,8 +99,8 @@ export default function SavedBoards({ account, client, documentId, onClose }: Pr
           className={styles['secondaryButton']}
           onClick={() => {
             setSelected(null);
-            setBoard(null);
-            setKind(null);
+            setConfirmed(null);
+            setRequest({});
             setReshaping(false);
             setHelp(false);
             setFailed(false);
@@ -88,38 +109,45 @@ export default function SavedBoards({ account, client, documentId, onClose }: Pr
           {_('Back to Boards')}
         </button>
       )}
-      {failed ? (
+      {failed && (
         <div role='alert'>
-          <p>{_('Could not open saved Boards. Check your connection and try again.')}</p>
+          <p>
+            {board
+              ? _('Could not change the shape. Your previous Board is still open.')
+              : _('Could not open saved Boards. Check your connection and try again.')}
+          </p>
           <button
             type='button'
             className={styles['secondaryButton']}
             onClick={() => {
               setFailed(false);
-              setRetry((value) => value + 1);
+              setReshaping(Boolean(board));
+              setRequest({ ...request });
             }}
           >
             {_('Try again')}
           </button>
         </div>
-      ) : board ? (
+      )}
+      {board ? (
         <LearningBoredBoardWithFeedback
           key={board.id}
           client={client}
           board={board}
           passageText={board.selectedText}
-          selectedKind={kind ?? board.kind}
+          selectedKind={displayedKind ?? board.kind}
           rerendering={reshaping}
           onKindChange={(next) => {
-            if (next === (kind ?? board.kind) || !account.isCurrent()) return;
+            if (next === displayedKind || !account.isCurrent()) return;
+            setFailed(false);
             setReshaping(true);
-            setKind(next);
+            setRequest({ kind: next });
           }}
           showScaffold={help}
           onScaffoldChange={setHelp}
           translate={_}
         />
-      ) : !selected && links ? (
+      ) : failed ? null : !selected && links ? (
         <div className={styles['buttonStack']}>
           {Array.from(links, ([id, name], index) => (
             <button

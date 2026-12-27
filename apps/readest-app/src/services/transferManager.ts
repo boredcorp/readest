@@ -763,7 +763,7 @@ class TransferManager {
         const latest = this.getLibrary().find((entry) => entry.hash === book.hash);
         const update = latest && resolve(latest);
         if (update && transfer.type === 'download') {
-          const download = trackDownload(update, owner, signal);
+          const download = trackDownload(update, owner, signal, 'cloud');
           try {
             if (deviceGeneration(owner, update.hash) !== transfer.deviceGeneration) {
               store.removeTransfer(transfer.id);

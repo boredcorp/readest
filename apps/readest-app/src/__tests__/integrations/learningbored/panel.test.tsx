@@ -233,6 +233,7 @@ function createClient(overrides: Partial<LearningBoredClient> = {}): LearningBor
 
 function renderPanel(input?: {
   session?: LearningBoredReaderSession;
+  document?: LearningBoredCapturePanelProps['document'];
   client?: LearningBoredClient | null;
   onSessionPatch?: LearningBoredCapturePanelProps['onSessionPatch'];
   onStartReview?: NonNullable<LearningBoredCapturePanelProps['onStartReview']>;
@@ -255,7 +256,7 @@ function renderPanel(input?: {
     isOpen: true,
     freshCapture: true,
     session,
-    document: documentInput,
+    document: input?.document ?? documentInput,
     client,
     onClose: vi.fn(),
     onClear: vi.fn(),
@@ -439,6 +440,50 @@ describe('LearningBored reader result panel', () => {
     expect(screen.getByRole('button', { name: translations['Clear passage'] }).textContent).toBe(
       translations['Clear passage'],
     );
+  });
+
+  it.each([512, 513])(
+    'sends exact evidence and only supported chapter and author labels (%i)',
+    (length) => {
+      const label = 'x'.repeat(length);
+      const createGeneration = vi.fn<LearningBoredClient['createGeneration']>(
+        () => new Promise(() => {}),
+      );
+      renderPanel({
+        session: createSession({ generationId: null, passage: { ...passage, chapter: label } }),
+        document: { ...documentInput, author: label },
+        client: createClient({ createGeneration }),
+      });
+      expect(createGeneration).toHaveBeenCalledOnce();
+      const input = createGeneration.mock.calls[0]![0];
+      expect(input.document.author).toBe(length === 512 ? label : undefined);
+      expect(input.chapter).toBe(length === 512 ? label : undefined);
+      expect(input).toMatchObject({
+        document: { bookId: passage.bookId, title: documentInput.title },
+        selectedText: passage.selectedText,
+        surroundingContext: passage.surroundingContext,
+        contextOffset: passage.contextOffset,
+        location: passage.location,
+      });
+    },
+  );
+
+  it.each([
+    { field: 'title', document: { ...documentInput, title: 'x'.repeat(513) }, passage },
+    { field: 'book', document: documentInput, passage: { ...passage, bookId: 'other' } },
+    { field: 'offset', document: documentInput, passage: { ...passage, contextOffset: 0 } },
+    {
+      field: 'locator',
+      document: documentInput,
+      passage: { ...passage, location: { ...passage.location, cfi: 'x'.repeat(8193) } },
+    },
+  ])('does not send a request or imply a charge for invalid $field', ({ document, passage }) => {
+    const client = createClient();
+    renderPanel({ session: createSession({ generationId: null, passage }), document, client });
+    expect(client.createGeneration).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toMatch(/not sent/i);
+    expect(screen.queryByText(/may still finish|costs 1 Chalk/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Board it' })).toBeNull();
   });
 
   it('prevents local clearing while a new Board request is awaiting confirmation', async () => {

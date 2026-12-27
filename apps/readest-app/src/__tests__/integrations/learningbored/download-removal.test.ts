@@ -6,6 +6,8 @@ import { useBookDataStore } from '@/store/bookDataStore';
 import { deleteBook, downloadBook, downloadBookCovers } from '@/services/cloudService';
 import { transferManager as queue } from '@/services/transferManager';
 import { useTransferStore } from '@/store/transferStore';
+import { deviceRemoved } from '@/integrations/learningbored/download-removal';
+import { reserveRemoval, settleRemoval } from '@/integrations/learningbored/removal-journal';
 import { webDownload } from '@/utils/transfer';
 import type { Book } from '@/types/book';
 import type { AppService, FileSystem } from '@/types/system';
@@ -141,6 +143,53 @@ describe('private Reader downloads during removal', () => {
       expect(book.deletedAt).toBe(4);
     },
   );
+
+  it('blocks a stale tab opening a book after device removal while cloud deletion is still pending', async () => {
+    const stale = { ...book };
+    const pending = Promise.withResolvers<Response>();
+    fetchFile.mockImplementationOnce(() => pending.promise);
+    const job = queue.prepareRemoval(book, owner, 'both')!;
+    const removing = deleteBook(fs, book, 'both');
+    await vi.waitFor(() => expect(fetchFile).toHaveBeenCalledOnce());
+    expect(deviceRemoved(owner, book.hash)).toBe(true);
+
+    vi.resetModules();
+    const tab = await import('@/integrations/learningbored/transfer-account');
+    tab.updateTransferSession({ user: { id: owner }, access_token: 'fictional' });
+    const other = await import('@/services/cloudService');
+    try {
+      await expect(other.downloadBook(app, fs, 'Books', stale)).rejects.toThrow();
+    } finally {
+      pending.resolve(Response.json({ state: 'deleted' }));
+      await removing;
+      settleRemoval(owner, job, true);
+    }
+    expect(webDownload).not.toHaveBeenCalled();
+    expect(files.size).toBe(0);
+    expect(stale.downloadedAt).toBeUndefined();
+    expect(deviceRemoved(owner, book.hash)).toBe(true);
+  });
+
+  it('invalidates an in-flight cloud URL even when removal settles without a device deletion', async () => {
+    files.add(olive + '/cover.png');
+    const stale = { ...book };
+    const pending = Promise.withResolvers<void>();
+    vi.mocked(webDownload).mockImplementationOnce(async () => {
+      await pending.promise;
+      return response();
+    });
+    const download = downloadBook(app, fs, 'Books', stale);
+    await vi.waitFor(() => expect(webDownload).toHaveBeenCalledOnce());
+    const job = reserveRemoval(owner, book, false, 1, false);
+    settleRemoval(owner, job, false);
+    pending.resolve();
+    await expect(download).rejects.toThrow();
+    expect(files.has(olive + '/book.epub')).toBe(false);
+    expect(stale.downloadedAt).toBeUndefined();
+    // A new cloud copy after settlement may be downloaded normally.
+    await downloadBook(app, fs, 'Books', book);
+    expect(book.downloadedAt).toBeGreaterThan(0);
+  });
 
   it('lets other books in a delayed cover batch finish without resurrecting a removed cover', async () => {
     const stale = { ...book };

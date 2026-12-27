@@ -1,4 +1,4 @@
-import { Blob as StreamBlob } from 'node:buffer';
+import { Blob as StreamBlob, Buffer } from 'node:buffer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { restoreFromBackupZip } from '@/services/backupService';
 import { loadBookConfig, loadBookNav } from '@/services/bookService';
@@ -175,6 +175,25 @@ it('reopens notes, progress and navigation from a ZIP added to an empty web libr
     JSON.stringify(nav),
   );
 });
+
+it.each(['A. Writer', 'fictional book', 'blue moon'])(
+  'rejects equal-length ZIP corruption before publishing a private book (%s)',
+  async (marker) => {
+    const { ERR_INVALID_SIGNATURE } = await import('@zip.js/zip.js');
+    const { service } = emptyLibrary();
+    const zip = await archive(JSON.stringify(config));
+    // Stored entries let us change a payload byte without changing the length or JSON shape.
+    const bytes = Buffer.from(await zip.arrayBuffer());
+    const offset = bytes.indexOf(marker);
+    expect(offset).toBeGreaterThan(0);
+    bytes[offset] = bytes[offset]! ^ 1;
+    await expect(
+      restoreFromBackupZip(service as unknown as AppService, new Blob([bytes])),
+    ).rejects.toThrow(ERR_INVALID_SIGNATURE);
+    expect(service.writeFile).not.toHaveBeenCalled();
+    expect(service.saveLibraryBooks).not.toHaveBeenCalled();
+  },
+);
 
 it('can read a previously restored binary config as UTF-8 without changing its bytes', async () => {
   const fs = new WebAppService().fs;

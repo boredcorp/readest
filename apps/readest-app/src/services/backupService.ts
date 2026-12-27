@@ -234,7 +234,9 @@ export async function restoreFromBackupZip(
   const restore = beginBackupRestore(appService);
   await configureZip();
   const { BlobReader, ZipReader } = await import('@zip.js/zip.js');
-  const reader = new ZipReader(new BlobReader(zipBlob));
+  // A fresh device has no original bytes to compare. Verify each private ZIP
+  // entry as it is read, including the library and each book's sidecars.
+  const reader = new ZipReader(new BlobReader(zipBlob), { checkSignature: restore.isPrivate });
   try {
     return await restoreEntries(appService, await reader.getEntries(), restore, onProgress);
   } finally {

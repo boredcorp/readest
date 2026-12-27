@@ -1,5 +1,6 @@
 import type { Book } from '@/types/book';
 import { getLearningBoredPrivateBetaPolicy } from './private-beta-policy';
+import { trackCloudCopy } from './removal-journal';
 import { requireTransferOwner, transferOwner } from './transfer-account';
 
 // Separate from the cloud queue lock. A queued download already holds that lock,
@@ -63,11 +64,13 @@ export function trackDownload(
   book: Pick<Book, 'hash' | 'deletedAt'>,
   owner: string | undefined,
   signal?: AbortSignal,
+  source: 'device' | 'cloud' = 'device',
 ) {
   if (!owner) return;
   const state = activity(book.hash);
   const key = deviceKey(owner, book.hash);
   const generation = deviceGeneration(owner, book.hash);
+  const cloudCurrent = source === 'cloud' ? trackCloudCopy(owner, book.hash) : undefined;
   const revision = state.removals ? -1 : state.revision;
   state.downloads++;
   return {
@@ -85,6 +88,7 @@ export function trackDownload(
       requireTransferOwner(owner);
       if (
         book.deletedAt ||
+        (cloudCurrent && !cloudCurrent()) ||
         revision !== state.revision ||
         generation !== deviceGeneration(owner, book.hash)
       )

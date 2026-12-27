@@ -2,6 +2,7 @@ import type { EnvConfigType } from '@/services/environment';
 import { useLibraryStore } from '@/store/libraryStore';
 import type { Book } from '@/types/book';
 import { trackDownload, writeDownload } from './download-removal';
+import { trackCloudCopy } from './removal-journal';
 import { transferOwner } from './transfer-account';
 
 // Checking a local file can outlive a removal, even before a download starts.
@@ -9,6 +10,7 @@ export function trackBookshelfOpen(book: Book) {
   const owner = transferOwner();
   if (owner === undefined) return;
   const download = trackDownload(book, owner ?? undefined);
+  const cloudCurrent = owner && trackCloudCopy(owner, book.hash);
 
   function isCurrent() {
     const live = useLibraryStore.getState().getBookByHash(book.hash);
@@ -24,7 +26,9 @@ export function trackBookshelfOpen(book: Book) {
 
   return {
     isCurrent,
-    canDownload: !!owner,
+    get canDownload() {
+      return !!cloudCurrent && cloudCurrent();
+    },
     async recordLocalCopy(envConfig: EnvConfigType) {
       // A signed-out legacy library can still open its own device files.
       if (!download) return;

@@ -18,6 +18,10 @@ import { eventDispatcher } from '@/utils/event';
 import { ProgressPayload } from '@/utils/transfer';
 import { throttle } from '@/utils/throttle';
 import { transferManager } from '@/services/transferManager';
+import {
+  publishImportBatch,
+  queueIndexedImports,
+} from '@/integrations/learningbored/import-uploads';
 import { removalScope, removeLibraryCopy } from '@/integrations/learningbored/cloud-deletion';
 import {
   type Download,
@@ -149,7 +153,6 @@ const LibraryPageContent = ({
     isSyncing,
     syncProgress,
     updateBook,
-    updateBooks,
     setLibrary,
     getGroupId,
     getGroupName,
@@ -404,6 +407,7 @@ const LibraryPageContent = ({
       if (!(await confirmLearningBoredImport(appService, _))) return false;
       const settings = await appService.loadSettings();
       const bookIds: string[] = [];
+      const uploads: Book[] = [];
       let privateFailure: string | null = null;
       for (const file of openWithFiles) {
         logImportDetails('log', 'Open with book:', file);
@@ -413,12 +417,7 @@ const LibraryPageContent = ({
           if (book) {
             bookIds.push(book.hash);
           }
-          if (user && book && !temp && !book.uploadedAt && settings.autoUpload) {
-            setTimeout(() => {
-              transferManager.queueAutoUpload(book, user.id, _);
-              // wait for the initialization of the transfer manager and opening of the book
-            }, 3000);
-          }
+          if (book && !temp && !book.uploadedAt) uploads.push(book);
         } catch (error) {
           logImportDetails('log', 'Failed to import book:', file, error);
           privateFailure = getPrivateImportFailure(error, privateFailure);
@@ -437,6 +436,13 @@ const LibraryPageContent = ({
         (!appService.isMobile && !settings.autoImportBooksOnOpen)
       )
         await appService.saveLibraryBooks(libraryBooks);
+
+      if (user && settings.autoUpload && uploads.length) {
+        // Wait for transfer manager initialization only after the library is indexed.
+        setTimeout(() => {
+          queueIndexedImports(uploads, (book) => transferManager.queueAutoUpload(book, user.id, _));
+        }, 3000);
+      }
 
       logImportDetails('log', 'Opening books:', bookIds);
       if (bookIds.length > 0) {
@@ -623,7 +629,7 @@ const LibraryPageContent = ({
 
   const importConfirmedFiles = async (files: SelectedFile[], groupId?: string) => {
     const atomicImport = usesAtomicBookImport(appService);
-    const { library } = useLibraryStore.getState();
+    const library = [...useLibraryStore.getState().library];
     // Build the lookup index ONCE per import batch so each book lookup is
     // O(1) instead of O(n) over the existing library. importBook also keeps
     // the index updated as new books are appended, so subsequent files in
@@ -649,9 +655,6 @@ const LibraryPageContent = ({
 
         const book = await appService?.importBook(file, library, { lookupIndex, group });
         if (!book) return null;
-        if (user && !book.uploadedAt && settings.autoUpload) {
-          transferManager.queueAutoUpload(book, user.id, _);
-        }
         successfulImports.push(book.title);
         return book;
       } catch (error) {
@@ -669,10 +672,13 @@ const LibraryPageContent = ({
     const concurrency = 4;
     for (let i = 0; i < files.length; i += concurrency) {
       const batch = files.slice(i, i + concurrency);
-      const importedBooks = (await Promise.all(batch.map(processFile))).filter((book) => !!book);
-      // Private web imports already committed each successful file with its row.
-      // Other adapters continue to defer persistence until the last batch.
-      await updateBooks(envConfig, importedBooks, { skipSave: true });
+      await publishImportBatch(
+        envConfig,
+        batch.map(processFile),
+        user && settings.autoUpload
+          ? (book) => transferManager.queueAutoUpload(book, user.id, _)
+          : undefined,
+      );
     }
 
     if (!atomicImport && successfulImports.length > 0) {
@@ -753,7 +759,8 @@ const LibraryPageContent = ({
             (owner !== user?.id || useLibraryStore.getState().getBookByHash(book.hash)?.deletedAt)
           )
             return false;
-          download = trackDownload(book, owner);
+          download = trackDownload(book, owner, undefined, 'cloud');
+          download?.check();
           await appService?.downloadBook(book, false, redownload, (progress) => {
             updateBookTransferProgress(book.hash, progress);
           });
