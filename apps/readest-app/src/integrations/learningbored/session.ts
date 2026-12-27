@@ -179,16 +179,21 @@ export function isCurrentStudyCapture(storage: StudyStorage, bookId: string, cap
 export function writeLearningBoredReaderSession(
   session: Omit<LearningBoredReaderSession, 'version'>,
   options?: LearningBoredReaderSessionOptions,
-): void {
+): boolean {
   const storage = storageFrom(options);
-  if (!storage) return;
+  if (!storage) return false;
 
   const value = { ...session, version: LEARNINGBORED_READER_SESSION_VERSION };
   if (!parseSession(value)) throw new TypeError('Invalid LearningBored reader session.');
 
   try {
-    storage.setItem(getLearningBoredReaderSessionStorageKey(session.bookId), JSON.stringify(value));
-  } catch {}
+    const key = getLearningBoredReaderSessionStorageKey(session.bookId);
+    const encoded = JSON.stringify(value);
+    storage.setItem(key, encoded);
+    return storage.getItem(key) === encoded;
+  } catch {
+    return false;
+  }
 }
 
 export function readLearningBoredReaderSession(
@@ -225,8 +230,8 @@ export function readLearningBoredReaderSession(
       kind: null,
       updatedAt: legacy.updatedAt,
     };
-    writeLearningBoredReaderSession(migrated, { ...options, storage });
-    storage.removeItem(legacyKey);
+    if (writeLearningBoredReaderSession(migrated, { ...options, storage }))
+      storage.removeItem(legacyKey);
     return migrated;
   } catch {
     try {

@@ -141,6 +141,24 @@ describe('private whole-book upload choice', () => {
     expect(localStorage.getItem('learningbored.auto-upload.v1')).toBe('false');
   });
 
+  it.each(['grid', 'list'] as const)('shows a missing file instead of a dead %s upload', (mode) => {
+    render(
+      <BookItem
+        book={{ ...book, uploadedAt: null }}
+        mode={mode}
+        coverFit='fit'
+        isSelectMode={false}
+        bookSelected={false}
+        transferProgress={null}
+        handleBookUpload={vi.fn()}
+        handleBookDownload={vi.fn()}
+        showBookDetailsModal={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: /Upload Book/ })).toBeNull();
+    expect(screen.getByText('Reimport file')).toBeTruthy();
+  });
+
   it.each(['grid', 'list'] as const)(
     'shows deliberate manual upload outside %s selection only',
     async (mode) => {
@@ -148,7 +166,7 @@ describe('private whole-book upload choice', () => {
       const upload = vi.fn();
       const item = (selecting: boolean) => (
         <BookItem
-          book={book}
+          book={{ ...book, downloadedAt: 1 }}
           mode={mode}
           coverFit='fit'
           isSelectMode={selecting}
@@ -163,7 +181,7 @@ describe('private whole-book upload choice', () => {
       const action = screen.getByRole('button', { name: 'Upload Book: The Olive Grove' });
       expect(action.querySelector('svg')).not.toBeNull();
       fireEvent.click(action);
-      expect(upload).toHaveBeenCalledExactlyOnceWith(book);
+      expect(upload).toHaveBeenCalledExactlyOnceWith({ ...book, downloadedAt: 1 });
       view.rerender(item(true));
       expect(screen.queryByRole('button', { name: /Upload Book/ })).toBeNull();
     },

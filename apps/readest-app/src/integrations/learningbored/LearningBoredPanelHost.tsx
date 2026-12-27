@@ -36,6 +36,7 @@ interface ActiveLearningBoredPanel {
   session: LearningBoredReaderSession;
   // Only a live Board it action can start a request. Never persist this intent.
   freshCapture: boolean;
+  recoveryUnavailable?: boolean;
   revision: number;
 }
 
@@ -53,16 +54,16 @@ function persistSession(
   session: LearningBoredReaderSession,
   options?: LearningBoredReaderSessionOptions,
   newCapture = false,
-): void {
+): boolean {
   // The deleting tab can already have recaptured the passage before its event arrives.
   if (
     !newCapture &&
     options?.storage &&
     !isCurrentStudyCapture(options.storage, session.bookId, session.captureId)
   )
-    return;
+    return false;
   const { version: _version, ...value } = session;
-  writeLearningBoredReaderSession(value, options);
+  return writeLearningBoredReaderSession(value, options);
 }
 
 const LearningBoredPanelHost: React.FC<LearningBoredPanelHostProps> = (props) => {
@@ -114,7 +115,17 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
         kind: previous?.kind ?? null,
         updatedAt: Date.now(),
       };
-      persistSession(session, account, true);
+      const saved = persistSession(session, account, true);
+      // A full store can leave the replaced passage in the same slot. Never
+      // remove another tab's newer capture when the write could not be verified.
+      if (
+        !saved &&
+        account &&
+        previous &&
+        isCurrentStudyCapture(account.storage, session.bookId, previous.captureId)
+      ) {
+        clearLearningBoredReaderSession(session.bookId, account);
+      }
       // Board it can come from another pane in the same Reader window.
       if (sideBarBookKey !== bookKey) setSideBarBookKey(bookKey);
       setPanelView(null);
@@ -122,6 +133,7 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
         bookKey,
         session,
         freshCapture: true,
+        recoveryUnavailable: !saved,
         revision: (current?.revision ?? 0) + 1,
       }));
     });
@@ -245,8 +257,7 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
           return current;
         }
         const session = { ...current.session, ...patch, updatedAt: Date.now() };
-        persistSession(session, account);
-        return { ...current, session };
+        return { ...current, session, recoveryUnavailable: !persistSession(session, account) };
       });
     },
     [account, activePassage, activeRevision],
@@ -257,8 +268,12 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
       setActive((current) => {
         if (!current || current.session.passage !== activePassage) return current;
         const session = { ...current.session, panelOpen, updatedAt: Date.now() };
-        persistSession(session, account);
-        return { ...current, session, freshCapture: false };
+        return {
+          ...current,
+          session,
+          freshCapture: false,
+          recoveryUnavailable: !persistSession(session, account),
+        };
       });
     },
     [account, activePassage],
@@ -337,6 +352,7 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
       key={`${active.bookKey}:${active.revision}`}
       isOpen={true}
       freshCapture={active.freshCapture}
+      recoveryUnavailable={active.recoveryUnavailable}
       session={active.session}
       document={document}
       client={client}

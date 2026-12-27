@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/hooks/useTranslation', () => ({
@@ -830,6 +830,133 @@ describe('LearningBored review panel', () => {
         delivery: 'recovered',
       }),
     );
+  });
+
+  function reserveOtherBookGrade() {
+    const other = dueItem('another-question', 'Which fictional part is stationary?');
+    other.recallItem.documentId = 'another-book';
+    const entry = createLearningBoredReviewGradeOutboxEntry(other, 'another-book', {
+      clientRequestId: 'other-tab',
+      recallItemId: other.recallItem.id,
+      reviewOccurrence: { state: 'new', dueAt: null, reps: 0, lapses: 0 },
+      grade: 'easy',
+      elapsedMs: 1200,
+    });
+    expect(writeLearningBoredReviewGradeOutbox(entry)).toEqual({ status: 'stored' });
+    return entry.request;
+  }
+
+  it.each(['confirmed', 'rejected'])(
+    'keeps the unsent answer and progress when another tab’s grade is %s',
+    async (outcome) => {
+      const item = dueItem('recall-one', 'Which fictional component moves?');
+      const client = createClient([item]);
+      if (outcome === 'rejected') {
+        vi.mocked(client.submitReviewGrade).mockRejectedValueOnce(
+          Object.assign(new Error('Removed'), { status: 404, code: 'not_found' }),
+        );
+      }
+      render(
+        <LearningBoredReviewPanel
+          client={client}
+          documentId='document-fictional'
+          onClose={vi.fn()}
+        />,
+      );
+      await beginReview();
+      fireEvent.click(screen.getByText('The inner fictional rotor.'));
+      fireEvent.keyDown(window, { key: ' ', code: 'Space' });
+      await screen.findByText('The inner fictional rotor moves.');
+      await waitForGradesReady();
+      const previous = reserveOtherBookGrade();
+      fireEvent.keyDown(window, { key: '3', code: 'Digit3' });
+      const retry = await screen.findByRole('button', { name: 'Retry grade' });
+      expect(screen.getByText(/This grade was not sent.*previous grade/)).toBeTruthy();
+      expect(client.submitReviewGrade).not.toHaveBeenCalled();
+      // Flush the recovered request and the keyboard listener for the visible answer.
+      await act(async () => {
+        fireEvent.click(retry);
+      });
+      await waitForGradesReady();
+      expect(client.submitReviewGrade).toHaveBeenCalledExactlyOnceWith({
+        ...previous,
+        delivery: 'recovered',
+      });
+      expect(screen.getByText('Question 1 of 1')).toBeTruthy();
+      expect(screen.getByText('The inner fictional rotor moves.')).toBeTruthy();
+      expect(
+        screen.getByText(
+          outcome === 'confirmed'
+            ? /previous grade was confirmed.*Grade this question/
+            : /previous grade could not be applied.*Grade this question/,
+        ),
+      ).toBeTruthy();
+      expect(screen.queryByText(/Easy recorded/)).toBeNull();
+      fireEvent.keyDown(window, { key: '3', code: 'Digit3' });
+      expect(await screen.findByText('1 reviewed. 0 remain.')).toBeTruthy();
+      expect(client.submitReviewGrade).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          recallItemId: item.recallItem.id,
+          answeredOptionId: 'choice-2',
+          delivery: 'interactive',
+        }),
+      );
+    },
+  );
+
+  it('counts this session’s confirmed grade even if the outbox changes before cleanup', async () => {
+    const item = dueItem('recall-one', 'Which fictional component moves?');
+    const client = createClient([item]);
+    vi.mocked(client.submitReviewGrade).mockImplementationOnce(async (input) => {
+      localStorage.clear();
+      reserveOtherBookGrade();
+      return createClient([]).submitReviewGrade(input);
+    });
+    vi.mocked(client.getNextReviewItems)
+      .mockResolvedValueOnce(reviewQueue([item]))
+      .mockResolvedValueOnce(reviewQueue([]));
+    render(
+      <LearningBoredReviewPanel
+        client={client}
+        documentId='document-fictional'
+        onClose={vi.fn()}
+      />,
+    );
+    await beginReview();
+    fireEvent.keyDown(window, { key: ' ', code: 'Space' });
+    await screen.findByText('The inner fictional rotor moves.');
+    await waitForGradesReady();
+    fireEvent.keyDown(window, { key: '3', code: 'Digit3' });
+    const retry = await screen.findByRole('button', { name: 'Retry grade' });
+    expect(screen.queryByText('The inner fictional rotor moves.')).toBeNull();
+    fireEvent.click(retry);
+    await waitFor(() => expect(client.getNextReviewItems).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText('1 reviewed. 0 remain.')).toBeTruthy();
+    expect(
+      vi.mocked(client.submitReviewGrade).mock.calls.map(([request]) => request.delivery),
+    ).toEqual(['interactive', 'recovered']);
+  });
+
+  it('excludes a previous grade from session progress when reopening requires a retry', async () => {
+    const previous = reserveOtherBookGrade();
+    const item = dueItem('recall-one', 'Which fictional component moves?');
+    const client = createClient([item]);
+    vi.mocked(client.submitReviewGrade).mockRejectedValueOnce(new Error('Offline'));
+    render(
+      <LearningBoredReviewPanel
+        client={client}
+        documentId='document-fictional'
+        onClose={vi.fn()}
+      />,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry grade' }));
+    await waitFor(() => expect(client.getNextReviewItems).toHaveBeenCalledTimes(2));
+    expect(client.submitReviewGrade).toHaveBeenLastCalledWith({
+      ...previous,
+      delivery: 'recovered',
+    });
+    await beginReview();
+    expect(screen.getByText('Question 1 of 1')).toBeTruthy();
   });
 
   it('keeps a second tab’s pending grade when a previous recovery is rejected', async () => {

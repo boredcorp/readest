@@ -57,11 +57,11 @@ const expandedPassageActionCopy: Readonly<Record<string, string>> = Object.freez
   'Passage actions':
     'Aktionen für den vollständig erfassten und ausführlich beschriebenen Textabschnitt',
   'Clear captured passage':
-    'Den vollständig erfassten und ausführlich beschriebenen Textabschnitt dauerhaft leeren',
+    'Den vollständig erfassten und ausführlich beschriebenen Textabschnitt aus dieser Ansicht entfernen',
   'Clear this captured passage?':
     'Diesen vollständig erfassten und ausführlich beschriebenen Textabschnitt wirklich leeren?',
-  'This removes the captured passage before a Board is created.':
-    'Dadurch wird der vollständig erfasste Textabschnitt entfernt, bevor eine Lerntafel erstellt wird.',
+  'This only clears the passage from this panel. It does not cancel submitted work or delete saved study material.':
+    'Dadurch wird nur der Textabschnitt aus dieser Ansicht entfernt. Bereits erteilte Aufträge laufen weiter und gespeichertes Lernmaterial bleibt erhalten.',
   Cancel: 'Vorgang abbrechen und zum sicheren Ausgangspunkt zurückkehren',
   'Clear passage': 'Erfassten Textabschnitt leeren',
 });
@@ -214,7 +214,8 @@ function GenerationFixture({
       setRetryFailureShown(true);
       setViewState({
         ...viewState,
-        error: 'The retry could not be started. Check your connection and try again.',
+        error:
+          'We could not confirm the retry. Your Board may still finish and use 1 Chalk. Check your connection and try again.',
       });
       onAction('Announced the deterministic retry request failure.');
       return;

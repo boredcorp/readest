@@ -200,6 +200,32 @@ describe('navigateToProfile', () => {
 });
 
 describe('navigateToLibrary', () => {
+  test('keeps an old private library search out of the sign-in redirect', () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    try {
+      const router = mockRouter();
+      navigateToLogin(router);
+      expect(router.push).toHaveBeenCalledWith('/auth?redirect=%2Flibrary');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  test('strips all private search values from restored and explicit library routes', () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    try {
+      sessionStorage.setItem('lastLibraryParams', 'q=old&view=list&q=older');
+      const router = mockRouter();
+      navigateToLibrary(router, undefined, undefined, true);
+      expect(router.replace).toHaveBeenCalledWith('/library?view=list', undefined);
+      expect(sessionStorage.getItem('lastLibraryParams')).toBe('view=list');
+      navigateToLibrary(router, 'q=private');
+      expect(router.replace).toHaveBeenLastCalledWith('/library', undefined);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   test('replaces to /library without params by default', () => {
     const router = mockRouter();
     navigateToLibrary(router);

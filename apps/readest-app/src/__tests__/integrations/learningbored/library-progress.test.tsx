@@ -101,6 +101,7 @@ describe('LearningBored library progress', () => {
     const showDetails = vi.fn();
     render(
       <BookshelfItem
+        handleImportBooks={vi.fn()}
         mode='list'
         item={book('book-due', 'Fictional operations guide')}
         coverFit='crop'
@@ -146,6 +147,7 @@ describe('LearningBored library progress', () => {
   it('announces selection intent and state on the native item control', () => {
     const { rerender } = render(
       <BookshelfItem
+        handleImportBooks={vi.fn()}
         mode='list'
         item={book('book-select', 'Fictional field notes')}
         coverFit='crop'
@@ -173,6 +175,7 @@ describe('LearningBored library progress', () => {
 
     rerender(
       <BookshelfItem
+        handleImportBooks={vi.fn()}
         mode='list'
         item={book('book-select', 'Fictional field notes')}
         coverFit='crop'

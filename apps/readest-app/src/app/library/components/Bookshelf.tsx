@@ -34,6 +34,8 @@ import {
 } from '@/integrations/learningbored/presentation/import-privacy';
 import { useResponsiveSize } from '@/hooks/useResponsiveSize';
 import { navigateToLibrary, navigateToReader, showReaderWindow } from '@/utils/nav';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
+import { needsBookFile } from '@/integrations/learningbored/library-privacy';
 import {
   createBookFilter,
   createBookGroups,
@@ -62,6 +64,7 @@ import {
 
 interface BookshelfProps {
   libraryBooks: Book[];
+  privateQuery?: string;
   isSelectMode: boolean;
   isSelectAll: boolean;
   isSelectNone: boolean;
@@ -138,6 +141,7 @@ const LIST_VIRTUOSO_COMPONENTS: Components = {
 };
 
 const Bookshelf: React.FC<BookshelfProps> = ({
+  privateQuery,
   libraryBooks,
   isSelectMode,
   isSelectAll,
@@ -163,7 +167,8 @@ const Bookshelf: React.FC<BookshelfProps> = ({
   const { safeAreaInsets } = useThemeStore();
 
   const groupId = searchParams?.get('group') || '';
-  const queryTerm = searchParams?.get('q') || null;
+  const queryTerm =
+    (getLearningBoredPrivateBetaPolicy().active ? privateQuery : searchParams?.get('q')) || null;
   const viewMode = searchParams?.get('view') || settings.libraryViewMode;
   const sortBy = ensureLibrarySortByType(searchParams?.get('sort'), settings.librarySortBy);
   const sortOrder = searchParams?.get('order') || (settings.librarySortAscending ? 'asc' : 'desc');
@@ -363,12 +368,20 @@ const Bookshelf: React.FC<BookshelfProps> = ({
   );
 
   const openSelectedBooks = () => {
+    const selected = getSelectedBooks();
+    if (libraryBooks.some((book) => selected.includes(book.hash) && needsBookFile(book))) {
+      eventDispatcher.dispatch('toast', {
+        type: 'error',
+        message: _('Reimport missing files before opening these books.'),
+      });
+      return;
+    }
     handleSetSelectMode(false);
     if (appService?.hasWindow && settings.openBookInNewWindow) {
-      showReaderWindow(appService, getSelectedBooks());
+      showReaderWindow(appService, selected);
     } else {
       setTimeout(() => setLoading(true), 200);
-      navigateToReader(router, getSelectedBooks());
+      navigateToReader(router, selected);
     }
   };
 
@@ -579,6 +592,7 @@ const Bookshelf: React.FC<BookshelfProps> = ({
           setLoading={setLoading}
           toggleSelection={toggleSelection}
           handleGroupBooks={groupSelectedBooks}
+          handleImportBooks={handleImportBooks}
           handleBookUpload={handleBookUpload}
           handleBookDownload={handleBookDownload}
           handleBookDelete={handleBookDelete}

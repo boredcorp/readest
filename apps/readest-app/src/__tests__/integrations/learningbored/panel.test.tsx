@@ -407,11 +407,11 @@ describe('LearningBored reader result panel', () => {
       'Passage actions':
         'Aktionen für den vollständig erfassten und ausführlich beschriebenen Textabschnitt',
       'Clear captured passage':
-        'Den vollständig erfassten und ausführlich beschriebenen Textabschnitt dauerhaft leeren',
+        'Den vollständig erfassten und ausführlich beschriebenen Textabschnitt aus dieser Ansicht entfernen',
       'Clear this captured passage?':
         'Diesen vollständig erfassten und ausführlich beschriebenen Textabschnitt wirklich leeren?',
-      'This removes the captured passage before a Board is created.':
-        'Dadurch wird der vollständig erfasste Textabschnitt entfernt, bevor eine Lerntafel erstellt wird.',
+      'This only clears the passage from this panel. It does not cancel submitted work or delete saved study material.':
+        'Dadurch wird nur der Textabschnitt aus dieser Ansicht entfernt. Bereits erteilte Aufträge laufen weiter und gespeichertes Lernmaterial bleibt erhalten.',
       Cancel: 'Vorgang abbrechen und zum sicheren Ausgangspunkt zurückkehren',
       'Clear passage': 'Erfassten Textabschnitt leeren',
     };
@@ -440,6 +440,51 @@ describe('LearningBored reader result panel', () => {
       translations['Clear passage'],
     );
   });
+
+  it('prevents local clearing while a new Board request is awaiting confirmation', async () => {
+    let reject!: () => void;
+    const createGeneration = vi.fn<LearningBoredClient['createGeneration']>(
+      () =>
+        new Promise((_resolve, fail) => {
+          reject = () => fail(new Error('Lost receipt'));
+        }),
+    );
+    renderPanel({
+      session: createSession({ generationId: null }),
+      client: createClient({ createGeneration }),
+    });
+    expect(createGeneration).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('button', { name: 'Passage actions' })).toBeNull();
+    expect(screen.queryByText(/Progress will be here/)).toBeNull();
+    await act(async () => reject());
+    expect(screen.getByText(/may still finish and use 1 Chalk/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Passage actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Clear captured passage' }));
+    expect(screen.getByText(/only clears.*does not cancel.*delete/i)).toBeTruthy();
+  });
+
+  it.each(['failed', 'cancelled'] as const)(
+    'protects a %s passage during a pending retry',
+    async (status) => {
+      vi.useFakeTimers();
+      const retryGeneration = vi.fn<LearningBoredClient['retryGeneration']>(
+        () => new Promise(() => {}),
+      );
+      renderPanel({
+        client: createClient({
+          retryGeneration,
+          getGeneration: vi.fn(async () => ({ id: 'generation-1', status })),
+        }),
+      });
+      await advancePoll();
+      expect(screen.getByRole('button', { name: 'Passage actions' })).toBeTruthy();
+      fireEvent.click(
+        screen.getByRole('button', { name: status === 'failed' ? 'Try again' : 'Start again' }),
+      );
+      expect(retryGeneration).toHaveBeenCalledOnce();
+      expect(screen.queryByRole('button', { name: 'Passage actions' })).toBeNull();
+    },
+  );
 
   it('requests a structural Board with recall and Added help in the private beta', async () => {
     vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
@@ -519,7 +564,7 @@ describe('LearningBored reader result panel', () => {
       }),
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
-    expect(screen.getAllByText('Reading the passage')).toHaveLength(2);
+    await waitFor(() => expect(screen.getAllByText('Reading the passage')).toHaveLength(2));
     expect(rendered.container.querySelector('.animate-spin')).toBeNull();
     expect(onSessionPatch).toHaveBeenCalledWith({ generationId: 'generation-new' });
   });
@@ -1818,6 +1863,36 @@ describe('LearningBored reader result panel', () => {
     },
   );
 
+  it('keeps a hidden Added help correction on hold until a visible target is chosen', async () => {
+    const client = await openReport();
+    fireEvent.change(reportTarget(), { target: { value: 'node-2' } });
+    fireEvent.change(screen.getByLabelText('What needs attention?'), {
+      target: { value: 'scaffold_wrong' },
+    });
+    fireEvent.change(screen.getByLabelText('Details (optional)'), {
+      target: { value: 'A confusing explanation' },
+    });
+    const toggle = screen.getByRole('checkbox', { name: 'Added help' });
+    fireEvent.click(toggle);
+    expect(sendReport().disabled).toBe(true);
+    fireEvent.change(reportTarget(), { target: { value: '' } });
+    expect(sendReport().disabled).toBe(true);
+    fireEvent.submit(document.getElementById('learningbored-report-form')!);
+    expect(client.submitFeedback).not.toHaveBeenCalled();
+    fireEvent.click(toggle);
+    expect(sendReport().disabled).toBe(true);
+    fireEvent.change(reportTarget(), { target: { value: 'node-2' } });
+    fireEvent.click(sendReport());
+    await flushProjectionEffects();
+    expect(client.submitFeedback).toHaveBeenCalledExactlyOnceWith({
+      generationId: 'generation-1',
+      boardId: 'board-1',
+      nodeId: 'node-2',
+      category: 'scaffold_wrong',
+      comment: 'A confusing explanation',
+    });
+  });
+
   it('excludes hidden help and synthetic outline entries, retaining general feedback and explicit comments', async () => {
     const board = createBoard();
     board.outline.push(
@@ -1831,12 +1906,15 @@ describe('LearningBored reader result panel', () => {
     fireEvent.click(toggle);
     expect(Array.from(reportTarget().options, (option) => option.value)).toEqual([
       '',
+      'whole-board',
       'node-1',
       'node-3',
     ]);
     expect(reportTarget().value).toBe('');
     fireEvent.click(toggle);
     expect(reportTarget().value).toBe('');
+    expect(sendReport().disabled).toBe(true);
+    fireEvent.change(reportTarget(), { target: { value: 'whole-board' } });
     fireEvent.change(screen.getByLabelText('Details (optional)'), {
       target: { value: '  My own note  ' },
     });
@@ -2658,7 +2736,8 @@ describe('LearningBored reader result panel', () => {
       await Promise.resolve();
     });
     expect(failedClient.cancelGeneration).toHaveBeenCalledWith('generation-1');
-    expect(screen.getByText(/Nothing was saved/)).toBeTruthy();
+    expect(screen.queryByText(/Nothing was saved/)).toBeNull();
+    expect(screen.getByText(/Your Chalk was refunded.*passage.*context.*retry/i)).toBeTruthy();
 
     cleanup();
     const board = createBoard();
@@ -2755,7 +2834,7 @@ describe('LearningBored reader result panel', () => {
 
       expect(retryGeneration).toHaveBeenCalledWith('generation-1');
       expect(
-        screen.getByText('The retry could not be started. Check your connection and try again.'),
+        screen.getByText(/could not confirm the retry.*may still finish and use 1 Chalk/i),
       ).toBeTruthy();
     },
   );

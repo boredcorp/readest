@@ -10,6 +10,8 @@ import { Book } from '@/types/book';
 import { AppService, DeleteAction } from '@/types/system';
 import { buildBookLookupIndex } from '@/services/bookService';
 import { navigateToLibrary, navigateToReader } from '@/utils/nav';
+import { libraryRouteParams } from '@/integrations/learningbored/library-privacy';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import { formatAuthors, formatTitle, getPrimaryLanguage, listFormater } from '@/utils/book';
 import { getImportErrorMessage } from '@/services/errors';
 import { eventDispatcher } from '@/utils/event';
@@ -138,6 +140,10 @@ const LibraryPageContent = ({
   const router = useAppRouter();
   const { envConfig, appService } = useEnv();
   const { token, user } = useAuth();
+  const privateReader = getLearningBoredPrivateBetaPolicy().active;
+  const [search, setSearch] = useState({ owner: user?.id, value: '' });
+  const privateQuery = search.owner === user?.id ? search.value : '';
+  const onPrivateSearch = (value: string) => setSearch({ owner: user?.id, value });
   const {
     library: libraryBooks,
     isSyncing,
@@ -252,7 +258,7 @@ const LibraryPageContent = ({
   });
 
   useEffect(() => {
-    sessionStorage.setItem('lastLibraryParams', searchParams?.toString() || '');
+    sessionStorage.setItem('lastLibraryParams', libraryRouteParams(searchParams?.toString() || ''));
   }, [searchParams]);
 
   // Strip the empty `group=` param that `handleLibraryNavigation` sets as a
@@ -265,12 +271,13 @@ const LibraryPageContent = ({
   // another navigation.
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    if (searchParams?.get('group') !== '') return;
+    if (searchParams?.get('group') !== '' && !(privateReader && searchParams?.has('q'))) return;
     const url = new URL(window.location.href);
-    url.searchParams.delete('group');
+    if (url.searchParams.get('group') === '') url.searchParams.delete('group');
+    if (privateReader) url.searchParams.delete('q');
     const cleanHref = `${url.pathname}${url.search}${url.hash}`;
     window.history.replaceState(null, '', cleanHref);
-  }, [searchParams]);
+  }, [privateReader, searchParams]);
 
   // Unified navigation function that handles scroll position and direction.
   // Workaround for a Next.js 16.2 static-export regression: navigating to a
@@ -1043,6 +1050,8 @@ const LibraryPageContent = ({
             aria-label={_('Library controls')}
           >
             <LibraryHeader
+              privateQuery={privateQuery}
+              onPrivateSearch={onPrivateSearch}
               isSelectMode={isSelectMode}
               isSelectAll={isSelectAll}
               onPullLibrary={pullLibrary}
@@ -1117,6 +1126,7 @@ const LibraryPageContent = ({
             >
               <DropIndicator />
               <Bookshelf
+                privateQuery={privateQuery}
                 libraryBooks={libraryBooks}
                 isSelectMode={isSelectMode}
                 isSelectAll={isSelectAll}
@@ -1160,6 +1170,8 @@ const LibraryPageContent = ({
         aria-label={_('Library Header')}
       >
         <LibraryHeader
+          privateQuery={privateQuery}
+          onPrivateSearch={onPrivateSearch}
           isSelectMode={isSelectMode}
           isSelectAll={isSelectAll}
           onPullLibrary={pullLibrary}
@@ -1244,6 +1256,7 @@ const LibraryPageContent = ({
             >
               <DropIndicator />
               <Bookshelf
+                privateQuery={privateQuery}
                 libraryBooks={libraryBooks}
                 isSelectMode={isSelectMode}
                 isSelectAll={isSelectAll}

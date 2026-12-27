@@ -1,4 +1,4 @@
-import { cleanup, renderHook, waitFor } from '@testing-library/react';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { useBooksSync } from '@/app/library/hooks/useBooksSync';
 import { uploadBook } from '@/services/cloudService';
@@ -65,6 +65,23 @@ afterEach(() => {
   vi.clearAllMocks();
   library.length = 0;
   remote.uploadedAt = null;
+  delete remote.deletedAt;
+});
+
+it('applies a replayed removal once without starting another library write on each pull', async () => {
+  vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+  library.push({ ...remote, updatedAt: 50, syncedAt: 51 });
+  remote.deletedAt = 3;
+  const first = renderHook(() => useBooksSync());
+  await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  const [book] = saved.mock.calls[0]![0] as [Book];
+  expect(book.deletedAt).toBe(3);
+  first.unmount();
+  library[0] = book;
+  await act(async () => {
+    renderHook(() => useBooksSync());
+  });
+  expect(saved).toHaveBeenCalledOnce();
 });
 
 it.each(['Alpha', undefined])(

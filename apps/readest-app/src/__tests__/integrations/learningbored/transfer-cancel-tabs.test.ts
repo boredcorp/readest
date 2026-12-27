@@ -62,12 +62,31 @@ describe('cross-tab private upload cancellation', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     for (const close of closeTabs.splice(0)) close();
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
+  it('honors a peer’s retry deadline after waiting on the same book lock', async () => {
+    const { first, second } = await pausedUpload();
+    vi.useFakeTimers();
+    uploadBook.mockRejectedValueOnce(new Error('Unavailable'));
+    const gate = Promise.withResolvers<void>();
+    vi.stubGlobal('navigator', {
+      locks: { request: (_key: string, run: () => Promise<void>) => gate.promise.then(run) },
+    });
+    second.queue.resumeQueue();
+    vi.unstubAllGlobals();
+    first.queue.resumeQueue();
+    await vi.advanceTimersByTimeAsync(0);
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(uploadBook).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(uploadBook).toHaveBeenCalledTimes(2);
+  });
   it('holds a new automatic upload in a second open tab until an explicit shared resume', async () => {
     const first = await openTab();
     const second = await openTab();

@@ -7,6 +7,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { useAppRouter } from '@/hooks/useAppRouter';
 import { useLongPress } from '@/hooks/useLongPress';
 import { trackBookshelfOpen } from '@/integrations/learningbored/bookshelf-open';
+import { needsBookFile } from '@/integrations/learningbored/library-privacy';
 import { Menu, MenuItem } from '@tauri-apps/api/menu';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { eventDispatcher } from '@/utils/event';
@@ -94,6 +95,7 @@ interface BookshelfItemProps {
   setLoading: React.Dispatch<React.SetStateAction<boolean>>;
   toggleSelection: (hash: string) => void;
   handleGroupBooks: () => void;
+  handleImportBooks: () => void;
   handleBookDownload: (
     book: Book,
     options?: { redownload?: boolean; queued?: boolean },
@@ -118,6 +120,7 @@ const BookshelfItem: React.FC<BookshelfItemProps> = ({
   setLoading,
   toggleSelection,
   handleGroupBooks,
+  handleImportBooks,
   handleBookUpload,
   handleBookDownload,
   handleSetSelectMode,
@@ -142,7 +145,9 @@ const BookshelfItem: React.FC<BookshelfItemProps> = ({
             ? _('Deselect Group')
             : _('Select Group')
       }: ${accessibleName}`
-    : accessibleName;
+    : 'format' in item && needsBookFile(item)
+      ? `${_('Reimport file')}: ${accessibleName}`
+      : accessibleName;
 
   const showBookDetailsModal = useCallback(async (book: Book) => {
     handleShowDetailsBook(book);
@@ -150,7 +155,8 @@ const BookshelfItem: React.FC<BookshelfItemProps> = ({
   }, []);
 
   const makeBookAvailable = async (book: Book, opening: ReturnType<typeof trackBookshelfOpen>) => {
-    if (book.uploadedAt && !book.downloadedAt) {
+    const missing = needsBookFile(book);
+    if (missing || (book.uploadedAt && !book.downloadedAt)) {
       const local = await appService?.isBookAvailable(book);
       if (opening && !opening.isCurrent()) return false;
       if (local) {
@@ -162,6 +168,10 @@ const BookshelfItem: React.FC<BookshelfItemProps> = ({
           await updateBook(envConfig, book);
         }
         return true;
+      }
+      if (missing) {
+        handleImportBooks();
+        return false;
       }
       if (opening && !opening.canDownload) return false;
       const loadingTimeout = setTimeout(() => setLoading(true), 200);
@@ -196,7 +206,7 @@ const BookshelfItem: React.FC<BookshelfItemProps> = ({
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [isSelectMode, settings.openBookInNewWindow, appService],
+    [isSelectMode, settings.openBookInNewWindow, appService, handleImportBooks],
   );
 
   const handleGroupClick = useCallback(

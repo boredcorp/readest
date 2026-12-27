@@ -110,6 +110,7 @@ describe('private Reader book removal', () => {
 
   afterEach(() => {
     queue.setSession(null);
+    vi.useRealTimers();
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
   });
@@ -513,8 +514,12 @@ describe('private Reader book removal', () => {
         remote.add(file.name);
       });
       upload.mockImplementation((copy: Book) => uploadBook(fs, async () => '', copy));
+      vi.useFakeTimers();
       const copy = queue.queueUpload(book, 1, owner)!;
-      await vi.waitFor(() => expect(transfers()[copy]?.status).toBe('failed'));
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(transfers()[copy]?.status).toBe('failed');
+      expect(upload).toHaveBeenCalledTimes(4);
+      vi.useRealTimers();
       upload.mockReset();
       expect([...remote]).toEqual(['cover.png']);
       expect(book.uploadedAt).toBeNull();
@@ -543,9 +548,19 @@ describe('private Reader book removal', () => {
   );
 
   it('keeps an unconfirmed private removal retryable when failed history is cleared', async () => {
+    vi.useFakeTimers();
     send.mockResolvedValueOnce(deleted()).mockImplementation(async () => Response.error());
     const id = queue.queueDelete(book, 1, false, owner)!;
-    await vi.waitFor(() => expect(transfers()[id]?.status).toBe('failed'));
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(paths()).toEqual(['book.epub', 'cover.png']);
+    signIn(other);
+    signIn(owner);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(send).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(12_001);
+    expect(transfers()[id]?.status).toBe('failed');
+    expect(send).toHaveBeenCalledTimes(5);
+    vi.useRealTimers();
     useTransferStore.getState().clearFailed();
     expect(transfers()[id]?.remaining).toEqual(['cover']);
     expect(queue.queueUpload(book, 1, owner)).toBeNull();
@@ -608,12 +623,16 @@ describe('private Reader book removal', () => {
   );
 
   it('retries only the lost receipt and accepts an already removed object', async () => {
+    vi.useFakeTimers();
     send
       .mockRejectedValueOnce(new Error('Lost response'))
       .mockResolvedValueOnce(deleted())
       .mockResolvedValueOnce(deleted());
     const id = queue.queueDelete(book, 1, false, owner)!;
-    await vi.waitFor(() => expect(transfers()[id]?.status).toBe('completed'));
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(paths()).toEqual(['book.epub', 'cover.png']);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(transfers()[id]?.status).toBe('completed');
     expect(paths()).toEqual(['book.epub', 'cover.png', 'book.epub']);
     expect(book.uploadedAt).toBeNull();
   });

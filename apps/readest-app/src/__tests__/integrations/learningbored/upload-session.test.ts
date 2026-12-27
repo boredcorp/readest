@@ -39,6 +39,15 @@ function setup(current = record()) {
   return { store, provider, service: new ReaderUploadService(store, provider) };
 }
 describe('Reader service uploads', () => {
+  it('returns a previously aborted reservation even when no create dispatch was recorded', async () => {
+    const deleted = { ...record(), state: 'deleted' as const, providerUploadId: null };
+    const { store, service, provider } = setup(deleted);
+    await expect(service.create(deleted.userId, { ...deleted, bookHash: null })).resolves.toEqual(
+      deleted,
+    );
+    expect(store.begin).not.toHaveBeenCalled();
+    expect(provider.create).not.toHaveBeenCalled();
+  });
   it.each(['create', 'part', 'complete', 'abort'] as const)(
     'treats a %s timeout as unknown after its durable journal',
     async (kind) => {

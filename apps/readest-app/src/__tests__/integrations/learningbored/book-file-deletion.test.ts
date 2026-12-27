@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
   inventory: vi.fn(),
   remove: vi.fn(),
+  abort: vi.fn(),
   clearBackup: vi.fn(),
 }));
 vi.mock('@/utils/supabase', () => ({
@@ -25,6 +26,7 @@ vi.mock('@/integrations/learningbored/backup-state', () => ({
   clearRemovedBackup: mocks.clearBackup,
 }));
 vi.mock('@/integrations/learningbored/upload-session-server', () => ({
+  createReaderUploadService: () => ({ abort: mocks.abort }),
   deletePrivateReaderObject: mocks.remove,
   ReaderUploadError: class extends Error {
     constructor(
@@ -123,6 +125,32 @@ describe('whole-book private cloud removal', () => {
     expect(mocks.remove).toHaveBeenCalledExactlyOnceWith(renamed + '_storage');
   });
 
+  it('settles an interrupted alias after a part without touching another book or the cover', async () => {
+    files.clear();
+    const sessions = [second, unrelated, cover].map((fileKey) => {
+      const id = crypto.randomUUID();
+      return {
+        userId: owner,
+        fileKey,
+        id,
+        objectKey: fileKey + '_' + id.replaceAll('-', ''),
+        state: 'uploading',
+        pendingKind: null,
+        completed: false,
+        nextChunkIndex: 1,
+        providerUploadId: 'private-id',
+      };
+    });
+    mocks.rpc
+      .mockResolvedValueOnce({ data: sessions, count: sessions.length, error: null })
+      .mockResolvedValueOnce({ data: sessions.slice(1), count: 2, error: null });
+    mocks.abort.mockResolvedValueOnce({ ...sessions[0], state: 'deleted' });
+    await expect(remove()).resolves.toBe(true);
+    expect(mocks.abort).toHaveBeenCalledExactlyOnceWith(owner, sessions[0]!.id);
+    expect(mocks.remove).not.toHaveBeenCalled();
+    expect(mocks.inventory).toHaveBeenCalledTimes(2);
+    expect(mocks.clearBackup).toHaveBeenCalledExactlyOnceWith(owner, first, 'fixture');
+  });
   it('checks unfinished aliases and a fresh inventory even when no original row remains', async () => {
     files.clear();
     outstanding.add(second);

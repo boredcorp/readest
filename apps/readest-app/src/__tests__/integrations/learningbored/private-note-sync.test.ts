@@ -2,6 +2,8 @@
 import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { POST } from '@/pages/api/sync';
+import { reviewPrivateNoteReply } from '@/integrations/learningbored/private-note-sync';
+import type { BookNote } from '@/types/book';
 
 const owner = 'fictional-owner';
 const bookHash = 'a'.repeat(32);
@@ -25,7 +27,7 @@ vi.mock('@/utils/access', () => ({
 vi.mock('@/utils/supabase', () => ({ createSupabaseClient: () => ({ from }) }));
 vi.mock('@/utils/cors', () => ({ corsAllMethods: {}, runMiddleware: vi.fn() }));
 
-function push(changes: Partial<typeof note> & { deletedAt?: number; xpointer0?: string }) {
+function push(changes: Partial<typeof note> & { deletedAt?: number | null; xpointer0?: string }) {
   return POST(
     new NextRequest('https://reader.invalid/api/sync', {
       method: 'POST',
@@ -87,6 +89,39 @@ it('propagates a removal over a later edit and advances the incremental cursor',
   expect(filters).toHaveBeenCalledWith('deleted_at', null);
   expect(filters).toHaveBeenCalledWith('updated_at', server.updated_at);
 });
+
+it.each([false, true])(
+  'accepts a rebased edit only while its insert is current (conflict %s)',
+  async (conflict) => {
+    const first: BookNote = { ...note, type: 'annotation', cfi: 'epubcfi(/6/4)', note: 'First' };
+    const edited = { ...first, updatedAt: 11, note: 'Second' };
+    from
+      .mockReturnValueOnce({ select: () => ({ or: () => ({ data: [] }) }) })
+      .mockReturnValueOnce({ insert: (data: unknown[]) => ({ select: () => ({ data }) }) });
+    const inserted = await push(first);
+    expect(inserted.status).toBe(200);
+    const { notes } = await inserted.json();
+    const base = Date.parse(notes[0].updated_at);
+    expect(base).toBeGreaterThan(edited.updatedAt);
+    const { booknotes } = reviewPrivateNoteReply([first], notes, {
+      updatedAt: 11,
+      booknotes: [edited],
+    });
+    expect(booknotes).toEqual([{ ...edited, updatedAt: base + 1 }]);
+    server.updated_at = stamp(conflict ? base + 1 : base);
+    const response = await push(booknotes![0]!);
+    expect(response.status).toBe(200);
+    const result = await response.json();
+    if (conflict) {
+      expect(result.notes).toEqual([server]);
+      expect(update).not.toHaveBeenCalled();
+    } else {
+      expect(result.notes[0]).toMatchObject({ note: edited.note, updated_at: stamp(base + 1) });
+      expect(filters).toHaveBeenCalledWith('updated_at', stamp(base));
+      expect(filters).toHaveBeenCalledWith('deleted_at', null);
+    }
+  },
+);
 
 it('cannot overwrite a concurrent deletion between lookup and update', async () => {
   update.mockReturnValueOnce([]);

@@ -103,7 +103,7 @@ const reachableControlSelector =
 const expandedPassageActionLabels = {
   trigger: 'Aktionen für den vollständig erfassten und ausführlich beschriebenen Textabschnitt',
   menuItem:
-    'Den vollständig erfassten und ausführlich beschriebenen Textabschnitt dauerhaft leeren',
+    'Den vollständig erfassten und ausführlich beschriebenen Textabschnitt aus dieser Ansicht entfernen',
   confirmation:
     'Diesen vollständig erfassten und ausführlich beschriebenen Textabschnitt wirklich leeren?',
   cancel: 'Vorgang abbrechen und zum sicheren Ausgangspunkt zurückkehren',
@@ -806,6 +806,7 @@ test.describe('Reader LearningBored deterministic matrix', () => {
       639,
     );
     await expect(page.getByText('Your Chalk was refunded.', { exact: false })).toBeVisible();
+    await expect(page.getByText(/passage and nearby context are saved for retry/)).toBeVisible();
     await page.getByRole('button', { name: 'Start again' }).click();
 
     await selectResponsiveState(page, 'Failed and refunded', 'generation-failed-refunded');
@@ -818,7 +819,9 @@ test.describe('Reader LearningBored deterministic matrix', () => {
       page.getByText('This Board could not be completed', { exact: false }),
     ).toBeVisible();
     await expect(
-      page.getByText('The retry could not be started. Check your connection and try again.'),
+      page.getByText(
+        'We could not confirm the retry. Your Board may still finish and use 1 Chalk. Check your connection and try again.',
+      ),
     ).toBeVisible();
     await expect(
       page.getByText('Announced the deterministic retry request failure.'),

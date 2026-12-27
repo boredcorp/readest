@@ -69,6 +69,25 @@ describe('LearningBored reader session', () => {
     expect(readLearningBoredReaderSession('book-1')?.panelOpen).toBe(false);
   });
 
+  it('verifies a write and leaves a concurrent replacement intact', () => {
+    const other = JSON.stringify({ ...createSession('book-1'), version: 2, captureId: 'other' });
+    const key = getLearningBoredReaderSessionStorageKey('book-1');
+    const storage = {
+      getItem: (name: string) => localStorage.getItem(name),
+      setItem: () => localStorage.setItem(key, other),
+      removeItem: (name: string) => localStorage.removeItem(name),
+    };
+    expect(
+      writeLearningBoredReaderSession(
+        { ...createSession('book-1'), captureId: 'ours' },
+        { storage },
+      ),
+    ).toBe(false);
+    expect(localStorage.getItem(key)).toBe(other);
+    expect(writeLearningBoredReaderSession(createSession('book-1'))).toBe(true);
+    expect(writeLearningBoredReaderSession(createSession('book-1'), { storage: null })).toBe(false);
+  });
+
   it('migrates a valid v1 capture without inventing generation state', () => {
     const passage = createPassage('book-1');
     const legacyKey = getLegacyLearningBoredReaderSessionStorageKey('book-1');

@@ -64,6 +64,10 @@ export async function GET(req: NextRequest) {
 
     const queryTables = async (table: TableName, dedupeKeys?: (keyof BookDataRecord)[]) => {
       const PAGE_SIZE = 1000;
+      // Another row can advance the shared cursor beyond a later deletion.
+      // Reconcile removals on every private pull, still scoped to the owner/book.
+      const replayRemovals = table !== 'book_configs' && getLearningBoredPrivateBetaPolicy().active;
+      const removed = replayRemovals ? 'deleted_at.not.is.null' : `deleted_at.gt.${sinceIso}`;
       let allRecords: SyncRecord[] = [];
       let offset = 0;
       let hasMore = true;
@@ -83,8 +87,13 @@ export async function GET(req: NextRequest) {
           query = query.eq('meta_hash', metaHashParam);
         }
 
-        query = query.or(`updated_at.gt.${sinceIso},deleted_at.gt.${sinceIso}`);
+        query = query.or(`updated_at.gt.${sinceIso},${removed}`);
         query = query.order('updated_at', { ascending: false });
+        if (replayRemovals) {
+          // Stable page boundaries when several records have the same timestamp.
+          query = query.order('book_hash');
+          if (table === 'book_notes') query = query.order('id');
+        }
 
         const { data, error } = await query;
         if (error) throw new Error(SYNC_FAILURE);

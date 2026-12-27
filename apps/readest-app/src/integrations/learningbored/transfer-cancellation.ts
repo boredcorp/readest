@@ -24,6 +24,27 @@ export function saveQueuedCopy(owner: string, transfer: TransferItem) {
   }
 }
 
+// Read under the book lock. A peer can schedule a retry after this tab
+// restored the same copy attempt but before it acquired the lock.
+export function queuedCopyRetry(owner: string, transfer: TransferItem) {
+  if (!transfer.copyAttempt) return;
+  const raw = localStorage.getItem(jobKey(owner, transfer.copyAttempt));
+  if (!raw) return;
+  const job: TransferItem = JSON.parse(raw);
+  if (
+    job?.id === transfer.id &&
+    job.copyAttempt === transfer.copyAttempt &&
+    job.bookHash === transfer.bookHash &&
+    job.type === transfer.type &&
+    job.status === 'pending' &&
+    Number.isSafeInteger(job.retryAt) &&
+    Number.isSafeInteger(job.retryCount) &&
+    job.retryCount >= transfer.retryCount
+  )
+    return { retryAt: job.retryAt, retryCount: job.retryCount };
+  return undefined;
+}
+
 export function forgetQueuedCopy(owner: string, transfer: TransferItem) {
   if (!transfer.copyAttempt) return;
   try {

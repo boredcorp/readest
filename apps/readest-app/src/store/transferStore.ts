@@ -23,6 +23,7 @@ export interface TransferItem {
   transferSpeed: number; // bytes per second
   error?: string;
   retryCount: number;
+  retryAt?: number;
   maxRetries: number;
   createdAt: number;
   startedAt?: number;
@@ -67,7 +68,7 @@ interface TransferState {
   ) => void;
   setTransferStatus: (transferId: string, status: TransferStatus, error?: string) => void;
   retryTransfer: (transferId: string) => void;
-  incrementRetryCount: (transferId: string) => void;
+  incrementRetryCount: (transferId: string, retryAt?: number) => void;
 
   // Queue control
   pauseQueue: () => void;
@@ -189,6 +190,7 @@ export const useTransferStore = create<TransferState>((set, get) => ({
       if (!transfer) return state;
 
       const updates: Partial<TransferItem> = { status, error };
+      if (status !== 'pending') updates.retryAt = undefined;
 
       if (status === 'in_progress' && !transfer.startedAt) {
         updates.startedAt = Date.now();
@@ -222,6 +224,7 @@ export const useTransferStore = create<TransferState>((set, get) => ({
             transferredBytes: 0,
             transferSpeed: 0,
             error: undefined,
+            retryAt: undefined,
             startedAt: undefined,
             completedAt: undefined,
           },
@@ -230,7 +233,7 @@ export const useTransferStore = create<TransferState>((set, get) => ({
     });
   },
 
-  incrementRetryCount: (transferId) => {
+  incrementRetryCount: (transferId, retryAt) => {
     set((state) => {
       const transfer = state.transfers[transferId];
       if (!transfer) return state;
@@ -241,6 +244,7 @@ export const useTransferStore = create<TransferState>((set, get) => ({
           [transferId]: {
             ...transfer,
             retryCount: transfer.retryCount + 1,
+            retryAt,
           },
         },
       };

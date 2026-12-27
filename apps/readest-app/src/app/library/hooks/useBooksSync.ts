@@ -110,6 +110,22 @@ export const useBooksSync = () => {
     syncedBooks.sort((a, b) => a.updatedAt - b.updatedAt);
     const syncedByHash = new Map(syncedBooks.map((book) => [book.hash, book]));
     const oldBooks = library.filter((book) => syncedByHash.has(book.hash));
+    // Publishing the library starts another sync. Ignore replayed removals
+    // for missing or already settled entries, and preserve a later reimport.
+    if (owner && syncedBooks.every((book) => book.deletedAt)) {
+      const needsMerge = oldBooks.some((book) => {
+        const remote = syncedByHash.get(book.hash)!;
+        return (
+          newerBook(book, remote, false) || (!book.syncedAt && book.deletedAt === remote.deletedAt)
+        );
+      });
+      if (!needsMerge) {
+        if (oldBooks.some((book) => !book.deletedAt && !book.syncedAt)) {
+          await saveDownloadedLibrary(appService?.saveLibraryBooks(library));
+        }
+        return;
+      }
+    }
     // A newer local edit can win the metadata merge, but cannot restore an older backup.
     const backupRemoved = (book: Book, remote: Book) =>
       owner && remote.uploadedAt === null && book.uploadedAt && book.uploadedAt <= remote.updatedAt;

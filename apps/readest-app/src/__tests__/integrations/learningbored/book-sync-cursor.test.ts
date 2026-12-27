@@ -28,6 +28,21 @@ afterEach(() => {
   pullChanges.mockReset();
 });
 
+it('does not rewind the private cursor when only an older deletion is replayed', async () => {
+  vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+  const cursor = Date.parse('2026-01-15T12:05:00Z');
+  const deleted = new Date(cursor - 300_000).toISOString();
+  pullChanges
+    .mockResolvedValueOnce({ books: [{ updated_at: new Date(cursor).toISOString() }] })
+    .mockResolvedValueOnce({ books: [{ updated_at: deleted, deleted_at: deleted }] });
+  const { result } = renderHook(() => useSync());
+  const pull = () => act(async () => void (await result.current.syncBooks([], 'pull')));
+  await pull();
+  await pull();
+  expect(result.current.syncedBooks).toEqual([{ deletedAt: deleted }]);
+  expect(result.current.lastSyncedAtBooks).toBe(cursor);
+});
+
 it('pulls a removal published exactly one millisecond after the previous book revision', async () => {
   vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
   const cursor = Date.parse('2026-01-15T12:00:00Z');

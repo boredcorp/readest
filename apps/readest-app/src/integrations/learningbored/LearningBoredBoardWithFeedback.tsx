@@ -45,10 +45,15 @@ export default function LearningBoredBoardWithFeedback({
     'factually_wrong',
   );
   const [reportComment, setReportComment] = useState('');
-  const [reportSelection, setReportSelection] = useState<{
-    id: string;
-    figure?: LearningBoredBoardFigure;
-  } | null>(null);
+  // null means Whole Board. A lost target must be selected again, even if it reappears.
+  const [reportSelection, setReportSelection] = useState<
+    | {
+        id: string;
+        figure?: LearningBoredBoardFigure;
+      }
+    | null
+    | undefined
+  >(null);
   const reportDescriptionId = useId();
   const [feedbackSubmitting, setFeedbackSubmitting] = useState(false);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
@@ -88,10 +93,10 @@ export default function LearningBoredBoardWithFeedback({
   const reportTarget = reportTargets.find(
     (item) => item.id === reportSelection?.id && (!pictureReport || samePicture),
   );
-  const canSendReport =
-    !!reportCategory && (!!reportTarget || (!pictureReport && !reportSelection));
+  const needsTarget = reportSelection !== null && !reportTarget;
+  const canSendReport = !!reportCategory && !needsTarget && (!pictureReport || !!reportTarget);
   useEffect(() => {
-    if (reportSelection && !reportTarget) setReportSelection(null);
+    if (reportSelection && !reportTarget) setReportSelection(undefined);
     // A redraw or hiding Added help must not turn a picture report into a
     // whole-Board correction or silently target a replacement picture.
     if (pictureReport && !pictures.size) setReportCategory('');
@@ -179,7 +184,7 @@ export default function LearningBoredBoardWithFeedback({
                   ))}
                 </select>
               </label>
-              {reportTargets?.length ? (
+              {reportTargets.length || needsTarget ? (
                 <label className={learningBoredWorkSurfaceStyles['field']}>
                   {_('Which part of the Board?')}
                   <select
@@ -187,17 +192,26 @@ export default function LearningBoredBoardWithFeedback({
                     value={reportTarget?.id ?? ''}
                     disabled={feedbackSubmitting}
                     aria-describedby={reportTarget ? reportDescriptionId : undefined}
-                    required={pictureReport}
+                    required={pictureReport || needsTarget}
                     onChange={(event) => {
-                      const id = event.target.value;
+                      const choice = event.target.selectedOptions[0];
+                      if (!choice || choice.disabled) return;
+                      const id = choice.dataset['nodeId'];
                       setReportSelection(id ? { id, figure: pictures.get(id) } : null);
                     }}
                   >
-                    <option value='' disabled={pictureReport}>
-                      {pictureReport ? _('Choose a picture') : _('Whole Board')}
-                    </option>
+                    {pictureReport || needsTarget ? (
+                      <option value='' disabled>
+                        {pictureReport
+                          ? _('Choose a picture')
+                          : _('Choose a part or the whole Board')}
+                      </option>
+                    ) : null}
+                    {!pictureReport && (
+                      <option value={needsTarget ? 'whole-board' : ''}>{_('Whole Board')}</option>
+                    )}
                     {reportTargets.map((item, index) => (
-                      <option key={item.id} value={item.id}>
+                      <option key={item.id} value={item.id} data-node-id={item.id}>
                         {index + 1}.{' '}
                         {item.provenance === 'scaffold' ? _('Added help') : _('From your passage')}{' '}
                         — {item.label}

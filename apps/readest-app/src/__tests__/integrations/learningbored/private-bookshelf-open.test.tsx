@@ -31,10 +31,11 @@ function authenticate(id: string) {
 }
 
 const download = vi.fn<(book: Book) => Promise<boolean>>();
+const reimport = vi.fn();
 const { setLibrary, getBookByHash } = useLibraryStore.getState();
 let book: Book;
 
-async function clickBook() {
+async function clickBook(action = book.title) {
   render(
     <BookshelfItem
       item={book}
@@ -46,6 +47,7 @@ async function clickBook() {
       setLoading={vi.fn()}
       toggleSelection={vi.fn()}
       handleGroupBooks={vi.fn()}
+      handleImportBooks={reimport}
       handleBookDownload={download}
       handleBookUpload={vi.fn()}
       handleBookDelete={vi.fn()}
@@ -56,7 +58,7 @@ async function clickBook() {
     />,
   );
   await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: book.title }));
+    fireEvent.click(screen.getByRole('button', { name: action }));
     await vi.runAllTimersAsync();
   });
 }
@@ -87,6 +89,24 @@ describe('bookshelf click to open', () => {
     vi.unstubAllEnvs();
     vi.resetAllMocks();
     vi.useRealTimers();
+  });
+
+  it('offers reimport when the last cloud file was removed on a device with no download', async () => {
+    book.uploadedAt = null;
+    await clickBook('Reimport file: Moon');
+    expect(reimport).toHaveBeenCalledOnce();
+    expect(download).not.toHaveBeenCalled();
+    expect(navigateToReader).not.toHaveBeenCalled();
+    expect(getBookByHash(book.hash)).toBe(book);
+  });
+
+  it('recovers a real on-device file despite missing copy markers', async () => {
+    book.uploadedAt = null;
+    service.isBookAvailable.mockResolvedValue(true);
+    await clickBook('Reimport file: Moon');
+    expect(reimport).not.toHaveBeenCalled();
+    expect(getBookByHash(book.hash)?.downloadedAt).toBeTruthy();
+    expect(navigateToReader).toHaveBeenCalledOnce();
   });
 
   it('leaves a replacement tombstone alone when the direct download was invalidated', async () => {

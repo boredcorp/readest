@@ -119,7 +119,8 @@ export function useSync(bookKey?: string) {
       const records = result[type];
       if (since > 1000 && !records?.length) return 0;
       // For since <= 1000, we set lastSyncedAt to now if no records returned
-      const maxTime = records?.length ? computeMaxTimestamp(records) : Date.now();
+      // A private pull may consist solely of older removals.
+      const maxTime = records?.length ? Math.max(since, computeMaxTimestamp(records)) : Date.now();
       setLastSyncedAt(maxTime);
 
       // due to closures in React hooks the settings might be stale
@@ -169,11 +170,17 @@ export function useSync(bookKey?: string) {
     try {
       const result = await syncClient.pushChanges(payload);
       if (payload.notes?.length && getLearningBoredPrivateBetaPolicy().active) {
-        const { receipts, accepted } = reviewPrivateNoteReply(payload.notes, result.notes);
+        const latest = bookKey ? getConfig(bookKey) : undefined;
+        const { receipts, accepted, booknotes } = reviewPrivateNoteReply(
+          payload.notes,
+          result.notes,
+          latest,
+        );
         if (bookKey && receipts.size) {
           setConfig(bookKey, {
+            ...(booknotes && { booknotes }),
             privateNoteReceipts: {
-              ...getConfig(bookKey)?.privateNoteReceipts,
+              ...latest?.privateNoteReceipts,
               ...Object.fromEntries(receipts),
             },
           });
@@ -203,7 +210,7 @@ export function useSync(bookKey?: string) {
       if (op === 'pull' || op === 'both') {
         return await pullChanges(
           'books',
-          // The server compares strictly greater than this cursor. A deletion can be just 1 ms newer.
+          // A live edit can be just 1 ms newer. Private removals also replay behind this cursor.
           since ?? lastSyncedAtBooks,
           setLastSyncedAtBooks,
           setSyncingBooks,

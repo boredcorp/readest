@@ -259,6 +259,56 @@ it.each([0, 8_000])(
   },
 );
 
+it.each([
+  { updatedAt: 3_000, conflict: false },
+  { updatedAt: 3_000, conflict: true },
+  { updatedAt: 2_000, conflict: false },
+  { updatedAt: 4_000, conflict: false },
+])(
+  'delivers an edit before the first insert receipt and preserves competing edits (%o)',
+  async ({ updatedAt, conflict }) => {
+    config.booknotes = [{ ...note }];
+    const inserted = { ...note, bookHash: book.hash, updatedAt: 4_000 };
+    const winner = conflict ? { ...inserted, note: 'Other device', updatedAt: 4_001 } : inserted;
+    let release!: () => void;
+    pushChanges
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = () => resolve(acknowledge({ notes: [inserted] }));
+          }),
+      )
+      .mockImplementation(({ notes }: { notes: BookNote[] }) =>
+        acknowledge({ notes: notes[0]!.updatedAt > winner.updatedAt ? notes : [winner] }),
+      );
+    pullChanges.mockResolvedValueOnce(acknowledge({ notes: [winner] }));
+    const { rerender } = renderHook(() => useNotesSync(key));
+    await advance(500);
+    expect(pushChanges).toHaveBeenCalledOnce();
+    // Changing the highlight style also updates createdAt while retaining the ID.
+    config.booknotes = [
+      {
+        ...note,
+        createdAt: updatedAt === 4_000 ? updatedAt : note.createdAt,
+        updatedAt,
+        style: 'underline',
+        note: 'Edited while uploading',
+      },
+    ];
+    rerender();
+    await act(async () => release());
+    await advance(10_000);
+    expect(pushChanges).toHaveBeenCalledTimes(2);
+    expect(pushChanges).toHaveBeenLastCalledWith({
+      notes: [expect.objectContaining({ note: 'Edited while uploading', updatedAt: 4_001 })],
+    });
+    expect(config.booknotes[0]!.note).toBe('Edited while uploading');
+    expect(config.privateNoteReceipts?.[note.id]).toBe(conflict ? '2000:0' : '4001:0');
+    await advance(60_000);
+    expect(pushChanges).toHaveBeenCalledTimes(2);
+  },
+);
+
 it('cancels the pending private timer on unmount', async () => {
   const { rerender, unmount } = renderHook(() => useNotesSync(key));
   await advance(1_000);

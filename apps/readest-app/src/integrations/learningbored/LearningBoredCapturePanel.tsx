@@ -137,6 +137,7 @@ function panelMachineReducer(
 export interface LearningBoredCapturePanelProps {
   isOpen: boolean;
   freshCapture: boolean;
+  recoveryUnavailable?: boolean;
   session: LearningBoredReaderSession;
   document: LearningBoredReaderDocument | null;
   client: LearningBoredClient | null;
@@ -183,8 +184,12 @@ export function LearningBoredClearActionMenu({
     ? translate('Remove this Board?')
     : translate('Clear this captured passage?');
   const confirmationDescription = isBoard
-    ? translate('This removes the Board and captured passage from the reader.')
-    : translate('This removes the captured passage before a Board is created.');
+    ? translate(
+        'This removes the Board and passage from this panel. Your saved study material stays in your account.',
+      )
+    : translate(
+        'This only clears the passage from this panel. It does not cancel submitted work or delete saved study material.',
+      );
   const confirmLabel = isBoard ? translate('Remove Board') : translate('Clear passage');
 
   useEffect(() => {
@@ -399,6 +404,7 @@ function createFigureRegenerationRequestId(): string {
 const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
   isOpen,
   freshCapture,
+  recoveryUnavailable = false,
   session,
   document,
   client,
@@ -640,7 +646,9 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
           type: 'operation_failed',
           message:
             chalkRefusal(error, _) ??
-            _('LearningBored could not start. Check your connection and try again.'),
+            _(
+              'We could not confirm the request. Your Board may still finish and use 1 Chalk. Check your connection and try again.',
+            ),
         });
       }
     } finally {
@@ -839,7 +847,9 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
         type: 'operation_failed',
         message:
           chalkRefusal(error, _) ??
-          _('The retry could not be started. Check your connection and try again.'),
+          _(
+            'We could not confirm the retry. Your Board may still finish and use 1 Chalk. Check your connection and try again.',
+          ),
       });
     }
   };
@@ -952,7 +962,9 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
       onClose={onClose}
       translate={_}
       footer={
-        !status || isLearningBoredTerminalStatus(status) ? (
+        machine.operation !== 'creating' &&
+        machine.operation !== 'retrying' &&
+        (!status || isLearningBoredTerminalStatus(status)) ? (
           <footer className={learningBoredWorkSurfaceStyles['footer']}>
             <LearningBoredClearActionMenu
               target={status === 'completed' ? 'board' : 'passage'}
@@ -963,6 +975,17 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
         ) : null
       }
     >
+      {recoveryUnavailable ? (
+        <p className={learningBoredWorkSurfaceStyles['warning']} role='alert'>
+          {status === 'completed'
+            ? _(
+                'This panel could not be saved on this device. Open your saved Board from your account.',
+              )
+            : _(
+                'This panel could not be saved on this device. Keep it open until the Board finishes. A submitted request can still use Chalk.',
+              )}
+        </p>
+      ) : null}
       {!machine.generation && machine.operation !== 'creating' ? (
         <LearningBoredGenerationState
           state={{
@@ -984,6 +1007,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
               machine.operation === 'creating' ? 'Starting your Board' : getStageLabel(status!),
             error: machine.error,
             canCancel: Boolean(machine.generation),
+            recoveryUnavailable,
             cancelling: machine.operation === 'cancelling',
           }}
           onCancel={() => void handleCancel()}

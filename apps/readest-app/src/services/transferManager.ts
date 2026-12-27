@@ -9,6 +9,7 @@ import {
   allowCopy,
   copyAllowed,
   forgetQueuedCopy,
+  queuedCopyRetry,
   restoreQueuedCopies,
   saveQueuedCopy,
   stopCopy,
@@ -50,6 +51,10 @@ import {
 
 const TRANSFER_QUEUE_KEY = 'readest_transfer_queue';
 const RETRY_DELAY_BASE_MS = 2000;
+
+function retryDeadline(job: TransferItem) {
+  return typeof job.retryAt === 'number' && Number.isSafeInteger(job.retryAt) ? job.retryAt : 0;
+}
 
 function queueKey() {
   const owner = transferOwner();
@@ -109,6 +114,7 @@ class TransferManager {
   private static instance: TransferManager;
   private appService: AppService | null = null;
   private isProcessing = false;
+  private queueTimer?: ReturnType<typeof setTimeout>;
   private queueRevision = 0;
   private abortControllers: Map<string, AbortController> = new Map();
   private isInitialized = false;
@@ -158,6 +164,7 @@ class TransferManager {
     if (typeof window !== 'undefined') window.removeEventListener('storage', this.onPauseChange);
     this.lastQueueSnapshot = null;
     this.queueRevision++;
+    clearTimeout(this.queueTimer);
     this.isProcessing = false;
     for (const controller of this.abortControllers.values()) controller.abort();
     this.abortControllers.clear();
@@ -469,12 +476,26 @@ class TransferManager {
     if (this.isProcessing || this.queuePaused() || !store.getPendingTransfers().length) return;
 
     const revision = this.queueRevision;
+    clearTimeout(this.queueTimer);
     this.isProcessing = true;
 
     try {
       await this._processQueueInternal();
     } finally {
-      if (revision === this.queueRevision) this.isProcessing = false;
+      if (revision === this.queueRevision) {
+        this.isProcessing = false;
+        // Restored jobs need a wakeup too. A new job or a peer's resume
+        // may wake us sooner, but cannot make a delayed transfer eligible.
+        const pending = store.getPendingTransfers();
+        if (pending.length && !this.queuePaused() && transferOwner() !== null) {
+          const next = pending.reduce((at, job) => Math.min(at, retryDeadline(job)), Infinity);
+          const delay = next - Date.now();
+          this.queueTimer = setTimeout(
+            () => this.processQueue(),
+            delay > 0 ? Math.min(delay, 2_147_483_647) : 100,
+          );
+        }
+      }
     }
   }
 
@@ -499,7 +520,8 @@ class TransferManager {
 
     // Also reconcile older persisted queues with both actions still pending.
     if (owner) this.reconcileQueue(true);
-    const pending = store.getPendingTransfers();
+    const now = Date.now();
+    const pending = store.getPendingTransfers().filter((job) => retryDeadline(job) <= now);
     const activeCount = store.getActiveTransfers().length;
     const maxConcurrent = store.maxConcurrent;
 
@@ -527,15 +549,17 @@ class TransferManager {
           )
             return;
           let job: TransferItem | undefined;
+          let retry: Pick<TransferItem, 'retryAt' | 'retryCount'> | undefined;
           let stale = false;
           try {
             job = readRemoval(owner, transfer.bookHash);
             if (transfer.type !== 'delete') stale = staleCopy(owner, transfer, job);
+            retry = transfer.type === 'delete' ? job : queuedCopyRetry(owner, current);
           } catch {
             store.setTransferStatus(
               transfer.id,
               'failed',
-              this._!('Could not read cloud removal record.'),
+              this._!('Could not read transfer record.'),
             );
             this.persistQueue();
             return;
@@ -551,16 +575,23 @@ class TransferManager {
             this.persistQueue();
             return;
           }
+          if (
+            retry?.retryAt &&
+            (retry.retryAt > Date.now() || retry.retryCount > current.retryCount)
+          ) {
+            const { transfers } = useTransferStore.getState();
+            useTransferStore.setState({
+              transfers: {
+                ...transfers,
+                [current.id]: { ...current, retryAt: retry.retryAt, retryCount: retry.retryCount },
+              },
+            });
+            if (retry.retryAt > Date.now()) return;
+          }
           await this.executeTransfer(job ?? transfer, owner);
         });
       }),
     );
-
-    // Check if more items to process
-    const newStore = useTransferStore.getState();
-    if (newStore.getPendingTransfers().length > 0 && !newStore.isQueuePaused) {
-      setTimeout(() => this.processQueue(), 100);
-    }
   }
 
   private saveRemaining(id: string, remaining: CloudPart[]) {
@@ -799,16 +830,12 @@ class TransferManager {
       ) {
         // Schedule retry with exponential backoff
         const delay = RETRY_DELAY_BASE_MS * Math.pow(2, currentTransfer.retryCount);
-        currentStore.incrementRetryCount(transfer.id);
+        currentStore.incrementRetryCount(transfer.id, Date.now() + delay);
         currentStore.setTransferStatus(
           transfer.id,
           'pending',
           `Retry ${currentTransfer.retryCount + 1}/${currentTransfer.maxRetries}`,
         );
-
-        setTimeout(() => {
-          this.processQueue();
-        }, delay);
       } else {
         if (errorMessage.includes('Not authenticated')) {
           eventDispatcher.dispatch('toast', {
@@ -858,6 +885,7 @@ class TransferManager {
       const job = useTransferStore.getState().transfers[transfer.id];
       if (owner && owner === transferOwner() && transfer.type !== 'delete') {
         if (!job) stopCopy(owner, transfer);
+        else if (job.status === 'pending' && job.retryAt) saveQueuedCopy(owner, job);
         else if (job.status === 'failed' || job.status === 'cleanup_pending')
           forgetQueuedCopy(owner, transfer);
       }
@@ -875,9 +903,6 @@ class TransferManager {
         }
       }
       this.persistQueue();
-
-      // Continue processing
-      setTimeout(() => this.processQueue(), 100);
     }
   }
 

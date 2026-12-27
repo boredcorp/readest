@@ -123,6 +123,27 @@ describe('LearningBored panel host', () => {
   const capture = (text: string) =>
     act(() => publishLearningBoredCapture({ bookKey: 'book-key', passage: createPassage(text) }));
 
+  it('warns when a new capture cannot replace a saved passage and never resumes the stale one', () => {
+    const first = privateReader();
+    first.setAccount('learner-a');
+    capture('The older passage about stars.');
+    expect(screen.getByText('The older passage about stars.')).toBeTruthy();
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Full', 'QuotaExceededError');
+    });
+    try {
+      capture('The new passage about moons.');
+      expect(screen.getByText('The new passage about moons.')).toBeTruthy();
+      expect(screen.getByText(/could not be saved on this device/i)).toBeTruthy();
+    } finally {
+      write.mockRestore();
+      first.unmount();
+    }
+    const next = privateReader();
+    next.setAccount('learner-a');
+    expect(screen.queryByText('The older passage about stars.')).toBeNull();
+  });
+
   it.each(['automatic', 'reshaped'])(
     'keeps the same generation request after the %s layout',
     async (layout) => {

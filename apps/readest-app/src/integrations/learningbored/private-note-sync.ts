@@ -17,8 +17,15 @@ export function notePending(config: BookConfig, note: BookNote) {
 export function reviewPrivateNoteReply(
   notes: Partial<BookNote>[],
   rows: SyncResult['notes'],
-): { receipts: Map<string, string>; accepted: NonNullable<SyncResult['notes']> } {
+  latest?: BookConfig | null,
+): {
+  receipts: Map<string, string>;
+  accepted: NonNullable<SyncResult['notes']>;
+  booknotes: BookNote[] | undefined;
+} {
   const returned = new Map(rows?.map((row) => [row.id, row]));
+  const local = new Map(latest?.booknotes?.map((note) => [note.id, note]));
+  const rebased = new Map<string, BookNote>();
   const receipts = new Map<string, string>();
   const accepted: NonNullable<SyncResult['notes']> = [];
   for (const note of notes) {
@@ -46,6 +53,38 @@ export function reviewPrivateNoteReply(
     }
     receipts.set(note.id, noteRevision({ updatedAt: note.updatedAt, deletedAt: note.deletedAt }));
     accepted.push(row);
+    // An edit made during the insert can predate the server's receipt. Move
+    // that pending edit just past its verified base, never past another edit
+    // or a removal. The receipt still covers only the snapshot we sent.
+    const current = local.get(note.id);
+    if (
+      latest &&
+      current &&
+      !current.deletedAt &&
+      !row.deleted_at &&
+      row.updated_at != null &&
+      current.type === note.type &&
+      current.cfi === note.cfi &&
+      (!current.bookHash || current.bookHash === note.bookHash) &&
+      current.updatedAt >= note.updatedAt &&
+      notePending(latest, current)
+    ) {
+      // The edit can share the original millisecond. Highlight changes may
+      // replace createdAt but retain the same note ID and anchor.
+      const changed =
+        current.updatedAt > note.updatedAt ||
+        current.note !== note.note ||
+        current.text !== note.text ||
+        current.color !== note.color ||
+        current.style !== note.style;
+      const base = new Date(row.updated_at).getTime();
+      if (changed && current.updatedAt <= base) {
+        rebased.set(note.id, { ...current, updatedAt: base + 1 });
+      }
+    }
   }
-  return { receipts, accepted };
+  const booknotes = rebased.size
+    ? latest?.booknotes?.map((note) => rebased.get(note.id) ?? note)
+    : undefined;
+  return { receipts, accepted, booknotes };
 }
