@@ -157,6 +157,15 @@ test('dependency overrides retain patched transitive releases', async () => {
   assert.match(lockfile, /^  deepmerge-ts@8\.0\.2:$/mu);
   assert.match(lockfile, /^  fast-uri@3\.1\.9:$/mu);
   assert.match(lockfile, /^  qs@6\.17\.1:$/mu);
+  assert.match(workspace, /^  ["']@serwist\/next@9\.5\.15>semver["']: ["']?7\.8\.6["']?$/mu);
+  const serwist = lockfile
+    .split(/\r?\n(?=  \S)/u)
+    .filter((entry) => entry.startsWith("  '@serwist/next@9.5.15("));
+  assert.ok(serwist.length > 0, 'Serwist must have a resolved snapshot');
+  for (const entry of serwist) {
+    assert.match(entry, /^      semver: 7\.8\.6$/mu);
+  }
+  assert.doesNotMatch(lockfile, /^  semver@7\.8\.5:/mu);
   for (const dependency of ['@wdio/config', '@wdio/runner', '@wdio/utils', 'webdriver']) {
     assert.match(
       lockfile,
