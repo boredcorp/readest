@@ -8,22 +8,27 @@ import type {
   LearningBoredComprehensionOutcome,
 } from './client';
 import { useLearningBoredTranslation } from './presentation/context';
+import { lostStudyAccess } from './study-access';
 import LearningBoredComprehensionState from './work-surface/LearningBoredComprehensionState';
 
 export interface LearningBoredComprehensionPromptProps {
   boardId: string;
   client: LearningBoredClient;
   onChooseShape?: () => void;
+  onUnavailable?: () => void;
 }
 
 const LearningBoredComprehensionPrompt: React.FC<LearningBoredComprehensionPromptProps> = ({
   boardId,
   client,
   onChooseShape,
+  onUnavailable,
 }) => {
   const _ = useLearningBoredTranslation();
   const translateRef = useRef(_);
   translateRef.current = _;
+  const unavailableRef = useRef(onUnavailable);
+  unavailableRef.current = onUnavailable;
   const [response, setResponse] = useState<LearningBoredBoardComprehension | null>(null);
   const [loading, setLoading] = useState(true);
   const [pendingOutcome, setPendingOutcome] = useState<LearningBoredComprehensionOutcome | null>(
@@ -49,6 +54,7 @@ const LearningBoredComprehensionPrompt: React.FC<LearningBoredComprehensionPromp
       .getBoardComprehension(boardId, { signal: controller.signal })
       .then((result) => {
         if (controller.signal.aborted || activeBoardIdRef.current !== boardId) return;
+        if (result.boardId !== boardId) return unavailableRef.current?.();
         setResponse(result);
       })
       .catch((loadError) => {
@@ -59,6 +65,7 @@ const LearningBoredComprehensionPrompt: React.FC<LearningBoredComprehensionPromp
         ) {
           return;
         }
+        if (lostStudyAccess(loadError) && unavailableRef.current) return unavailableRef.current();
         setError(translateRef.current('Your answer status could not be loaded. Please try again.'));
       })
       .finally(() => {
@@ -89,6 +96,7 @@ const LearningBoredComprehensionPrompt: React.FC<LearningBoredComprehensionPromp
           { signal: controller.signal },
         );
         if (controller.signal.aborted || activeBoardIdRef.current !== submittedBoardId) return;
+        if (result.boardId !== submittedBoardId) return unavailableRef.current?.();
         setResponse(result);
       } catch (submitError) {
         if (
@@ -98,6 +106,7 @@ const LearningBoredComprehensionPrompt: React.FC<LearningBoredComprehensionPromp
         ) {
           return;
         }
+        if (lostStudyAccess(submitError) && unavailableRef.current) return unavailableRef.current();
         // A prior submission already succeeded. Read its outcome instead of retrying the write.
         if (
           typeof submitError === 'object' &&

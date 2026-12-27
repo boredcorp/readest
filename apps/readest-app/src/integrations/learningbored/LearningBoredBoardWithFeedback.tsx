@@ -8,6 +8,7 @@ import type {
   LearningBoredFeedbackCategory,
 } from './client';
 import LearningBoredComprehensionPrompt from './LearningBoredComprehensionPrompt';
+import { isMissingStudyTarget, lostStudyAccess } from './study-access';
 import { useLearningBoredTranslation } from './presentation/context';
 import LearningBoredBoardSurface, {
   type LearningBoredBoardSurfaceProps,
@@ -28,6 +29,7 @@ type Props = Omit<
   'onReport' | 'reportOpen' | 'reportControlsId' | 'reportForm' | 'comprehension'
 > & {
   client: LearningBoredClient | null;
+  onUnavailable: () => void;
   generationId?: string;
 };
 
@@ -35,6 +37,7 @@ type Props = Omit<
 // the API derives it from the owned Board when a learner submits a correction.
 export default function LearningBoredBoardWithFeedback({
   client,
+  onUnavailable,
   generationId,
   ...surface
 }: Props) {
@@ -59,6 +62,12 @@ export default function LearningBoredBoardWithFeedback({
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
   const feedbackInFlightRef = useRef<symbol | null>(null);
+  useEffect(
+    () => () => {
+      feedbackInFlightRef.current = null;
+    },
+    [],
+  );
   const reportCategoryRef = useRef<HTMLSelectElement>(null);
   useEffect(() => {
     if (reportOpen) reportCategoryRef.current?.focus();
@@ -123,8 +132,23 @@ export default function LearningBoredBoardWithFeedback({
       setReportOpen(false);
       setReportComment('');
       setReportSelection(null);
-    } catch {
+    } catch (error) {
       if (feedbackInFlightRef.current !== request) return;
+      if (isMissingStudyTarget(error)) {
+        // Feedback can target a node or figure. Check the owning Board before
+        // discarding a draft because just one of its targets disappeared.
+        try {
+          const current = await client.getBoard(board.id, { includeScaffold: false });
+          if (feedbackInFlightRef.current !== request) return;
+          if (current.id !== board.id || current.documentId !== board.documentId)
+            return onUnavailable();
+        } catch (readError) {
+          if (feedbackInFlightRef.current !== request) return;
+          if (lostStudyAccess(readError)) return onUnavailable();
+        }
+      } else if (lostStudyAccess(error)) {
+        return onUnavailable();
+      }
       setFeedbackError(_('Your feedback could not be sent. Please try again.'));
     } finally {
       if (feedbackInFlightRef.current === request) {
@@ -145,6 +169,7 @@ export default function LearningBoredBoardWithFeedback({
             <LearningBoredComprehensionPrompt
               boardId={board.id}
               client={client}
+              onUnavailable={onUnavailable}
               onChooseShape={onChooseShape}
             />
           ) : null

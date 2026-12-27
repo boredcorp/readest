@@ -51,6 +51,11 @@ import {
 } from '@/integrations/learningbored/preview/study-fixtures';
 import { createStudyStorage } from '@/integrations/learningbored/study-storage';
 import {
+  clearDeletedStudyDocument,
+  reviewStudyRecovery,
+} from '@/integrations/learningbored/study-document-removal';
+import {
+  getLearningBoredReaderSessionStorageKey,
   getLegacyLearningBoredReaderSessionStorageKey,
   readLearningBoredReaderSession,
   writeLearningBoredReaderSession,
@@ -73,7 +78,9 @@ function createPassage(selectedText: string) {
 }
 
 describe('LearningBored panel host', () => {
+  const requestLock = vi.fn(async (_key: string, operation: () => unknown) => operation());
   beforeEach(() => {
+    vi.stubGlobal('navigator', { locks: { request: requestLock } });
     readerContext.sideBarBookKey = 'book-key';
     localStorage.clear();
   });
@@ -82,6 +89,8 @@ describe('LearningBored panel host', () => {
     cleanup();
     vi.useRealTimers();
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    requestLock.mockClear();
     localStorage.clear();
   });
 
@@ -124,6 +133,64 @@ describe('LearningBored panel host', () => {
   const capture = (text: string) =>
     act(() => publishLearningBoredCapture({ bookKey: 'book-key', passage: createPassage(text) }));
 
+  it('rechecks a queued panel write after another tab deletes the capture', async () => {
+    const reader = privateReader();
+    reader.setAccount('learner-a');
+    capture('A private fictional passage.');
+    const storage = createStudyStorage('learner-a', () => true);
+    const key = getLearningBoredReaderSessionStorageKey('book-1');
+    const before = storage.getItem(key);
+    expect(before).toBeTruthy();
+    const release = Promise.withResolvers<void>();
+    requestLock.mockImplementationOnce(async (_name, operation) => {
+      await release.promise;
+      return operation();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Close LearningBored panel' }));
+    expect(storage.getItem(key)).toBe(before);
+    storage.removeItem(key);
+    await act(async () => release.resolve());
+    expect(storage.getItem(key)).toBeNull();
+  });
+
+  it('serializes deletion with replacement and preserves a newer capture before lock acquisition', async () => {
+    const reader = privateReader();
+    reader.setAccount('learner-a');
+    capture('An older private selection.');
+    const storage = createStudyStorage('learner-a', () => true);
+    const key = getLearningBoredReaderSessionStorageKey('book-1');
+    const account = { revision: 1, storage, isCurrent: () => true };
+    const document = { id: 'example-document', readerBookId: 'book-1' };
+    const review = reviewStudyRecovery(account, document);
+    const previous = storage.getItem(key)!;
+    const replacement = JSON.stringify({ ...JSON.parse(previous), captureId: 'newer' });
+    const lock = requestLock.mock.calls.at(-1)?.[0];
+    const release = Promise.withResolvers<void>();
+    requestLock.mockImplementationOnce(async (_name, operation) => {
+      await release.promise;
+      return operation();
+    });
+    const cleared = clearDeletedStudyDocument(account, document, review);
+    expect(storage.getItem(key)).toBe(previous);
+    expect(requestLock.mock.calls.at(-2)?.[0]).toBe(lock);
+    storage.setItem(key, replacement);
+    await act(async () => {
+      release.resolve();
+      expect(await cleared).toBe(true);
+    });
+    expect(storage.getItem(key)).toBe(replacement);
+  });
+
+  it('keeps new selections in memory only when private capture locking is unavailable', () => {
+    vi.stubGlobal('navigator', {});
+    const reader = privateReader();
+    reader.setAccount('learner-a');
+    capture('An unsaved private selection.');
+    expect(screen.getByText('An unsaved private selection.')).toBeTruthy();
+    expect(screen.getByText(/could not be saved on this device/i)).toBeTruthy();
+    expect(JSON.stringify(localStorage)).not.toContain('An unsaved private selection.');
+  });
+
   it('warns when a new capture cannot replace a saved passage and never resumes the stale one', () => {
     const first = privateReader();
     first.setAccount('learner-a');
@@ -163,7 +230,11 @@ describe('LearningBored panel host', () => {
       const reader = privateReader(client);
       reader.setAccount('learner-a');
       const text = 'Dense particles settle.';
-      capture(text);
+      // Flush the generation response and its committed storage effect. The shape
+      // control can render before the lock protecting the saved kind is acquired.
+      await act(async () => {
+        capture(text);
+      });
       const shape = await screen.findByLabelText('Board shape');
       if (layout === 'reshaped') {
         await act(async () => {

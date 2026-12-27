@@ -19,6 +19,7 @@ import {
 import { CAPTURE_NOT_SENT, prepareCaptureRequest } from './capture-preflight';
 import { startLearningBoredPoller } from './polling';
 import { isLearningBoredPrivateBetaProfile } from './private-beta-policy';
+import { lostStudyAccess } from './study-access';
 import type { LearningBoredReaderSession } from './session';
 import LearningBoredBoardWithFeedback from './LearningBoredBoardWithFeedback';
 import {
@@ -377,18 +378,6 @@ function isActiveGeneration(status: LearningBoredGenerationStatus): boolean {
   return !isLearningBoredTerminalStatus(status);
 }
 
-function isRemovedStudyMaterial(error: unknown): boolean {
-  // Only an API not_found confirms absence. An HTTP error from a proxy can be transient.
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'status' in error &&
-    error.status === 404 &&
-    'code' in error &&
-    error.code === 'not_found'
-  );
-}
-
 interface FigureRegenerationDraft {
   figure: LearningBoredBoardFigure;
   issue: LearningBoredFigureRegenerationIssue;
@@ -469,6 +458,13 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
       }
 
       if (signal?.aborted) return false;
+      if (
+        board &&
+        (board.id !== boardId || (snapshot.documentId && board.documentId !== snapshot.documentId))
+      ) {
+        onClear();
+        return false;
+      }
       dispatch({ type: 'snapshot_received', snapshot, board });
 
       const latestSession = latestSessionRef.current;
@@ -481,15 +477,11 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
 
       return isActiveGeneration(snapshot.status);
     },
-    [client, onSessionPatch],
+    [client, onClear, onSessionPatch],
   );
 
   const reloadBoard = useCallback(
-    async (
-      boardId: string,
-      signal?: AbortSignal,
-      commit = true,
-    ): Promise<LearningBoredBoardResult | null> => {
+    async (boardId: string, signal: AbortSignal): Promise<LearningBoredBoardResult | null> => {
       const latestSession = latestSessionRef.current;
       const kind = latestSession.kind ?? machine.board?.kind;
       if (!client || !kind) return null;
@@ -499,13 +491,17 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
         { kind, includeScaffold: true },
         { signal },
       );
-      if (commit) {
-        dispatch({ type: 'board_received', board });
-        onSessionPatch({ boardId: board.id, kind: board.kind });
+      if (signal.aborted) return null;
+      if (
+        board.id !== boardId ||
+        (machine.board && board.documentId !== machine.board.documentId)
+      ) {
+        onClear();
+        return null;
       }
       return board;
     },
-    [client, machine.board?.kind, onSessionPatch],
+    [client, machine.board, onClear],
   );
 
   const settleNonThemeProjection = useCallback(
@@ -537,7 +533,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
       let renderedTheme: LearningBoredPresentationTheme | null = null;
 
       try {
-        const board = await reloadBoard(boardId, controller.signal, false);
+        const board = await reloadBoard(boardId, controller.signal);
         if (!board || controller.signal.aborted || requestId !== projectionRequestRef.current) {
           return null;
         }
@@ -571,7 +567,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     const requestId = ++projectionRequestRef.current;
     const requestedTheme = presentationTheme;
     let retryTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
-    void reloadBoard(machine.board.id, controller.signal, false)
+    void reloadBoard(machine.board.id, controller.signal)
       .then((board) => {
         if (board && requestId === projectionRequestRef.current && !controller.signal.aborted) {
           dispatch({ type: 'board_received', board });
@@ -587,7 +583,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
           return;
         }
         if (requestId !== projectionRequestRef.current) return;
-        if (isRemovedStudyMaterial(error)) return onClear();
+        if (lostStudyAccess(error)) return onClear();
         setThemeRefreshError(_('The Board theme could not be refreshed yet.'));
         themeRefreshFailuresRef.current.count += 1;
         if (themeRefreshFailuresRef.current.count === 1) {
@@ -699,7 +695,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
         await applySnapshot(snapshot, signal);
       } catch (error) {
         if (signal.aborted) return;
-        if (isRemovedStudyMaterial(error)) onClear();
+        if (lostStudyAccess(error)) onClear();
         else dispatch({ type: 'operation_failed', message: _('The Board could not be loaded.') });
       }
     };
@@ -723,7 +719,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
       request: (signal) => client.getGeneration(generation.id, { signal }),
       onResult: (snapshot, signal) => applySnapshot(snapshot, signal),
       onError: (error) => {
-        if (isRemovedStudyMaterial(error)) {
+        if (lostStudyAccess(error)) {
           poller.stop();
           onClear();
           return;
@@ -811,7 +807,8 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     try {
       const snapshot = await client.cancelGeneration(generationId);
       await applySnapshot(snapshot);
-    } catch {
+    } catch (error) {
+      if (lostStudyAccess(error)) return onClear();
       dispatch({
         type: 'operation_failed',
         message: _('The generation could not be cancelled. Check its status and try again.'),
@@ -834,6 +831,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
       const snapshot = await client.retryGeneration(generationId);
       await applySnapshot(snapshot);
     } catch (error) {
+      if (lostStudyAccess(error)) return onClear();
       dispatch({
         type: 'operation_failed',
         message:
@@ -867,6 +865,8 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
         { signal: controller.signal },
       );
       if (controller.signal.aborted || requestId !== projectionRequestRef.current) return;
+      if (structuralOnly && (board.id !== boardId || board.documentId !== machine.board.documentId))
+        return onClear();
       dispatch({ type: 'board_received', board });
       onSessionPatch({ boardId: board.id, kind: board.kind });
       renderedTheme = requestedTheme;
@@ -874,7 +874,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
       if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError'))
         return;
       if (requestId !== projectionRequestRef.current) return;
-      if (isRemovedStudyMaterial(error)) return onClear();
+      if (lostStudyAccess(error)) return onClear();
       if (committedKind) {
         latestSessionRef.current = { ...latestSessionRef.current, kind: committedKind };
         onSessionPatch({ kind: committedKind });
@@ -1041,6 +1041,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
         <>
           <LearningBoredBoardWithFeedback
             key={machine.board.id}
+            onUnavailable={onClear}
             client={client}
             generationId={machine.generation?.id}
             board={machine.board}

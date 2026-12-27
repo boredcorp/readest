@@ -1,12 +1,14 @@
 import type { Book } from '@/types/book';
+import { isValidURL } from '@/utils/misc';
 import { getLearningBoredPrivateBetaPolicy } from './private-beta-policy';
 
-/** Strip old searches even when navigating from a Reader tab opened before this update. */
+/** Strip old searches and import links even when navigating from an older Reader tab. */
 export function libraryRouteParams(query: string) {
   if (!query || !getLearningBoredPrivateBetaPolicy().active) return query;
   const params = new URLSearchParams(query);
-  if (!params.has('q')) return query;
+  if (!params.has('q') && !params.has('url')) return query;
   params.delete('q');
+  params.delete('url');
   return params.toString();
 }
 
@@ -16,7 +18,6 @@ export function needsBookFile(book: Book) {
     getLearningBoredPrivateBetaPolicy().active &&
     !book.uploadedAt &&
     !book.downloadedAt &&
-    !book.filePath &&
-    !book.url
+    (!book.filePath || isValidURL(book.filePath))
   );
 }

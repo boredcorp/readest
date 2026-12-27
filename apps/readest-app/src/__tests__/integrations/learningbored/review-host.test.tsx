@@ -163,6 +163,9 @@ function passage(bookId = 'book-1', text = 'A generic fictional passage for a re
 
 describe('LearningBored review host', () => {
   beforeEach(() => {
+    vi.stubGlobal('navigator', {
+      locks: { request: async (_key: string, operation: () => unknown) => operation() },
+    });
     readerContext.sideBarBookKey = 'book-key';
     readerContext.bookId = 'book-1';
     localStorage.clear();
@@ -170,6 +173,7 @@ describe('LearningBored review host', () => {
 
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
     localStorage.clear();
     vi.useRealTimers();
   });

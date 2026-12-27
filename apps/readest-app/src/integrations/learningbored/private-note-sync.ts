@@ -1,6 +1,16 @@
 import type { SyncResult } from '@/libs/sync';
 import type { BookConfig, BookNote } from '@/types/book';
 import { sanitizeString } from '@/utils/sanitize';
+import { getLearningBoredPrivateBetaPolicy } from './private-beta-policy';
+
+// Only an intentional edit advances the revision. The device clock may lag
+// behind the last observed change from another device or the server.
+export function noteEditTime(note: Pick<BookNote, 'updatedAt'>) {
+  const now = Date.now();
+  return getLearningBoredPrivateBetaPolicy().active
+    ? Math.max(now, (note.updatedAt ?? 0) + 1)
+    : now;
+}
 
 // A newer download, even for this same book, says nothing about an upload.
 // Older libraries without receipts replay once, including retired note IDs.
@@ -80,6 +90,12 @@ export function reviewPrivateNoteReply(
       const base = new Date(row.updated_at).getTime();
       if (changed && current.updatedAt <= base) {
         rebased.set(note.id, { ...current, updatedAt: base + 1 });
+      } else if (!changed && current.updatedAt < base) {
+        // A subsequent pull can be empty. Keep the acknowledged server time
+        // so the next intentional edit can advance it even on a slower device.
+        const acknowledged = { ...current, updatedAt: base };
+        rebased.set(note.id, acknowledged);
+        receipts.set(note.id, noteRevision(acknowledged));
       }
     }
   }

@@ -14,6 +14,7 @@ import { navigateToLogin } from '@/utils/nav';
 import { useReaderStore } from '@/store/readerStore';
 import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import { reviewPrivateNoteReply } from '@/integrations/learningbored/private-note-sync';
+import { assertPrivateBookSync } from '@/integrations/learningbored/private-book-config';
 
 const transformsFromDB = {
   books: transformBookFromDB,
@@ -41,9 +42,13 @@ export function useSync(bookKey?: string) {
   const router = useRouter();
   const { envConfig } = useEnv();
   const { settings, setSettings, saveSettings } = useSettingsStore();
-  const { getConfig, setConfig } = useBookDataStore();
+  const { getConfig, setConfig, getBookData } = useBookDataStore();
   const { setIsSyncing } = useReaderStore();
   const config = bookKey ? getConfig(bookKey) : null;
+  const book = bookKey ? getBookData(bookKey)?.book : undefined;
+  const opened = book
+    ? { hash: book.hash, createdAt: book.createdAt, deletedAt: book.deletedAt }
+    : undefined;
 
   const [syncingBooks, setSyncingBooks] = useState(false);
   const [syncingConfigs, setSyncingConfigs] = useState(false);
@@ -168,6 +173,12 @@ export function useSync(bookKey?: string) {
     setSyncError(null);
 
     try {
+      if (
+        getLearningBoredPrivateBetaPolicy().active &&
+        (payload.notes?.length || payload.configs?.length)
+      ) {
+        await assertPrivateBookSync(envConfig, opened, payload);
+      }
       const result = await syncClient.pushChanges(payload);
       if (payload.notes?.length && getLearningBoredPrivateBetaPolicy().active) {
         const latest = bookKey ? getConfig(bookKey) : undefined;
@@ -243,7 +254,7 @@ export function useSync(bookKey?: string) {
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [lastSyncedAtInited, lastSyncedAtConfigs],
+    [lastSyncedAtInited, lastSyncedAtConfigs, bookKey, opened?.createdAt, opened?.deletedAt],
   );
 
   const syncNotes = useCallback(
@@ -270,7 +281,7 @@ export function useSync(bookKey?: string) {
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [lastSyncedAtInited, lastSyncedAtNotes],
+    [lastSyncedAtInited, lastSyncedAtNotes, bookKey, opened?.createdAt, opened?.deletedAt],
   );
 
   useEffect(() => {

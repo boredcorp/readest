@@ -256,6 +256,9 @@ export async function importBook(
   let importWrite: Download;
   try {
     const privateImport = getLearningBoredPrivateBetaPolicy().active;
+    if (privateImport && typeof file === 'string' && isValidURL(file)) {
+      throw new Error('Import a local file instead of a URL.');
+    }
     const trackImport = privateImport && saveBook && !transient ? beginPrivateImport() : undefined;
     const staged = trackImport && preparePrivateImport(fs, overwrite);
     let loadedBook: BookDoc;
@@ -557,10 +560,11 @@ export async function isBookAvailable(fs: FileSystem, book: Book): Promise<boole
   if (await fs.exists(fp, 'Books')) {
     return true;
   }
-  if (book.filePath) {
+  const privateReader = getLearningBoredPrivateBetaPolicy().active;
+  if (book.filePath && !(privateReader && isValidURL(book.filePath))) {
     return await fs.exists(book.filePath, 'None');
   }
-  if (book.url) {
+  if (!privateReader && book.url) {
     return isValidURL(book.url);
   }
   return false;
@@ -583,11 +587,12 @@ export async function getBookFileSize(fs: FileSystem, book: Book): Promise<numbe
 export async function loadBookContent(fs: FileSystem, book: Book): Promise<BookContent> {
   let file: File;
   const fp = getLocalBookFilename(book);
+  const privateReader = getLearningBoredPrivateBetaPolicy().active;
   if (await fs.exists(fp, 'Books')) {
     file = await fs.openFile(fp, 'Books');
-  } else if (book.filePath) {
+  } else if (book.filePath && !(privateReader && isValidURL(book.filePath))) {
     file = await fs.openFile(book.filePath, 'None');
-  } else if (book.url) {
+  } else if (!privateReader && book.url) {
     file = await fs.openFile(book.url, 'None');
   } else {
     // 0.9.64 has a bug that book.title might be modified but the filename is not updated

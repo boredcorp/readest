@@ -5,9 +5,10 @@ import { useSync } from '@/hooks/useSync';
 import type { BookConfig, BookNote } from '@/types/book';
 import { eventDispatcher } from '@/utils/event';
 import { transformBookNoteToDB } from '@/utils/transform';
+import { noteEditTime } from '@/integrations/learningbored/private-note-sync';
 
 const key = 'book-view';
-const book = { hash: 'book', format: 'PDF' };
+const book = { hash: 'book', format: 'PDF', createdAt: 1 };
 const owner = { id: 'owner' };
 const note: BookNote = {
   id: 'local',
@@ -21,9 +22,19 @@ const note: BookNote = {
 let config: BookConfig;
 const pushChanges = vi.fn();
 const pullChanges = vi.fn();
+const readFile = vi.fn();
+const deviceRemoved = vi.fn();
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({}) }));
-vi.mock('@/context/EnvContext', () => ({ useEnv: () => ({}) }));
+vi.mock('@/context/EnvContext', () => ({
+  useEnv: () => ({ envConfig: { getAppService: async () => ({ readFile }) } }),
+}));
+vi.mock('@/integrations/learningbored/library-account', () => ({
+  librarySyncOwner: () => owner.id,
+}));
+vi.mock('@/integrations/learningbored/download-removal', () => ({
+  deviceRemoved: (...args: unknown[]) => deviceRemoved(...args),
+}));
 vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: owner }) }));
 vi.mock('@/context/SyncContext', () => ({
   useSyncContext: () => ({ syncClient: { pullChanges, pushChanges } }),
@@ -58,6 +69,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
   config = { location: note.cfi, updatedAt: 1, booknotes: [] };
+  readFile.mockResolvedValue(JSON.stringify([book]));
   pushChanges.mockImplementation(acknowledge);
   pullChanges.mockResolvedValue({ notes: [] });
 });
@@ -66,6 +78,43 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.resetAllMocks();
+});
+
+it.each([
+  { reason: 'replacement', rows: [{ ...book, createdAt: 3 }] },
+  { reason: 'library removal', rows: [{ ...book, deletedAt: 4 }] },
+  { reason: 'missing entry', rows: [] },
+  { reason: 'device removal', rows: [book] },
+])('checks queued and manual note edits against a later $reason', async ({ reason, rows }) => {
+  config.booknotes = [{ ...note, deletedAt: 3_000 }];
+  renderHook(() => useNotesSync(key));
+  readFile.mockResolvedValue(JSON.stringify(rows));
+  deviceRemoved.mockReturnValue(reason === 'device removal');
+  await advance(10_000);
+  await act(async () => eventDispatcher.dispatch('sync-book-progress', { bookKey: key }));
+  expect(pushChanges).not.toHaveBeenCalled();
+  expect(config.lastPushedAtNotes).toBeUndefined();
+  expect(config.booknotes[0]!.deletedAt).toBe(3_000);
+});
+
+it('blocks stale progress and unreadable library state, then accepts the unchanged lifetime', async () => {
+  const { result } = renderHook(() => useSync(key));
+  const progress = { bookHash: book.hash, location: 'page-1', updatedAt: 22 };
+  const send = () =>
+    act(async () => {
+      await result.current.syncConfigs([progress], book.hash, undefined, 'push');
+    });
+  pushChanges.mockResolvedValue({ configs: [] });
+  readFile.mockResolvedValueOnce(JSON.stringify([{ ...book, createdAt: 8 }]));
+  await send();
+  readFile.mockRejectedValueOnce(new Error('unreadable'));
+  await send();
+  expect(pushChanges).not.toHaveBeenCalled();
+  expect(config.lastPushedAtConfig).toBeUndefined();
+  readFile.mockResolvedValueOnce(JSON.stringify([{ ...book, updatedAt: 15 }]));
+  await send();
+  expect(pushChanges).toHaveBeenCalledExactlyOnceWith({ configs: [progress] });
+  expect(config.lastPushedAtConfig).toBe(Date.now());
 });
 
 it('retains the upload error after a successful pull, including an incomplete acknowledgement', async () => {
@@ -308,6 +357,26 @@ it.each([
     expect(pushChanges).toHaveBeenCalledTimes(2);
   },
 );
+
+it('retains the insert timestamp for the next deliberate edit when the incremental pull is empty', async () => {
+  const future = Date.now() + 60_000;
+  config.booknotes = [{ ...note }];
+  const row = { ...note, bookHash: book.hash, updatedAt: future };
+  pushChanges.mockResolvedValueOnce(acknowledge({ notes: [row] }));
+  const { rerender } = renderHook(() => useNotesSync(key));
+  await advance(10_000);
+  expect(pushChanges).toHaveBeenCalledOnce();
+  const saved = config.booknotes[0]!;
+  expect(saved.updatedAt).toBe(future);
+  expect(config.privateNoteReceipts?.[note.id]).toBe(`${future}:0`);
+  config.booknotes = [{ ...saved, note: 'Changed later', updatedAt: noteEditTime(saved) }];
+  rerender();
+  await advance(10_000);
+  expect(pushChanges).toHaveBeenCalledTimes(2);
+  expect(pushChanges).toHaveBeenLastCalledWith({
+    notes: [expect.objectContaining({ note: 'Changed later', updatedAt: future + 1 })],
+  });
+});
 
 it('cancels the pending private timer on unmount', async () => {
   const { rerender, unmount } = renderHook(() => useNotesSync(key));

@@ -162,6 +162,16 @@ describe('private document sync', () => {
     expect(addAnnotation).toHaveBeenCalledWith(expect.objectContaining({ value: note.cfi }), true);
   });
 
+  it('advances an edited bookmark beyond the latest known revision on a slower device', () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    const future = Date.now() + 60_000;
+    booknotes = [{ ...note, type: 'bookmark', updatedAt: future }];
+    const ui = render(createElement(BookmarkToggler, { bookKey: 'first-view' }));
+    fireEvent.click(ui.getByRole('button'));
+    expect(booknotes[0]!.updatedAt).toBe(future + 1);
+    expect(booknotes[0]!.text).toBe('Fiction');
+  });
+
   it('deliberately restoring a bookmark uses a new identity and retains the old removal', () => {
     vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
     booknotes = [{ ...note, type: 'bookmark', deletedAt: 20 }];

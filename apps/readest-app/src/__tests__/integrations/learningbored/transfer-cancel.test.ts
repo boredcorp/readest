@@ -185,7 +185,7 @@ describe('private Reader transfer cancellation', () => {
     expect(update).not.toHaveBeenCalled();
   });
 
-  it('stops reading a remote source between ranges before saving or uploading it', async () => {
+  it('blocks remote fallback before dispatch in private Reader and preserves ordinary range cancellation', async () => {
     const controller = new AbortController();
     const service = new WebAppService();
     service.fs = { ...service.fs, exists: async () => false, writeFile };
@@ -195,13 +195,18 @@ describe('private Reader transfer cancellation', () => {
       controller.abort();
       return new Response(new Uint8Array([5]));
     });
-    await expect(
-      service.uploadBook(
-        { ...book, url: 'https://fictional.invalid/book.epub' },
-        undefined,
-        controller.signal,
-      ),
-    ).rejects.toMatchObject({ name: 'AbortError' });
+    const linked = { ...book, url: 'https://fictional.invalid/book.epub' };
+    await expect(service.uploadBook(linked, undefined, controller.signal)).rejects.toThrow(
+      'Book file not uploaded',
+    );
+    expect(fetchFile).not.toHaveBeenCalled();
+    expect(writeFile).not.toHaveBeenCalled();
+
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', undefined);
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_ENABLED', undefined);
+    await expect(service.uploadBook(linked, undefined, controller.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+    });
     expect(fetchFile).toHaveBeenCalledTimes(2);
     expect(fetchFile.mock.calls.every(([, init]) => init?.signal === controller.signal)).toBe(true);
     expect(writeFile).not.toHaveBeenCalled();

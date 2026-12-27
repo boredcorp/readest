@@ -1,6 +1,7 @@
 import { createContext, useEffect, useRef, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { isLearningBoredPrivateBetaProfile } from './private-beta-policy';
+import { withCaptureLock } from './capture-lock';
 
 export type StudyStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> & {
   matchesKey?: (storageKey: string, key: string) => boolean;
@@ -29,6 +30,11 @@ export function createStudyStorage(subject: string, isCurrent: () => boolean): S
 }
 
 export function clearOtherCaptures(subject: string | null, previous?: string | null) {
+  // Sign-out still purges outgoing private data if the browser denies locks.
+  void withCaptureLock(true, () => purgeCaptures(subject, previous));
+}
+
+function purgeCaptures(subject: string | null, previous?: string | null) {
   const keep = subject && prefixFor(subject);
   // A delayed sign-out event should remove only the outgoing account's captures.
   // Another tab may already have saved a selection for the incoming account.

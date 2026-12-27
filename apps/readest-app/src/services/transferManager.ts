@@ -816,6 +816,18 @@ class TransferManager {
       const currentStore = useTransferStore.getState();
       const currentTransfer = currentStore.transfers[transfer.id];
 
+      if (owner && transfer.type === 'upload' && error instanceof DeletedReaderUpload) {
+        // The server retired this upload ID. Withdraw the shared attempt while we
+        // still hold the book lock so a waiting tab cannot start a new upload.
+        const stoppedCopy = stopCopy(owner, transfer);
+        const message = stoppedCopy
+          ? _('This upload was deleted. Choose Upload again to create a new copy.')
+          : _('Could not confirm cancellation in other tabs. Check the transfer queue.');
+        currentStore.setTransferStatus(transfer.id, 'cancelled', message);
+        eventDispatcher.dispatch('toast', { type: stoppedCopy ? 'info' : 'error', message });
+        return;
+      }
+
       if (owner && error instanceof CloudCleanupPending) {
         const message = _('Cloud cleanup is pending. Retry in the transfer queue to check again.');
         currentStore.setTransferStatus(transfer.id, 'cleanup_pending', message);

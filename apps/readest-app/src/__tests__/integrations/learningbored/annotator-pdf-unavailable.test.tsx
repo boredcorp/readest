@@ -1,10 +1,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BookNote } from '@/types/book';
+import { mergePrivateBookNotes } from '@/integrations/learningbored/private-book-config';
 
 vi.hoisted(() => vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta'));
 
 const mocks = vi.hoisted(() => ({
   format: 'PDF',
+  excerpts: [] as BookNote[],
+  copyToNotebook: false,
   dispatch: vi.fn(),
   getCfi: vi.fn(() => 'epubcfi(/6/2!/4/2/1:0)'),
   quickAction: null as string | null,
@@ -80,7 +84,7 @@ vi.mock('@/store/themeStore', () => ({
 
 vi.mock('@/store/bookDataStore', () => ({
   useBookDataStore: () => ({
-    getConfig: () => ({ booknotes: [] }),
+    getConfig: () => ({ booknotes: mocks.excerpts }),
     saveConfig: vi.fn(),
     getBookData: () => ({
       book: {
@@ -116,7 +120,7 @@ vi.mock('@/store/readerStore', () => ({
       vertical: false,
       rtl: false,
       scrolled: false,
-      copyToNotebook: false,
+      copyToNotebook: mocks.copyToNotebook,
       enableAnnotationQuickActions: !!mocks.quickAction,
       annotationQuickAction: mocks.quickAction,
       defaultFontSize: 16,
@@ -199,6 +203,8 @@ describe('LearningBored PDF action in the annotator', () => {
     vi.clearAllMocks();
     vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
     mocks.quickAction = null;
+    mocks.excerpts = [];
+    mocks.copyToNotebook = false;
     mocks.format = 'PDF';
     localStorage.clear();
     setSelectionForTest = undefined;
@@ -212,6 +218,44 @@ describe('LearningBored PDF action in the annotator', () => {
     vi.unstubAllEnvs();
     cleanup();
     document.body.innerHTML = '';
+  });
+
+  it('copies a live excerpt twice, deletes it once and deliberately recreates it with a new ID', async () => {
+    mocks.copyToNotebook = true;
+    render(<Annotator bookKey='pdf-book' />);
+    const paragraph = document.createElement('p');
+    paragraph.textContent = 'A fictional line.';
+    document.body.append(paragraph);
+    const copy = async () => {
+      const range = document.createRange();
+      range.selectNodeContents(paragraph);
+      act(() =>
+        setSelectionForTest?.({
+          key: 'pdf-book',
+          text: range.toString(),
+          range,
+          index: 0,
+          page: 1,
+        }),
+      );
+      fireEvent.click(await screen.findByRole('button', { name: 'Copy' }));
+    };
+    await copy();
+    expect(mocks.excerpts).toHaveLength(1);
+    const first = { ...mocks.excerpts[0]!, updatedAt: Date.now() + 60_000 };
+    mocks.excerpts[0] = { ...first, note: 'Keep my note' };
+    await copy();
+    const saved = mergePrivateBookNotes([first], mocks.excerpts);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ id: first.id, note: 'Keep my note' });
+    expect(saved[0]!.updatedAt).toBeGreaterThan(first.updatedAt);
+    mocks.excerpts[0]!.deletedAt = Date.now();
+    expect(
+      mergePrivateBookNotes(saved, mocks.excerpts).filter((entry) => !entry.deletedAt),
+    ).toEqual([]);
+    await copy();
+    expect(mocks.excerpts).toHaveLength(2);
+    expect(mocks.excerpts[1]!.id).not.toBe(first.id);
   });
 
   it('does not open translation from a PDF context menu in the private beta', () => {

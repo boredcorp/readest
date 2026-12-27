@@ -1,4 +1,9 @@
 import type { Book, BookConfig, BookNote } from '@/types/book';
+import type { EnvConfigType } from '@/services/environment';
+import type { SyncData } from '@/libs/sync';
+import { getLibraryFilename } from '@/utils/book';
+import { deviceRemoved } from './download-removal';
+import { librarySyncOwner } from './library-account';
 import { decodeBookJson } from './book-json';
 import { readBooks } from './library-merge';
 import { eventDispatcher } from '@/utils/event';
@@ -8,6 +13,30 @@ export class PrivateBookConflict extends Error {
   constructor() {
     super('The local book changed.');
   }
+}
+
+// Check the durable library after conversion or a queued retry without loading
+// covers. A stale tab can still hold a draft after its local save was refused.
+export async function assertPrivateBookSync(
+  envConfig: EnvConfigType,
+  opened: Pick<Book, 'hash' | 'createdAt' | 'deletedAt'> | undefined,
+  payload: SyncData,
+) {
+  if (!opened || opened.deletedAt || opened.createdAt == null) throw new PrivateBookConflict();
+  const owner = librarySyncOwner();
+  const service = await envConfig.getAppService();
+  const content = await service.readFile(getLibraryFilename(), 'Books', 'text');
+  const current = readBooks({ content })?.find((row) => row.hash === opened.hash);
+  if (
+    !current ||
+    current.deletedAt ||
+    current.createdAt !== opened.createdAt ||
+    librarySyncOwner() !== owner ||
+    deviceRemoved(owner, current.hash) ||
+    payload.notes?.some((note) => note.bookHash !== current.hash) ||
+    payload.configs?.some((config) => config.bookHash !== current.hash)
+  )
+    throw new PrivateBookConflict();
 }
 
 export function warnPrivateBookConflict() {

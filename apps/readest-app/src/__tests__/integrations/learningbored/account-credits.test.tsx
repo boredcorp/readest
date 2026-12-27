@@ -386,6 +386,40 @@ describe('Return to practice from Account', () => {
     },
   );
 
+  it.each(['clarity', 'correction', 'access'] as const)(
+    'clears the saved Board and unsent draft when %s confirms loss of access',
+    async (action) => {
+      const { account } = await draftSavedBoardReport();
+      const button = await screen.findByRole('button', {
+        name: action === 'clarity' ? 'Yes, I understand it' : 'Send report',
+      });
+      const missing = () => Response.json({ error: 'not_found' }, { status: 404 });
+      if (action === 'access') {
+        account.transport.mockResolvedValueOnce(
+          Response.json({ error: 'forbidden' }, { status: 403 }),
+        );
+      } else {
+        account.transport.mockResolvedValueOnce(missing());
+        if (action === 'correction') account.transport.mockResolvedValueOnce(missing());
+      }
+      fireEvent.click(button);
+      await waitFor(() => expect(screen.queryByText('The orchard cycle')).toBeNull());
+      expect(screen.queryByDisplayValue('Please check the second step.')).toBeNull();
+    },
+  );
+
+  it('keeps the saved draft when a missing feedback target still has an available Board', async () => {
+    const { account, draft } = await draftSavedBoardReport();
+    await screen.findByRole('button', { name: 'Yes, I understand it' });
+    account.transport.mockResolvedValueOnce(Response.json({ error: 'not_found' }, { status: 404 }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send report' }));
+    await screen.findByText('Your feedback could not be sent. Please try again.');
+    const last = account.transport.mock.calls.at(-1)!;
+    expect(last[1]?.method).toBe('GET');
+    expect(new URL(String(last[0])).pathname).toBe('/v1/boards/board_one');
+    expect(screen.getByDisplayValue('Please check the second step.')).toBe(draft);
+  });
+
   it('offers the same optional clarity and correction actions at zero Chalk without creating study material', async () => {
     const account = studyAccount(0);
     fireEvent.click((await viewSavedBoards())[0]!);

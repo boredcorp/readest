@@ -181,7 +181,9 @@ const Bookshelf: React.FC<BookshelfProps> = ({
   const [showDeleteAlert, setShowDeleteAlert] = useState(false);
   const [showStatusAlert, setShowStatusAlert] = useState(false);
   const [showGroupingModal, setShowGroupingModal] = useState(false);
-  const [importBookUrl] = useState(searchParams?.get('url') || '');
+  const [importBookUrl] = useState(() =>
+    getLearningBoredPrivateBetaPolicy().active ? '' : searchParams?.get('url') || '',
+  );
 
   const abortDeletionRef = useRef(false);
   const isImportingBook = useRef(false);

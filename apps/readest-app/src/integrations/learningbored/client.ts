@@ -182,6 +182,7 @@ export interface LearningBoredBoardResult {
 
 export interface LearningBoredGenerationSnapshot {
   id: string;
+  documentId?: string;
   status: LearningBoredGenerationStatus;
   boardId?: string | null;
   board?: LearningBoredBoardResult | null;

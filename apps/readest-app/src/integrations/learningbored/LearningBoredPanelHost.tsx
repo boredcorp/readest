@@ -11,6 +11,7 @@ import type { Book, BookNote } from '@/types/book';
 import { eventDispatcher } from '@/utils/event';
 import { getLearningBoredBookId } from './book';
 import { subscribeToLearningBoredCaptures } from './bridge';
+import { withCaptureLock } from './capture-lock';
 import type { LearningBoredClient, LearningBoredReaderDocument } from './client';
 import { useLearningBoredClient } from './LearningBoredClientContext';
 import LearningBoredCapturePanel from './LearningBoredCapturePanel';
@@ -38,6 +39,7 @@ interface ActiveLearningBoredPanel {
   // Only a live Board it action can start a request. Never persist this intent.
   freshCapture: boolean;
   recoveryUnavailable?: boolean;
+  pendingSave?: boolean;
   revision: number;
 }
 
@@ -128,40 +130,43 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
         return;
       }
       const { chapter: _chapter, ...source } = passage;
-      const previous = readLearningBoredReaderSession(passage.bookId, account);
-      const session: LearningBoredReaderSession = {
-        version: 2,
-        ...(account ? { captureId: nanoid() } : {}),
-        bookId: passage.bookId,
-        panelOpen: true,
-        passage: request.chapter ? passage : source,
-        generationId: null,
-        boardId: null,
-        showScaffold: previous?.showScaffold ?? true,
-        kind: previous?.kind ?? null,
-        updatedAt: Date.now(),
-      };
-      const saved = persistSession(session, account, true);
-      // A full store can leave the replaced passage in the same slot. Never
-      // remove another tab's newer capture when the write could not be verified.
-      if (
-        !saved &&
-        account &&
-        previous &&
-        isCurrentStudyCapture(account.storage, session.bookId, previous.captureId)
-      ) {
-        clearLearningBoredReaderSession(session.bookId, account);
-      }
-      // Board it can come from another pane in the same Reader window.
-      if (sideBarBookKey !== bookKey) setSideBarBookKey(bookKey);
-      setPanelView(null);
-      setActive((current) => ({
-        bookKey,
-        session,
-        freshCapture: true,
-        recoveryUnavailable: !saved,
-        revision: (current?.revision ?? 0) + 1,
-      }));
+      void withCaptureLock(!!account, (available) => {
+        if (account && !account.isCurrent()) return;
+        const previous = available ? readLearningBoredReaderSession(passage.bookId, account) : null;
+        const session: LearningBoredReaderSession = {
+          version: 2,
+          ...(account ? { captureId: nanoid() } : {}),
+          bookId: passage.bookId,
+          panelOpen: true,
+          passage: request.chapter ? passage : source,
+          generationId: null,
+          boardId: null,
+          showScaffold: previous?.showScaffold ?? true,
+          kind: previous?.kind ?? null,
+          updatedAt: Date.now(),
+        };
+        const saved = available && persistSession(session, account, true);
+        // A full store can leave the replaced passage in the same slot. Never
+        // remove another tab's newer capture when the write could not be verified.
+        if (
+          !saved &&
+          account &&
+          previous &&
+          isCurrentStudyCapture(account.storage, session.bookId, previous.captureId)
+        ) {
+          clearLearningBoredReaderSession(session.bookId, account);
+        }
+        // Board it can come from another pane in the same Reader window.
+        if (sideBarBookKey !== bookKey) setSideBarBookKey(bookKey);
+        setPanelView(null);
+        setActive((current) => ({
+          bookKey,
+          session,
+          freshCapture: true,
+          recoveryUnavailable: !saved,
+          revision: (current?.revision ?? 0) + 1,
+        }));
+      });
     });
   }, [_, account, getBookData, sideBarBookKey, setSideBarBookKey]);
 
@@ -185,18 +190,42 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
       return;
     }
 
-    setActive((current) => {
-      if (current?.bookKey === sideBarBookKey && current.session.bookId === bookId) return current;
+    let cancelled = false;
+    void withCaptureLock(!!account, (available) => {
+      if (!available || cancelled || (account && !account.isCurrent())) return;
       const restored = readLearningBoredReaderSession(bookId, account);
-      if (!restored?.passage) return null;
-      return {
-        bookKey: sideBarBookKey,
-        session: restored,
-        freshCapture: false,
-        revision: (current?.revision ?? 0) + 1,
-      };
+      setActive((current) => {
+        if (current?.bookKey === sideBarBookKey && current.session.bookId === bookId)
+          return current;
+        if (!restored?.passage) return null;
+        return {
+          bookKey: sideBarBookKey,
+          session: restored,
+          freshCapture: false,
+          revision: (current?.revision ?? 0) + 1,
+        };
+      });
     });
+    return () => {
+      cancelled = true;
+    };
   }, [account, bookId, sideBarBookKey]);
+
+  // State updaters may be deferred or replayed by React. Compare and persist
+  // the committed patch together inside the lock, outside the updater.
+  useEffect(() => {
+    if (!active?.pendingSave) return;
+    const { session } = active;
+    void withCaptureLock(!!account, (available) => {
+      if (account && !account.isCurrent()) return;
+      const saved = available && persistSession(session, account);
+      setActive((current) =>
+        current?.session === session
+          ? { ...current, pendingSave: false, recoveryUnavailable: !saved }
+          : current,
+      );
+    });
+  }, [account, active]);
 
   const panelBookData = active ? getBookData(active.bookKey) : null;
   const document = useMemo<LearningBoredReaderDocument | null>(() => {
@@ -278,10 +307,10 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
           return current;
         }
         const session = { ...current.session, ...patch, updatedAt: Date.now() };
-        return { ...current, session, recoveryUnavailable: !persistSession(session, account) };
+        return { ...current, session, pendingSave: true };
       });
     },
-    [account, activePassage, activeRevision],
+    [activePassage, activeRevision],
   );
 
   const setPanelOpen = useCallback(
@@ -293,24 +322,32 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
           ...current,
           session,
           freshCapture: false,
-          recoveryUnavailable: !persistSession(session, account),
+          pendingSave: true,
         };
       });
     },
-    [account, activePassage],
+    [activePassage],
   );
 
+  const activeCaptureId = active?.session.captureId;
   const clearPanel = useCallback(() => {
-    setActive((current) => {
-      if (!current || current.session.passage !== activePassage) return current;
-      const { bookId, captureId } = current.session;
-      if (!account || isCurrentStudyCapture(account.storage, bookId, captureId)) {
+    if (!activePassage) return;
+    const { bookId } = activePassage;
+    void withCaptureLock(!!account, (available) => {
+      if (
+        available &&
+        (!account || isCurrentStudyCapture(account.storage, bookId, activeCaptureId))
+      ) {
         clearLearningBoredReaderSession(bookId, account);
       }
-      return null;
     });
+    setActive((current) =>
+      current?.session.passage === activePassage && current.session.captureId === activeCaptureId
+        ? null
+        : current,
+    );
     highlighter?.clear();
-  }, [account, activePassage, highlighter]);
+  }, [account, activeCaptureId, activePassage, highlighter]);
 
   // Do not display the old document during the render before the effects run.
   if (switchedBook) return null;

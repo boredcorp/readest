@@ -5,6 +5,7 @@ import { useEnv } from '@/context/EnvContext';
 import { useReaderStore } from '@/store/readerStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useBookDataStore } from '@/store/bookDataStore';
+import { noteEditTime } from '@/integrations/learningbored/private-note-sync';
 
 interface HandlePositions {
   start: Point;
@@ -156,7 +157,7 @@ export const useAnnotationEditor = ({
             ...existingAnnotation,
             cfi: newCfi,
             text: newText,
-            updatedAt: Date.now(),
+            updatedAt: noteEditTime(existingAnnotation),
           };
 
           const views = getViewsById(bookKey.split('-')[0]!);

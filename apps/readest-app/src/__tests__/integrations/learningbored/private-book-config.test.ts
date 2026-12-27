@@ -7,6 +7,7 @@ import { useBookDataStore } from '@/store/bookDataStore';
 import { useLibraryStore } from '@/store/libraryStore';
 import { useReaderStore } from '@/store/readerStore';
 import { eventDispatcher } from '@/utils/event';
+import { noteEditTime } from '@/integrations/learningbored/private-note-sync';
 import type { Book, BookConfig, BookNote } from '@/types/book';
 import type { BookDoc } from '@/libs/document';
 import type { SystemSettings } from '@/types/settings';
@@ -74,6 +75,19 @@ afterEach(() => {
   transaction.mockClear();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+});
+
+it('retains a deliberate offline edit made behind the last seen clock without overriding a later revision', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(5);
+  const edited = { ...note, updatedAt: noteEditTime(note), note: 'Edited' };
+  await saveBookConfig(fs, book, { ...config, booknotes: [edited] });
+  expect((await loadBookConfig(fs, book, settings)).booknotes).toEqual([
+    { ...edited, updatedAt: 11 },
+  ]);
+  const concurrent = { ...note, updatedAt: 12, note: 'Changed elsewhere' };
+  entries.set(path, JSON.stringify({ ...config, booknotes: [concurrent] }));
+  await saveBookConfig(fs, book, { ...config, booknotes: [edited] });
+  expect((await loadBookConfig(fs, book, settings)).booknotes).toEqual([concurrent]);
 });
 
 it('preserves deleted, edited and new notes across stale progress saves in one transaction', async () => {

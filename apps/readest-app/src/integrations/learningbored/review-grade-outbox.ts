@@ -360,12 +360,30 @@ async function withGradeLock<T>(operation: () => T): Promise<T | { status: 'unav
   }
 }
 
-export function createAccountGradeOutbox(storage: StudyStorage) {
+export function createAccountGradeOutbox(
+  storage: StudyStorage,
+  stillPending?: (entry: LearningBoredReviewGradeOutboxEntry) => boolean,
+) {
   return {
     // Reading can prune a malformed or expired record, so it needs the same lock.
     read: () => withGradeLock(() => readLearningBoredReviewGradeOutbox(Date.now(), storage)),
     write: (entry: LearningBoredReviewGradeOutboxEntry) =>
-      withGradeLock(() => writeLearningBoredReviewGradeOutbox(entry, Date.now(), storage)),
+      withGradeLock<LearningBoredReviewGradeOutboxWriteResult>(() => {
+        if (stillPending && !stillPending(entry)) return { status: 'unavailable' };
+        return writeLearningBoredReviewGradeOutbox(entry, Date.now(), storage);
+      }),
+    // A previous delivery always has a reservation. Another tab may already have
+    // retired it before this tab receives the document removal or grade receipt.
+    confirm: (entry: LearningBoredReviewGradeOutboxEntry) =>
+      withGradeLock<LearningBoredReviewGradeOutboxWriteResult | { status: 'cleared' }>(() => {
+        const now = Date.now();
+        const existing = readLearningBoredReviewGradeOutbox(now, storage);
+        if (existing.status === 'empty') return { status: 'cleared' };
+        if (existing.status === 'unavailable') return existing;
+        return JSON.stringify(existing.entry) === JSON.stringify(parseEntry(entry, now))
+          ? { status: 'stored' }
+          : { status: 'conflict', entry: existing.entry };
+      }),
     clear: (id: string) =>
       withGradeLock(() => clearLearningBoredReviewGradeOutbox(id, Date.now(), storage)),
     clearDocument: (documentId: string) =>

@@ -129,7 +129,7 @@ export async function uploadBook(
   if (bookFileExist) {
     toUploadFpCount++;
   }
-  if (!bookFileExist && book.url) {
+  if (!owner && !bookFileExist && book.url) {
     signal?.throwIfAborted();
     const source = (await fs.openFile(book.url, 'None', undefined, signal)) as ClosableFile;
     try {

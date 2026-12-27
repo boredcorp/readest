@@ -477,7 +477,7 @@ describe('LearningBored SDK Reader adapter', () => {
     expect(getAccessToken).toHaveBeenCalledTimes(transport.requests.length);
   });
 
-  it('projects the terminal dropped-claim count through the Reader adapter', async () => {
+  it('projects the owning document and terminal dropped-claim count through the Reader adapter', async () => {
     const getStudyGeneration = vi.fn(async () => ({
       id: 'generation_123',
       status: 'completed' as const,
@@ -506,6 +506,7 @@ describe('LearningBored SDK Reader adapter', () => {
     await expect(client.getGeneration('generation_123')).resolves.toMatchObject({
       id: 'generation_123',
       status: 'completed',
+      documentId: 'document_123',
       boardId: 'board_123',
       droppedClaimCount: 2,
     });

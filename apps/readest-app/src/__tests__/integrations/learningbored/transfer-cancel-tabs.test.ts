@@ -26,6 +26,8 @@ const closeTabs: (() => void)[] = [];
 async function openTab() {
   vi.resetModules();
   const { transferManager: queue } = await import('@/services/transferManager');
+  const { DeletedReaderUpload } =
+    await import('@/integrations/learningbored/upload-session-client');
   const { useTransferStore } = await import('@/store/transferStore');
   queue.setSession(session);
   closeTabs.push(() => queue.setSession(null));
@@ -37,6 +39,7 @@ async function openTab() {
   );
   return {
     queue,
+    DeletedReaderUpload,
     status: (id: string) => useTransferStore.getState().transfers[id]?.status,
     paused: () => useTransferStore.getState().isQueuePaused,
   };
@@ -85,6 +88,32 @@ describe('cross-tab private upload cancellation', () => {
     await vi.advanceTimersByTimeAsync(1999);
     expect(uploadBook).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(1);
+    expect(uploadBook).toHaveBeenCalledTimes(2);
+  });
+
+  it('retires a deleted upload before a waiting tab or Retry All can start a fresh copy', async () => {
+    const { first, second, id } = await pausedUpload();
+    const gate = Promise.withResolvers<void>();
+    vi.useFakeTimers();
+    vi.stubGlobal('navigator', {
+      locks: { request: (_key: string, run: () => Promise<void>) => gate.promise.then(run) },
+    });
+    second.queue.resumeQueue();
+    vi.unstubAllGlobals();
+    uploadBook.mockRejectedValueOnce(new first.DeletedReaderUpload());
+    first.queue.resumeQueue();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(uploadBook).toHaveBeenCalledOnce();
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(second.status(id)).toBe('cancelled');
+    first.queue.retryAllFailed();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(uploadBook).toHaveBeenCalledOnce();
+    expect(updateBook).not.toHaveBeenCalled();
+    first.queue.retryTransfer(id);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(first.status(id)).toBe('completed');
     expect(uploadBook).toHaveBeenCalledTimes(2);
   });
   it('holds a new automatic upload in a second open tab until an explicit shared resume', async () => {

@@ -2,7 +2,10 @@
 import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { POST } from '@/pages/api/sync';
-import { reviewPrivateNoteReply } from '@/integrations/learningbored/private-note-sync';
+import {
+  noteEditTime,
+  reviewPrivateNoteReply,
+} from '@/integrations/learningbored/private-note-sync';
 import type { BookNote } from '@/types/book';
 
 const owner = 'fictional-owner';
@@ -119,6 +122,25 @@ it.each([false, true])(
       expect(result.notes[0]).toMatchObject({ note: edited.note, updated_at: stamp(base + 1) });
       expect(filters).toHaveBeenCalledWith('updated_at', stamp(base));
       expect(filters).toHaveBeenCalledWith('deleted_at', null);
+    }
+  },
+);
+
+it.each([10, 11])(
+  'accepts a slow-clock edit only against the observed revision (server %i)',
+  async (revision) => {
+    server.updated_at = stamp(revision);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(5);
+    const updatedAt = noteEditTime(note);
+    clock.mockRestore();
+    const response = await push({ updatedAt });
+    expect(response.status).toBe(200);
+    if (revision === 10) {
+      expect(update).toHaveBeenCalledOnce();
+      expect((await response.json()).notes[0].updated_at).toBe(stamp(11));
+    } else {
+      expect(update).not.toHaveBeenCalled();
+      expect((await response.json()).notes).toEqual([server]);
     }
   },
 );

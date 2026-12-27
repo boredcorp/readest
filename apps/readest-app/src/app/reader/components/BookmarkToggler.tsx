@@ -13,6 +13,7 @@ import { getCurrentPage } from '@/utils/book';
 import { eventDispatcher } from '@/utils/event';
 import { isCfiInLocation } from '@/utils/cfi';
 import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
+import { noteEditTime } from '@/integrations/learningbored/private-note-sync';
 
 interface BookmarkTogglerProps {
   bookKey: string;
@@ -59,7 +60,7 @@ const BookmarkToggler: React.FC<BookmarkTogglerProps> = ({ bookKey }) => {
       );
       if (existingBookmark) {
         existingBookmark.deletedAt = null;
-        existingBookmark.updatedAt = Date.now();
+        existingBookmark.updatedAt = noteEditTime(existingBookmark);
         existingBookmark.text = bookmark.text;
         existingBookmark.page = bookmark.page;
       } else {

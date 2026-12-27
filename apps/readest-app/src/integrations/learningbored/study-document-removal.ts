@@ -1,4 +1,5 @@
 import { Sha256 } from '@aws-crypto/sha256-js';
+import { withCaptureLock } from './capture-lock';
 import type { LearningBoredDocumentSummary } from './client';
 import { createAccountGradeOutbox } from './review-grade-outbox';
 import {
@@ -103,32 +104,46 @@ export async function clearDeletedStudyDocument(
   const { storage } = account;
   const { readerBookId, id } = document;
   let cleared = reviewed !== null;
-  for (const { key, identity } of reviewed ?? []) {
-    if (identity === null) continue;
+  const captureCleanup = withCaptureLock(true, (available) => {
+    if (!account.isCurrent()) {
+      cleared = false;
+      return;
+    }
+    for (const { key, identity } of reviewed ?? []) {
+      if (identity === null) continue;
+      if (!available) {
+        cleared = false;
+        break;
+      }
+      try {
+        if (recoveryIdentity(storage.getItem(key)) !== identity) continue;
+        storage.removeItem(key);
+        if (recoveryIdentity(storage.getItem(key)) === identity) cleared = false;
+      } catch {
+        cleared = false;
+      }
+    }
+
+    if (!account.isCurrent()) {
+      cleared = false;
+      return;
+    }
+    const removedCapture = reviewed?.[0]?.identity ?? '';
+    const signal = `${fingerprint(id)}:${readerBookId ? fingerprint(readerBookId) : ''}:${removedCapture}`;
+    const matches = removalMatch(account, signal);
+    for (const listener of listeners.get(account) ?? []) {
+      listener(matches);
+    }
     try {
-      if (recoveryIdentity(storage.getItem(key)) !== identity) continue;
-      storage.removeItem(key);
-      if (recoveryIdentity(storage.getItem(key)) === identity) cleared = false;
+      // Account practice also works without a saved capture. Send an ephemeral scoped
+      // signal in that case too, without storing content or raw document identifiers.
+      storage.setItem(REMOVAL_SIGNAL, signal);
+      storage.removeItem(REMOVAL_SIGNAL);
     } catch {
       cleared = false;
     }
-  }
-
-  if (!account.isCurrent()) return false;
+  });
   const gradeCleanup = createAccountGradeOutbox(storage).clearDocument(id);
-  const removedCapture = reviewed?.[0]?.identity ?? '';
-  const signal = `${fingerprint(id)}:${readerBookId ? fingerprint(readerBookId) : ''}:${removedCapture}`;
-  const matches = removalMatch(account, signal);
-  for (const listener of listeners.get(account) ?? []) {
-    listener(matches);
-  }
-  try {
-    // Account practice also works without a saved capture. Send an ephemeral scoped
-    // signal in that case too, without storing content or raw document identifiers.
-    storage.setItem(REMOVAL_SIGNAL, signal);
-    storage.removeItem(REMOVAL_SIGNAL);
-    return (await gradeCleanup).status === 'cleared' && account.isCurrent() && cleared;
-  } catch {
-    return false;
-  }
+  await captureCleanup;
+  return (await gradeCleanup).status === 'cleared' && account.isCurrent() && cleared;
 }

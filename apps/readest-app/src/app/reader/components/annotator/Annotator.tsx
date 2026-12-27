@@ -59,6 +59,7 @@ import {
   getLearningBoredPrivateBetaPolicy,
   isLearningBoredAnnotationAllowed,
 } from '@/integrations/learningbored/private-beta-policy';
+import { noteEditTime } from '@/integrations/learningbored/private-note-sync';
 import { captureLearningBoredPassage } from '@/integrations/learningbored/passage';
 import { isLearningBoredPdfCaptureUnsupportedError } from '@/integrations/learningbored/pdf-support';
 
@@ -84,7 +85,7 @@ const Annotator: React.FC<{ bookKey: string }> = ({ bookKey }) => {
   const viewSettings = getViewSettings(bookKey)!;
   const primaryLang = bookData.book?.primaryLanguage || 'en';
   const learningBoredReaderEnabled = isLearningBoredReaderEnabled();
-  const { allowExternalLookups } = getLearningBoredPrivateBetaPolicy();
+  const { active: privateNotes, allowExternalLookups } = getLearningBoredPrivateBetaPolicy();
   const learningBoredBookId = getLearningBoredBookId(
     bookKey,
     bookData.book === null ? undefined : bookData.book,
@@ -717,7 +718,16 @@ const Annotator: React.FC<{ bookKey: string }> = ({ bookKey }) => {
         annotation.cfi === cfi && annotation.type === 'excerpt' && !annotation.deletedAt,
     );
     if (existingIndex !== -1) {
-      annotations[existingIndex] = annotation;
+      const previous = annotations[existingIndex]!;
+      // Reusing the live identity lets one deletion retire every saved copy.
+      annotations[existingIndex] = privateNotes
+        ? {
+            ...previous,
+            text: annotation.text,
+            page: annotation.page,
+            updatedAt: noteEditTime(previous),
+          }
+        : annotation;
     } else {
       annotations.push(annotation);
     }
@@ -764,6 +774,7 @@ const Annotator: React.FC<{ bookKey: string }> = ({ bookKey }) => {
       views.forEach((view) => view?.addAnnotation(annotation, true));
       if (update) {
         annotation.id = annotations[existingIndex]!.id;
+        annotation.updatedAt = noteEditTime(annotations[existingIndex]!);
         annotations[existingIndex] = annotation;
         views.forEach((view) => view?.addAnnotation(annotation));
       } else {

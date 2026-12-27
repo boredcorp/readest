@@ -9,6 +9,7 @@ import {
   subscribeToStudyDocumentRemoval,
 } from '../study-document-removal';
 import type { StudyAccount } from '../study-storage';
+import { withCaptureLock } from '../capture-lock';
 import { useLearningBoredTranslation } from './context';
 import styles from './learningbored-account.module.css';
 
@@ -102,8 +103,12 @@ export default function StudyDocumentManager({ client, account }: Props) {
     if (!selected || busy || !current()) return;
     setBusy(true);
     checking.current = selected.id;
-    const recovery = reviewStudyRecovery(account, selected);
     try {
+      let recovery: ReturnType<typeof reviewStudyRecovery> = null;
+      await withCaptureLock(true, (available) => {
+        if (available && account.isCurrent()) recovery = reviewStudyRecovery(account, selected);
+      });
+      if (!current() || checking.current !== selected.id) return;
       const latest = await client.getDocument(selected.id);
       if (!current() || checking.current !== selected.id) return;
       if (

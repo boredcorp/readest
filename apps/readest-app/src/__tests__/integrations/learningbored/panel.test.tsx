@@ -755,6 +755,23 @@ describe('LearningBored reader result panel', () => {
     },
   );
 
+  it('clears a first Board response belonging to a different study document', async () => {
+    vi.useFakeTimers();
+    const client = createClient({
+      getGeneration: vi.fn(async () => ({
+        id: 'generation-1',
+        documentId: 'document-2',
+        status: 'completed' as const,
+        boardId: 'board-1',
+      })),
+    });
+    const rendered = renderPanel({ client });
+    await advancePoll();
+    expect(rendered.props.onClear).toHaveBeenCalledOnce();
+    expect(screen.queryByText('How the fictional signal moves')).toBeNull();
+    expect(rendered.onSessionPatch).not.toHaveBeenCalled();
+  });
+
   it('reads an already completed generation after a lost response without another POST', async () => {
     const createGeneration = vi
       .fn<LearningBoredClient['createGeneration']>()
@@ -956,6 +973,99 @@ describe('LearningBored reader result panel', () => {
       expect(rerenderBoard).toHaveBeenCalledTimes(1);
     }
   });
+
+  it.each(['shape', 'theme'] as const)(
+    'treats a denied or mismatched private %s projection as lost access',
+    async (change) => {
+      vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+      vi.useFakeTimers();
+      const board = createBoard();
+      for (const failure of [401, 403, 'board', 'document']) {
+        const client = createClient({
+          getGeneration: vi.fn(async () => ({
+            id: 'generation-1',
+            status: 'completed' as const,
+            boardId: board.id,
+            board,
+          })),
+        });
+        if (typeof failure === 'number')
+          vi.mocked(client.rerenderBoard).mockRejectedValue({ status: failure });
+        else
+          vi.mocked(client.rerenderBoard).mockResolvedValue(
+            createBoard(failure === 'board' ? { id: 'different' } : { documentId: 'different' }),
+          );
+        const rendered = renderPanel({ client, theme: 'light' });
+        await advancePoll();
+        if (change === 'theme') {
+          rendered.rerender(
+            <LearningBoredPresentationThemeProvider value='dark'>
+              <LearningBoredCapturePanel {...rendered.props} />
+            </LearningBoredPresentationThemeProvider>,
+          );
+        } else {
+          fireEvent.change(screen.getByLabelText('Board shape'), {
+            target: { value: 'concept_map' },
+          });
+        }
+        await flushProjectionEffects();
+        expect(rendered.props.onClear, String(failure)).toHaveBeenCalledOnce();
+        await advancePoll();
+        expect(client.rerenderBoard).toHaveBeenCalledOnce();
+        rendered.unmount();
+      }
+    },
+  );
+
+  it.each(['failed', 'cancelled'] as const)(
+    'clears a deleted %s generation on retry',
+    async (status) => {
+      vi.useFakeTimers();
+      const client = createClient({
+        getGeneration: vi.fn(async () => ({ id: 'generation-1', status })),
+        retryGeneration: vi.fn().mockRejectedValue({ status: 404, code: 'not_found' }),
+      });
+      const rendered = renderPanel({ client });
+      await advancePoll();
+      fireEvent.click(
+        screen.getByRole('button', { name: status === 'failed' ? 'Try again' : 'Start again' }),
+      );
+      await flushProjectionEffects();
+      expect(rendered.props.onClear).toHaveBeenCalledOnce();
+      expect(screen.queryByText(/may still finish and use 1 Chalk/)).toBeNull();
+    },
+  );
+
+  it.each(['read', 'answer', 'report'] as const)(
+    'clears the in-book view when the %s detects a deleted Board',
+    async (action) => {
+      vi.useFakeTimers();
+      const board = createBoard();
+      const missing = { status: 404, code: 'not_found' };
+      const client = createClient({
+        getGeneration: vi.fn(async () => ({
+          id: 'generation-1',
+          status: 'completed' as const,
+          boardId: board.id,
+          board,
+        })),
+        submitFeedback: vi.fn().mockRejectedValue(missing),
+        submitBoardComprehension: vi.fn().mockRejectedValue(missing),
+        getBoard: vi.fn().mockRejectedValue(missing),
+      });
+      if (action === 'read') vi.mocked(client.getBoardComprehension).mockRejectedValue(missing);
+      const rendered = renderPanel({ client });
+      await advancePoll();
+      if (action === 'answer')
+        fireEvent.click(screen.getByRole('button', { name: 'Yes, I understand it' }));
+      if (action === 'report') {
+        fireEvent.click(screen.getByRole('button', { name: 'Report' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Send report' }));
+      }
+      await flushProjectionEffects();
+      expect(rendered.props.onClear).toHaveBeenCalledOnce();
+    },
+  );
 
   it('does not surface an error when a superseded theme rerender is aborted', async () => {
     vi.useFakeTimers();

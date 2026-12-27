@@ -274,10 +274,17 @@ const LibraryPageContent = ({
   // another navigation.
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    if (searchParams?.get('group') !== '' && !(privateReader && searchParams?.has('q'))) return;
+    if (
+      searchParams?.get('group') !== '' &&
+      !(privateReader && (searchParams?.has('q') || searchParams?.has('url')))
+    )
+      return;
     const url = new URL(window.location.href);
     if (url.searchParams.get('group') === '') url.searchParams.delete('group');
-    if (privateReader) url.searchParams.delete('q');
+    if (privateReader) {
+      url.searchParams.delete('q');
+      url.searchParams.delete('url');
+    }
     const cleanHref = `${url.pathname}${url.search}${url.hash}`;
     window.history.replaceState(null, '', cleanHref);
   }, [privateReader, searchParams]);
@@ -883,6 +890,7 @@ const LibraryPageContent = ({
   };
 
   const handleUpdateMetadata = async (book: Book, metadata: BookMetadata) => {
+    if (privateReader) book.sourceTitle ||= book.title;
     book.metadata = metadata;
     book.title = formatTitle(metadata.title);
     book.author = formatAuthors(metadata.author);

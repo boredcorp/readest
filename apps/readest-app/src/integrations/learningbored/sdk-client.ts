@@ -569,6 +569,7 @@ export function createLearningBoredSdkClient(
       );
       return {
         id: generation.id,
+        documentId: generation.documentId,
         status: generation.status,
         boardId: generation.boardId,
         failureReason: generation.failureReason,
@@ -592,6 +593,7 @@ export function createLearningBoredSdkClient(
       );
       return {
         id: generation.id,
+        documentId: generation.documentId,
         status: generation.status,
         boardId: generation.boardId,
         failureReason: generation.failureReason,

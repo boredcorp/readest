@@ -133,6 +133,7 @@ export default function SavedBoards({ account, client, documentId, onClose }: Pr
         <LearningBoredBoardWithFeedback
           key={board.id}
           client={client}
+          onUnavailable={onClose}
           board={board}
           passageText={board.selectedText}
           selectedKind={displayedKind ?? board.kind}

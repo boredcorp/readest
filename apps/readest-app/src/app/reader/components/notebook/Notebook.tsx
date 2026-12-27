@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSettingsStore } from '@/store/settingsStore';
 import { readerAssistantEnabled } from '@/integrations/learningbored/reader-preferences';
 import { useBookDataStore } from '@/store/bookDataStore';
+import { noteEditTime } from '@/integrations/learningbored/private-note-sync';
 import { useReaderStore } from '@/store/readerStore';
 import { useSidebarStore } from '@/store/sidebarStore';
 import { useNotebookStore } from '@/store/notebookStore';
@@ -182,7 +183,7 @@ const Notebook: React.FC = ({}) => {
     if (isDelete) {
       note.deletedAt = Date.now();
     } else {
-      note.updatedAt = Date.now();
+      note.updatedAt = noteEditTime(note);
     }
     note.page = progress.page;
     annotations[existingIndex] = note;
