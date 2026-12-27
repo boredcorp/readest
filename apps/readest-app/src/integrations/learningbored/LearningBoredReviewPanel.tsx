@@ -188,15 +188,12 @@ function createReviewRequestId(): string {
 }
 
 function isDefinitiveGradeFailure(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null || !('status' in error)) return false;
-  const status = (error as { status?: unknown }).status;
+  // A session challenge or a proxy error cannot settle the original request.
+  if (!error || typeof error !== 'object' || !('status' in error) || !('code' in error))
+    return false;
   return (
-    typeof status === 'number' &&
-    status >= 400 &&
-    status < 500 &&
-    status !== 408 &&
-    status !== 425 &&
-    status !== 429
+    (error.status === 400 && error.code === 'invalid_request') ||
+    (error.status === 404 && error.code === 'not_found')
   );
 }
 

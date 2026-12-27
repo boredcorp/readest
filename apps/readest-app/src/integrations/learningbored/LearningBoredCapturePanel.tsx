@@ -568,6 +568,8 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
         if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
           return;
         }
+        if (requestId !== projectionRequestRef.current) return;
+        if (isRemovedStudyMaterial(error)) return onClear();
         setThemeRefreshError(_('The Board theme could not be refreshed yet.'));
         themeRefreshFailuresRef.current.count += 1;
         if (themeRefreshFailuresRef.current.count === 1) {
@@ -586,6 +588,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     _,
     machine.board?.id,
     machine.generation?.status,
+    onClear,
     onSessionPatch,
     presentationTheme,
     reloadBoard,
@@ -910,6 +913,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
       if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError'))
         return;
       if (requestId !== projectionRequestRef.current) return;
+      if (isRemovedStudyMaterial(error)) return onClear();
       if (committedKind) {
         latestSessionRef.current = { ...latestSessionRef.current, kind: committedKind };
         onSessionPatch({ kind: committedKind });

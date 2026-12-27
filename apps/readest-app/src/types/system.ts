@@ -1,5 +1,6 @@
 import { SystemSettings } from './settings';
 import type { PrivateRemoval } from '@/integrations/learningbored/cloud-deletion';
+import type { PrivateBookRestore } from '@/integrations/learningbored/private-backup';
 import { Book, BookConfig, BookContent, ImportBookOptions, ViewSettings } from './book';
 import { BookMetadata } from '@/libs/document';
 import type { BookNav } from '@/services/nav';
@@ -56,6 +57,8 @@ export interface FileSystem {
   openFile(path: string, base: BaseDir, filename?: string, signal?: AbortSignal): Promise<File>;
   copyFile(srcPath: string, dstPath: string, base: BaseDir): Promise<void>;
   readFile(path: string, base: BaseDir, mode: 'text' | 'binary'): Promise<string | ArrayBuffer>;
+  /** Merge private web notes with the current device copy in a single transaction. */
+  writePrivateBookConfig?(book: Book, content: string): Promise<void>;
   writeFile(
     path: string,
     base: BaseDir,
@@ -166,6 +169,7 @@ export interface AppService {
   loadBookContent(book: Book): Promise<BookContent>;
   loadLibraryBooks(): Promise<Book[]>;
   saveLibraryBooks(books: Book[]): Promise<void>;
+  restorePrivateBook?(restore: PrivateBookRestore): Promise<void>;
   getCoverImageUrl(book: Book): string;
   getCoverImageBlobUrl(book: Book): Promise<string>;
   generateCoverImageUrl(book: Book): Promise<string>;

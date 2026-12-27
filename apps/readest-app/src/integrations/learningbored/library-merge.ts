@@ -20,7 +20,7 @@ export function newerBook(current: Revision, next: Revision, acceptTie = true) {
   return next.updatedAt > current.updatedAt || (acceptTie && next.updatedAt === current.updatedAt);
 }
 
-function readBooks(entry: { content?: unknown } | undefined): Book[] | undefined {
+export function readBooks(entry: { content?: unknown } | undefined): Book[] | undefined {
   if (typeof entry?.content !== 'string') return;
   try {
     const data: unknown = JSON.parse(entry.content);
@@ -39,6 +39,7 @@ export function savePrivateLibrary(
   path: string,
   books: Book[],
   removed: (hash: string) => boolean,
+  stage?: (store: IDBObjectStore, stored: Map<string, Book>) => void,
 ) {
   return new Promise<void>((resolve, reject) => {
     const tx = db.transaction('files', 'readwrite');
@@ -54,6 +55,14 @@ export function savePrivateLibrary(
         return;
       }
       const stored = new Map(current?.map((book) => [book.hash, book]));
+      if (stage) {
+        try {
+          stage(store, stored);
+        } catch {
+          tx.abort();
+          return;
+        }
+      }
       const merged = new Map<string, Book>();
       for (const book of books) {
         const previous = merged.get(book.hash) ?? stored.get(book.hash);

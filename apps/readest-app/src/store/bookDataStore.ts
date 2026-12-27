@@ -90,8 +90,11 @@ export const useBookDataStore = create<BookDataState>((set, get) => ({
     // and the visibleLibrary cache stays in sync via setLibrary's full update.
     const original = library[idx]!;
     const owner = transferOwner();
-    if (owner !== undefined && (original.deletedAt || deviceRemoved(owner ?? undefined, hash)))
-      return;
+    if (owner !== undefined) {
+      const opened = get().booksData[hash]?.book;
+      if (opened && opened.createdAt !== original.createdAt) return;
+      if (original.deletedAt || deviceRemoved(owner ?? undefined, hash)) return;
+    }
     const updatedBook: Book = {
       ...original,
       progress: config.progress,

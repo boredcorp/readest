@@ -24,6 +24,7 @@ import {
 } from '@/utils/book';
 import type { BookNav } from '@/services/nav';
 import { getBookLookupMetaHash } from '@/integrations/learningbored/book';
+import { decodeBookJson } from '@/integrations/learningbored/book-json';
 import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import {
   assertPrivateImportAvailable,
@@ -591,13 +592,17 @@ export async function loadBookConfig(
     ...settings.globalViewSettings,
     ...(FIXED_LAYOUT_FORMATS.has(book.format) ? DEFAULT_FIXED_LAYOUT_VIEW_SETTINGS : {}),
   };
+  const privateConfig = getLearningBoredPrivateBetaPolicy().active;
   try {
     let str = '{}';
     if (await fs.exists(getConfigFilename(book), 'Books')) {
-      str = (await fs.readFile(getConfigFilename(book), 'Books', 'text')) as string;
+      const data = await fs.readFile(getConfigFilename(book), 'Books', 'text');
+      str = privateConfig ? decodeBookJson(data, true) : (data as string);
     }
     return deserializeConfig(str, globalViewSettings, DEFAULT_BOOK_SEARCH_CONFIG);
   } catch {
+    // Opening with empty settings would let progress autosave overwrite the unreadable file.
+    if (privateConfig) throw new Error('Could not load book settings.');
     return deserializeConfig('{}', globalViewSettings, DEFAULT_BOOK_SEARCH_CONFIG);
   }
 }
@@ -617,6 +622,9 @@ export async function saveBookConfig(
     serializedConfig = serializeConfig(config, globalViewSettings, DEFAULT_BOOK_SEARCH_CONFIG);
   } else {
     serializedConfig = JSON.stringify(config);
+  }
+  if (fs.writePrivateBookConfig && getLearningBoredPrivateBetaPolicy().active) {
+    return fs.writePrivateBookConfig(book, serializedConfig);
   }
   await fs.writeFile(getConfigFilename(book), 'Books', serializedConfig);
 }

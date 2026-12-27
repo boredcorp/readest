@@ -10,6 +10,7 @@ import { useEnv } from '@/context/EnvContext';
 import { useTranslation } from '@/hooks/useTranslation';
 import { confirmLearningBoredImport } from '@/integrations/learningbored/presentation/import-privacy';
 import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
+import { transferOwner } from '@/integrations/learningbored/transfer-account';
 import { useFileSelector } from '@/hooks/useFileSelector';
 import { restoreFromBackupZip, saveBackupFile } from '@/services/backupService';
 import { useLibraryStore } from '@/store/libraryStore';
@@ -117,6 +118,8 @@ export const BackupWindow: React.FC<BackupWindowProps> = ({ onPullLibrary }) => 
 
   const handleRestore = async () => {
     if (!appService) return;
+    const owner = transferOwner();
+    let restoring = false;
 
     try {
       const result = await selectFiles({
@@ -136,6 +139,8 @@ export const BackupWindow: React.FC<BackupWindowProps> = ({ onPullLibrary }) => 
         ? result.files[0].file
         : await appService.openFile(result.files[0]!.path!, 'None');
 
+      if (owner !== transferOwner()) throw new Error('The active transfer account changed.');
+      restoring = true;
       const { booksAdded, booksUpdated, booksSkipped } = await restoreFromBackupZip(
         appService,
         zipFile,
@@ -145,6 +150,7 @@ export const BackupWindow: React.FC<BackupWindowProps> = ({ onPullLibrary }) => 
       );
 
       const newLibrary = await appService.loadLibraryBooks();
+      if (owner !== transferOwner()) throw new Error('The active transfer account changed.');
       const booksCount = newLibrary.reduce((sum, book) => sum + (book.deletedAt ? 0 : 1), 0);
       setLibrary(newLibrary);
       setResult({
@@ -157,6 +163,11 @@ export const BackupWindow: React.FC<BackupWindowProps> = ({ onPullLibrary }) => 
       onPullLibrary(true);
     } catch (error) {
       if (isPrivate) {
+        // A previous book may already have committed before a later one failed.
+        if (restoring && owner === transferOwner()) {
+          const saved = await appService.loadLibraryBooks().catch(() => null);
+          if (saved && owner === transferOwner()) setLibrary(saved);
+        }
         setErrorMessage(
           _('Restore stopped. Check your library and backup file before trying again.'),
         );
@@ -287,7 +298,7 @@ export const BackupWindow: React.FC<BackupWindowProps> = ({ onPullLibrary }) => 
                       ? _('1 book skipped.')
                       : _('{{count}} books skipped.', { count: result.booksSkipped })}{' '}
                     {_(
-                      'Reader skips removed books, pending removals, unlisted books and books with missing or empty files. Finish any pending removal and import the files individually.',
+                      'Reader skips removed or unlisted books, pending removals and books with missing or empty files. It also skips books with a different local copy or notes it cannot match. Download the original to compare, or import a different edition separately.',
                     )}
                   </p>
                 )}

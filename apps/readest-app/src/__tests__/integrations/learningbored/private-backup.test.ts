@@ -51,10 +51,13 @@ function fixture(library: Book[], backup: Book[], files = backup) {
   const service = {
     loadLibraryBooks: vi.fn(async () => library),
     saveLibraryBooks: vi.fn(),
-    exists: vi.fn(async () => false),
+    exists: vi.fn(async (_path: string) => false),
     createDir: vi.fn(),
-    readFile: vi.fn(async () => '{}'),
+    readFile: vi.fn(
+      async (_path: string, _base: string, _mode: string): Promise<string | ArrayBuffer> => '{}',
+    ),
     writeFile: vi.fn(),
+    deleteFile: vi.fn(),
     importBook: vi.fn(),
     resolveFilePath: vi.fn(),
   };
@@ -118,13 +121,79 @@ it('does not extract private unlisted directories or retry them as explicit impo
   expect(service.saveLibraryBooks).not.toHaveBeenCalled();
 });
 
+it('keeps a completed book visible if the next book cannot be restored', async () => {
+  const first = book('a');
+  const { service, restore } = fixture([], [first, book('b')]);
+  entries[6] = entry(entries[6]!.filename, '{');
+  await expect(restore()).rejects.toThrow('Invalid book configuration');
+  expect(service.saveLibraryBooks).toHaveBeenCalledExactlyOnceWith([
+    expect.objectContaining({ hash: first.hash, downloadedAt: expect.any(Number) }),
+  ]);
+  expect(service.writeFile).toHaveBeenCalledTimes(3);
+  expect(service.writeFile.mock.calls.every(([name]) => name.startsWith(first.hash + '/'))).toBe(
+    true,
+  );
+});
+
+it.each(['save', 'write'])('discards unpublished private files after a failed %s', async (step) => {
+  const library: Book[] = [];
+  const { service, restore } = fixture(library, [book('a')]);
+  const files = new Set<string>();
+  service.writeFile.mockImplementation(async (path: string) => {
+    files.add(path);
+    if (step === 'write' && path.endsWith('config.json')) throw new Error('write');
+  });
+  service.deleteFile.mockImplementation(async (path: string) => files.delete(path));
+  if (step === 'save') service.saveLibraryBooks.mockRejectedValueOnce(new Error('save'));
+  await expect(restore()).rejects.toThrow(step);
+  expect(files.size).toBe(0);
+  expect(library).toEqual([]);
+});
+
+it('keeps unverified notes separate when the original book is no longer available for comparison', async () => {
+  const active = { ...book('a'), uploadedAt: 12, downloadedAt: null };
+  const { service, restore } = fixture([active], [book('a')]);
+  service.exists.mockImplementation(async (path: string) => path.endsWith('/config.json'));
+  service.readFile.mockResolvedValue(
+    JSON.stringify({ booknotes: [{ id: 'older', deletedAt: 15 }] }),
+  );
+  expect(await restore()).toMatchObject({ booksSkipped: 1, booksUpdated: 0 });
+  expect(service.writeFile).not.toHaveBeenCalled();
+  expect(service.saveLibraryBooks).not.toHaveBeenCalled();
+});
+
+it('writes exactly the verified entry bytes when the archive reader returns a slice', async () => {
+  const { service, restore } = fixture([], [book('a')]);
+  const data = new TextEncoder().encode('book');
+  entries[1]!.getData = async () => data.subarray(1, 3);
+  await restore();
+  expect([...new Uint8Array(service.writeFile.mock.calls[0]![2])]).toEqual([...data.slice(1, 3)]);
+});
+
+it('skips a different revision with the same legacy id, name and length before merging notes', async () => {
+  const active = { ...book('a'), downloadedAt: 12 };
+  const { service, restore } = fixture([active], [book('a')]);
+  service.exists.mockResolvedValue(true);
+  service.readFile.mockImplementation(async (_path, _base, mode) =>
+    mode === 'binary' ? new TextEncoder().encode('AB').buffer : '{}',
+  );
+  const before = { ...active };
+  expect(await restore()).toMatchObject({ booksSkipped: 1, booksUpdated: 0 });
+  expect(active).toEqual(before);
+  expect(entries[3]!.getData).not.toHaveBeenCalled();
+  expect(service.writeFile).not.toHaveBeenCalled();
+  expect(service.saveLibraryBooks).not.toHaveBeenCalled();
+});
+
 it('preserves note deletions in either copy despite a later edit timestamp in the other', async () => {
   const { service, restore } = fixture([book('a')], [book('a')]);
   service.exists.mockResolvedValue(true);
   const removed = { id: 'a', deletedAt: 20, updatedAt: 10 };
   const archivedRemoval = { ...removed, id: 'b' };
-  service.readFile.mockResolvedValue(
-    JSON.stringify({ booknotes: [removed, { id: 'b', updatedAt: 30 }] }),
+  service.readFile.mockImplementation(async (_path, _base, mode) =>
+    mode === 'binary'
+      ? new TextEncoder().encode('{}').buffer
+      : JSON.stringify({ booknotes: [removed, { id: 'b', updatedAt: 30 }] }),
   );
   entries[3] = entry(
     entries[3]!.filename,
@@ -140,7 +209,9 @@ it('preserves note deletions in either copy despite a later edit timestamp in th
 it('does not overwrite an unreadable local config that could contain note deletions', async () => {
   const { service, restore } = fixture([book('a')], [book('a')]);
   service.exists.mockResolvedValue(true);
-  service.readFile.mockResolvedValue('{');
+  service.readFile.mockImplementation(async (_path, _base, mode) =>
+    mode === 'binary' ? new TextEncoder().encode('{}').buffer : '{',
+  );
   await expect(restore()).rejects.toThrow('Invalid book configuration');
   expect(service.writeFile).not.toHaveBeenCalled();
   expect(service.saveLibraryBooks).not.toHaveBeenCalled();
@@ -183,16 +254,37 @@ it('stops private restore before writing when the original account changes', asy
 
 it('stops export without logging private names or filesystem errors on an unreadable file', async () => {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const hidden = { ...book('a'), title: 'Hidden', downloadedAt: 1 };
   const service = {
-    loadLibraryBooks: vi.fn(async () => []),
+    loadLibraryBooks: vi.fn(async () => [hidden]),
     resolveFilePath: vi.fn(),
-    readDirectory: vi.fn(async () => [{ path: 'Hidden.epub', size: 12 }]),
+    readDirectory: vi.fn(async () => [{ path: hidden.hash + '/Hidden.epub', size: 12 }]),
     readFile: vi.fn().mockRejectedValue(new Error('private data')),
   };
   await expect(createBackupZip(service as unknown as AppService)).rejects.toThrow(
     /^Could not back up a local file\.$/u,
   );
   expect(warn).not.toHaveBeenCalled();
+});
+
+it('exports only managed files of live books, excluding orphans, removed files and old names', async () => {
+  const active = { ...book('a'), downloadedAt: 1 };
+  const removed = { ...book('b'), deletedAt: 12 };
+  const live = [active.hash + '/The Moon.epub', active.hash + '/config.json'];
+  const paths = [
+    ...live,
+    active.hash + '/Old.epub',
+    removed.hash + '/config.json',
+    book('c').hash + '/The Moon.epub',
+  ];
+  const service = {
+    loadLibraryBooks: vi.fn(async () => [active, removed]),
+    resolveFilePath: vi.fn(),
+    readDirectory: vi.fn(async () => paths.map((path) => ({ path, size: 12 }))),
+    readFile: vi.fn(async (_path: string) => new ArrayBuffer(12)),
+  };
+  await createBackupZip(service as unknown as AppService);
+  expect(service.readFile.mock.calls.map(([path]) => path)).toEqual(live);
 });
 
 it.each(['missing', 'empty', 'short'])('stops export when a local document is %s', async (kind) => {
@@ -217,6 +309,18 @@ it('allows cloud-only rows in a local export without promising a local copy', as
     readDirectory: vi.fn(async () => []),
   };
   await expect(createBackupZip(service as unknown as AppService)).resolves.toBeDefined();
+});
+
+it('does not include a stale local payload for a cloud-only row', async () => {
+  const cloud = { ...book('a'), uploadedAt: 8, downloadedAt: null };
+  const service = {
+    loadLibraryBooks: vi.fn(async () => [cloud]),
+    resolveFilePath: vi.fn(),
+    readDirectory: vi.fn(async () => [{ path: cloud.hash + '/The Moon.epub', size: 12 }]),
+    readFile: vi.fn(async () => new ArrayBuffer(12)),
+  };
+  await createBackupZip(service as unknown as AppService);
+  expect(service.readFile).not.toHaveBeenCalled();
 });
 
 it.each(['metadata', 'cover', 'empty', 'wrong name'])(

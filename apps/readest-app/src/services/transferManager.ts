@@ -8,6 +8,9 @@ import { autoUploadEnabled } from '@/integrations/learningbored/auto-upload';
 import {
   allowCopy,
   copyAllowed,
+  forgetQueuedCopy,
+  restoreQueuedCopies,
+  saveQueuedCopy,
   stopCopy,
   watchCopy,
 } from '@/integrations/learningbored/transfer-cancellation';
@@ -244,13 +247,30 @@ class TransferManager {
   }
 
   private startCopy(transferId: string, owner: string | null | undefined) {
-    if (owner === null || (owner && !allowCopy(owner, transferId))) {
+    if (owner === null || (owner && !this.saveCopy(owner, transferId))) {
       useTransferStore.getState().removeTransfer(transferId);
       return null;
     }
-    this.persistQueue();
+    if (!owner) this.persistQueue();
     this.processQueue();
     return transferId;
+  }
+
+  private saveCopy(owner: string, id: string, allowNewAttempt = true) {
+    const current = useTransferStore.getState().transfers[id];
+    if (!current || owner !== transferOwner()) return false;
+    const allowed = copyAllowed(owner, current);
+    if (!allowed && !allowNewAttempt) return false;
+    if (allowed || allowCopy(owner, id)) {
+      const copy = useTransferStore.getState().transfers[id]!;
+      if (saveQueuedCopy(owner, copy) && this.persistQueue()) return true;
+      stopCopy(owner, copy);
+    }
+    eventDispatcher.dispatch('toast', {
+      type: 'error',
+      message: this._!('Could not save this transfer. Check device storage and try again.'),
+    });
+    return false;
   }
 
   async queueFileRemovals(files: FileRecord[], owner: string): Promise<void> {
@@ -381,17 +401,26 @@ class TransferManager {
     const owner = transferOwner();
     const transfer = store.transfers[transferId];
     if (!transfer || owner === null) return;
-    if (owner && !copyAllowed(owner, transfer) && !allowCopy(owner, transferId)) return;
     store.retryTransfer(transferId);
-    this.persistQueue();
+    if (owner && transfer.type !== 'delete') {
+      if (!this.saveCopy(owner, transferId)) {
+        store.setTransferStatus(transferId, 'cancelled');
+        return;
+      }
+    } else this.persistQueue();
     this.processQueue();
   }
 
   retryAllFailed(): void {
     const store = useTransferStore.getState();
     const failed = store.getFailedTransfers().filter(canRetryInBulk);
+    const owner = transferOwner();
+    if (owner === null) return;
     failed.forEach((transfer) => {
       store.retryTransfer(transfer.id);
+      // A stale tab's bulk retry cannot grant a new permission after cancellation.
+      if (owner && transfer.type !== 'delete' && !this.saveCopy(owner, transfer.id, false))
+        store.setTransferStatus(transfer.id, 'cancelled');
     });
     this.persistQueue();
     this.processQueue();
@@ -450,8 +479,16 @@ class TransferManager {
   }
 
   private reconcileQueue(discardCopies: boolean) {
-    const transfers = reconcileDeletions(useTransferStore.getState().transfers, discardCopies);
-    if (transfers) useTransferStore.setState({ transfers });
+    const previous = useTransferStore.getState().transfers;
+    const transfers = reconcileDeletions(previous, discardCopies);
+    if (!transfers) return;
+    const owner = transferOwner();
+    if (owner && discardCopies) {
+      for (const copy of Object.values(previous)) {
+        if (!transfers[copy.id]) stopCopy(owner, copy);
+      }
+    }
+    useTransferStore.setState({ transfers });
   }
 
   private async _processQueueInternal(): Promise<void> {
@@ -819,6 +856,11 @@ class TransferManager {
       }
       currentStore.setActiveCount(Math.max(0, currentStore.getActiveTransfers().length));
       const job = useTransferStore.getState().transfers[transfer.id];
+      if (owner && owner === transferOwner() && transfer.type !== 'delete') {
+        if (!job) stopCopy(owner, transfer);
+        else if (job.status === 'failed' || job.status === 'cleanup_pending')
+          forgetQueuedCopy(owner, transfer);
+      }
       if (
         owner &&
         owner === transferOwner() &&
@@ -860,6 +902,7 @@ class TransferManager {
       const store = useTransferStore.getState();
       const owner = transferOwner();
       if (owner) {
+        restoreQueuedCopies(owner, data.transfers);
         if (restoreRemovals(owner, data.transfers)) {
           eventDispatcher.dispatch('toast', {
             type: 'error',

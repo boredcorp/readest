@@ -21,6 +21,7 @@ import { useSettingsStore } from './settingsStore';
 import { BookData, useBookDataStore } from './bookDataStore';
 import { useLibraryStore } from './libraryStore';
 import { uniqueId } from '@/utils/misc';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 
 interface ViewState {
   /* Unique key for each book view */
@@ -179,8 +180,13 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
           }
         }
       }
-      // Filter out invalid booknotes
-      config.booknotes = config.booknotes?.filter((booknote) => booknote.cfi) ?? [];
+      // Private deletion records need only the note ID to defeat a stale sync or backup.
+      const privateNotes = getLearningBoredPrivateBetaPolicy().active;
+      config.booknotes = (config.booknotes ?? []).flatMap((note) => {
+        if (note.cfi) return [note];
+        // The annotation sorter expects a string even for a hidden, ID-only deletion.
+        return privateNotes && note.deletedAt ? [{ ...note, cfi: '' }] : [];
+      });
       // Load cached book navigation (TOC + section fragments) or compute and persist.
       if (book.format === 'EPUB' && bookDoc.rendition?.layout !== 'pre-paginated') {
         const cachedNav = await appService.loadBookNav(book);

@@ -8,11 +8,16 @@ import { isPWA } from './environment';
 import { BaseAppService } from './appService';
 import { libraryDatabaseName } from '@/integrations/learningbored/library-account';
 import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
+import { savePrivateBookConfig } from '@/integrations/learningbored/private-book-config';
 import { savePrivateLibrary } from '@/integrations/learningbored/library-merge';
+import {
+  type PrivateBookRestore,
+  stagePrivateBook,
+} from '@/integrations/learningbored/private-backup';
 import { deviceRemoved } from '@/integrations/learningbored/download-removal';
 import { transferOwner } from '@/integrations/learningbored/transfer-account';
 import type { Book } from '@/types/book';
-import { getLibraryFilename } from '@/utils/book';
+import { getConfigFilename, getLibraryFilename } from '@/utils/book';
 import {
   DATA_SUBDIR,
   LOCAL_BOOKS_SUBDIR,
@@ -145,6 +150,16 @@ const indexedDBFileSystem: FileSystem = {
 
       request.onerror = () => reject(request.error);
     });
+  },
+  async writePrivateBookConfig(book, content) {
+    const path = this.resolvePath(getConfigFilename(book), 'Books').fp;
+    const library = this.resolvePath(getLibraryFilename(), 'Books').fp;
+    const db = await openIndexedDB(path);
+    try {
+      await savePrivateBookConfig(db, library, path, book, content);
+    } finally {
+      db.close();
+    }
   },
   async writeFile(path, base, content, signal) {
     const { fp } = this.resolvePath(path, base);
@@ -323,11 +338,27 @@ export class WebAppService extends BaseAppService {
 
   override async saveLibraryBooks(books: Book[]) {
     if (!getLearningBoredPrivateBetaPolicy().active) return super.saveLibraryBooks(books);
+    return this.saveWebLibrary(books);
+  }
+
+  async restorePrivateBook(restore: PrivateBookRestore) {
+    return this.saveWebLibrary([restore.book], restore);
+  }
+
+  private async saveWebLibrary(books: Book[], restore?: PrivateBookRestore) {
     const owner = transferOwner();
     const { fp } = this.resolvePath(getLibraryFilename(), 'Books');
     const db = await openIndexedDB(fp);
     try {
-      await savePrivateLibrary(db, fp, books, (hash) => deviceRemoved(owner ?? undefined, hash));
+      await savePrivateLibrary(
+        db,
+        fp,
+        books,
+        (hash) => deviceRemoved(owner ?? undefined, hash),
+        restore &&
+          ((store, stored) =>
+            stagePrivateBook(store, stored, restore, (path) => this.resolvePath(path, 'Books').fp)),
+      );
     } finally {
       db.close();
     }

@@ -871,6 +871,44 @@ describe('LearningBored review panel', () => {
     expect(outboxStore.clear).toHaveBeenCalledExactlyOnceWith(REQUEST_ID);
   });
 
+  it.each([
+    [401, 'unauthorized'],
+    [403, 'http_error'],
+    [404, 'http_error'],
+  ] as const)('keeps the original grade through %s on submit and reopen', async (status, code) => {
+    const item = dueItem('recall-one', 'Which fictional component moves?');
+    const error = Object.assign(new Error('Unavailable'), { status, code });
+    const submitReviewGrade = vi
+      .fn<LearningBoredClient['submitReviewGrade']>()
+      .mockRejectedValueOnce(error)
+      .mockRejectedValueOnce(error)
+      .mockImplementationOnce(async (input) => createClient([]).submitReviewGrade(input));
+    const client = createClient([item], { submitReviewGrade });
+    const panel = <LearningBoredReviewPanel client={client} onClose={vi.fn()} />;
+    const view = render(panel);
+    await beginReview();
+    fireEvent.keyDown(window, { key: ' ', code: 'Space' });
+    await screen.findByText('The inner fictional rotor moves.');
+    await waitForGradesReady();
+    fireEvent.keyDown(window, { key: '3', code: 'Digit3' });
+    await screen.findByRole('button', { name: 'Retry grade' });
+    const original = submitReviewGrade.mock.calls[0]![0];
+    expect(original.delivery).toBe('interactive');
+    expect(localStorage).toHaveLength(1);
+    view.unmount();
+    render(panel);
+    const retry = await screen.findByRole('button', { name: 'Retry grade' });
+    expect(localStorage).toHaveLength(1);
+    fireEvent.click(retry);
+    await waitFor(() => expect(localStorage).toHaveLength(0));
+    const recovered = { ...original, delivery: 'recovered' };
+    expect(submitReviewGrade.mock.calls.map(([request]) => request)).toEqual([
+      original,
+      recovered,
+      recovered,
+    ]);
+  });
+
   it('reloads the queue instead of retrying a definitive grade rejection forever', async () => {
     const item = dueItem('recall-one', 'Which fictional component moves?');
     const definitiveError = Object.assign(new Error('The item was removed.'), {

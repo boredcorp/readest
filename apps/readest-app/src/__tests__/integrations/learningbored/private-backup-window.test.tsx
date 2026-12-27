@@ -17,15 +17,19 @@ vi.mock('@/hooks/useTranslation', () => ({
     (message: string, values: Record<string, number> = {}) =>
       message.replace(/\{\{(\w+)\}\}/gu, (_, key) => String(values[key])),
 }));
-vi.mock('@/store/libraryStore', () => ({ useLibraryStore: () => ({ setLibrary: vi.fn() }) }));
+const setLibrary = vi.fn();
+vi.mock('@/store/libraryStore', () => ({ useLibraryStore: () => ({ setLibrary }) }));
 vi.mock('@/context/EnvContext', () => ({
-  useEnv: () => ({ appService: { ask: async () => true, loadLibraryBooks: async () => [] } }),
+  useEnv: () => ({
+    appService: { ask: async () => true, loadLibraryBooks: async () => [{ hash: 'completed' }] },
+  }),
 }));
 vi.mock('@/hooks/useFileSelector', () => ({
   useFileSelector: () => ({ selectFiles: async () => ({ files: [{ file: new Blob() }] }) }),
 }));
 
 beforeEach(() => {
+  setLibrary.mockClear();
   vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
   render(<BackupWindow onPullLibrary={vi.fn()} />);
   act(() => setBackupDialogVisible(true));
@@ -46,7 +50,15 @@ it('explains skipped books without claiming a complete restore', async () => {
   fireEvent.click(screen.getByText('Restore Library'));
   expect(await screen.findByText(/2 books skipped/iu)).toBeTruthy();
   expect(screen.getByText(/missing or empty files/iu)).toBeTruthy();
+  expect(screen.getByText(/different local copy/iu)).toBeTruthy();
   expect(screen.queryByText('Restore completed successfully!')).toBeNull();
+});
+
+it('refreshes locally committed books even when the next book cannot be restored', async () => {
+  vi.mocked(restoreFromBackupZip).mockRejectedValueOnce(new Error('Invalid book configuration.'));
+  fireEvent.click(screen.getByText('Restore Library'));
+  expect(await screen.findByText('Operation failed')).toBeTruthy();
+  expect(setLibrary).toHaveBeenCalledExactlyOnceWith([{ hash: 'completed' }]);
 });
 
 it('explains which private copies can be restored before export', () => {

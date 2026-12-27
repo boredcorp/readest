@@ -91,6 +91,73 @@ function emptyLibrary() {
   };
 }
 
+it.each(['quota', 'concurrent edit', 'success'])(
+  'commits private files and both library rows together (%s)',
+  async (scenario) => {
+    const app = new WebAppService();
+    const committed = new Map<string, unknown>();
+    const transaction = vi.fn((_store: string, _mode: string) => {
+      const staged = new Map<string, unknown>();
+      let aborted = false;
+      const tx = {
+        oncomplete: () => {},
+        onabort: () => {},
+        abort() {
+          aborted = true;
+          tx.onabort();
+        },
+        objectStore: () => ({
+          transaction: { abort: () => tx.abort() },
+          get: (path: string) =>
+            request(
+              scenario === 'concurrent edit' &&
+                _mode === 'readwrite' &&
+                path.endsWith('/config.json')
+                ? { content: JSON.stringify({ booknotes: [{ id: 'later' }] }) }
+                : undefined,
+            ),
+          put: (entry: { path: string; content: unknown }) => {
+            staged.set(entry.path, entry.content);
+            if (staged.size === 1) {
+              setTimeout(() => {
+                if (aborted) return;
+                if (scenario === 'quota' && staged.has('Readest/Books/library.json'))
+                  return tx.abort();
+                staged.forEach((value, key) => committed.set(key, value));
+                tx.oncomplete();
+              });
+            }
+          },
+        }),
+      };
+      return tx;
+    });
+    vi.stubGlobal('indexedDB', { open: () => request({ transaction, close: vi.fn() }) });
+    const { service } = emptyLibrary();
+    const restore = restoreFromBackupZip(
+      Object.assign(app, service) as unknown as AppService,
+      await archive(JSON.stringify(config)),
+    );
+    if (scenario !== 'success') {
+      await expect(restore).rejects.toThrow('Could not save');
+      expect(committed.size).toBe(0);
+    } else {
+      await expect(restore).resolves.toMatchObject({ booksAdded: 1 });
+      const base = 'Readest/Books/';
+      expect(committed.get(base + 'library.json')).toEqual(
+        committed.get(base + 'library.json.bak'),
+      );
+      expect(JSON.parse(String(committed.get(base + 'library.json')))).toMatchObject([
+        { hash: book.hash },
+      ]);
+      expect(committed.get(base + book.hash + '/The Moon.epub')).toBeInstanceOf(ArrayBuffer);
+      expect(committed.get(base + book.hash + '/config.json')).toBe(JSON.stringify(config));
+    }
+    expect(service.writeFile).not.toHaveBeenCalled();
+    expect(transaction.mock.calls.filter((args) => args.at(1) === 'readwrite')).toHaveLength(1);
+  },
+);
+
 it('reopens notes, progress and navigation from a ZIP added to an empty web library', async () => {
   const { service, restore } = emptyLibrary();
   await expect(restore(JSON.stringify(config))).resolves.toMatchObject({ booksAdded: 1 });

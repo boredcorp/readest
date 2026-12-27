@@ -829,6 +829,44 @@ describe('LearningBored reader result panel', () => {
     expect(requestFigureRegeneration).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['theme', 'not_found'],
+    ['shape', 'not_found'],
+    ['theme', 'http_error'],
+    ['shape', 'http_error'],
+  ])('clears only a confirmed missing Board after %s change (%s)', async (change, code) => {
+    vi.useFakeTimers();
+    const board = createBoard();
+    const rerenderBoard = vi.fn().mockRejectedValue({ status: 404, code });
+    const client = createClient({
+      rerenderBoard,
+      getGeneration: vi.fn(async () => ({
+        id: 'generation-1',
+        status: 'completed' as const,
+        boardId: board.id,
+        board,
+      })),
+    });
+    const rendered = renderPanel({ client, theme: 'light' });
+    await advancePoll();
+    if (change === 'theme') {
+      rendered.rerender(
+        <LearningBoredPresentationThemeProvider value='dark'>
+          <LearningBoredCapturePanel {...rendered.props} />
+        </LearningBoredPresentationThemeProvider>,
+      );
+    } else {
+      fireEvent.change(screen.getByLabelText('Board shape'), { target: { value: 'concept_map' } });
+    }
+    await flushProjectionEffects();
+    expect(rerenderBoard).toHaveBeenCalledTimes(1);
+    expect(rendered.props.onClear).toHaveBeenCalledTimes(code === 'not_found' ? 1 : 0);
+    if (code === 'not_found') {
+      await advancePoll();
+      expect(rerenderBoard).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it('does not surface an error when a superseded theme rerender is aborted', async () => {
     vi.useFakeTimers();
     const board = createBoard();

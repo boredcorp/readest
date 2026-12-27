@@ -488,8 +488,8 @@ export function createLearningBoredSdkClient(
       return { documents: result.documents.map(mapDocument) };
     },
 
-    deleteDocument(documentId) {
-      return createSdk(options).deleteDocument(documentId);
+    deleteDocument(documentId, reviewed) {
+      return createSdk(options).deleteDocument(documentId, reviewed);
     },
 
     async getDocument(documentId, requestOptions) {

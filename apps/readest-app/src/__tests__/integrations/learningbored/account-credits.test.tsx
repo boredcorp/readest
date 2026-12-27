@@ -1,3 +1,4 @@
+import { webcrypto } from 'node:crypto';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -88,6 +89,7 @@ afterEach(() => {
 });
 
 function studyAccount(availableChalk = CREDITS.availableChalk) {
+  vi.stubGlobal('crypto', webcrypto);
   vi.stubGlobal('navigator', {
     locks: { request: async (_name: string, operation: () => unknown) => operation() },
   });
@@ -237,6 +239,7 @@ function studyAccount(availableChalk = CREDITS.availableChalk) {
   return {
     open,
     confirm,
+    client,
     deletes,
     isCurrent,
     saved,
@@ -391,15 +394,7 @@ describe('Return to practice from Account', () => {
     const account = studyAccount(0);
     const actions = await practiceActions();
     await openPractice(actions[1]!);
-    const storage = {
-      ...account.storage,
-      setItem: (key: string, newValue: string) => {
-        window.dispatchEvent(new StorageEvent('storage', { key: 'current:' + key, newValue }));
-      },
-    };
-    act(() => {
-      clearDeletedStudyDocument({ revision: 1, storage, isCurrent: () => true }, account.other);
-    });
+    await removeInOtherTab(account);
     expect(screen.queryByTestId('learningbored-review-panel')).toBeNull();
     expect(screen.getByText('The study document was removed.')).toBeTruthy();
     expect(account.deletes()).toHaveLength(0);
@@ -419,7 +414,94 @@ describe('Return to practice from Account', () => {
   });
 });
 
+async function removeInOtherTab(account: ReturnType<typeof studyAccount>) {
+  const storage = {
+    ...account.storage,
+    setItem: (key: string, newValue: string) => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'current:' + key, newValue }));
+    },
+  };
+  await act(async () => {
+    await clearDeletedStudyDocument({ revision: 1, storage, isCurrent: () => true }, account.other);
+  });
+}
+
 describe('Private study document deletion', () => {
+  it('removes just the deleted row and closes a pending confirmation across tabs', async () => {
+    const account = studyAccount();
+    await account.open();
+    await removeInOtherTab(account);
+    expect(screen.queryByRole('button', { name: 'Delete study document' })).toBeNull();
+    expect(screen.queryByText(/4 Boards/)).toBeNull();
+    expect(screen.getByText(/2 Boards/)).toBeTruthy();
+    expect(account.deletes()).toHaveLength(0);
+  });
+
+  it('cannot restore a removed document from a late list response', async () => {
+    const account = studyAccount();
+    await waitFor(() => expect(account.transport).toHaveBeenCalled());
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    account.transport.mockReturnValueOnce(pending);
+    fireEvent.click(screen.getByRole('button', { name: 'Manage study documents' }));
+    await waitFor(() => expect(account.transport.mock.results.at(-1)?.value).toBe(pending));
+    await removeInOtherTab(account);
+    await act(async () => {
+      finish(Response.json({ documents: [account.other] }));
+      await pending;
+    });
+    expect(screen.queryByText(/4 Boards/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Review deletion/ })).toBeNull();
+  });
+
+  it('stops deletion if a matching removal arrives during the final read', async () => {
+    const account = studyAccount();
+    await account.open();
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    account.transport.mockReturnValueOnce(pending);
+    account.confirm();
+    await waitFor(() => expect(account.transport.mock.results.at(-1)?.value).toBe(pending));
+    await removeInOtherTab(account);
+    await act(async () => {
+      finish(Response.json(account.other));
+      await pending;
+    });
+    expect(account.deletes()).toHaveLength(0);
+    expect(screen.queryByText(/4 Boards/)).toBeNull();
+    expect(screen.getByText(/2 Boards/)).toBeTruthy();
+  });
+
+  it('filters a resolved list when another tab removes a row before React displays it', async () => {
+    const account = studyAccount();
+    const list = await account.client.listDocuments();
+    vi.spyOn(account.client, 'listDocuments').mockResolvedValueOnce(list);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Manage study documents' }));
+      await Promise.resolve();
+      await removeInOtherTab(account);
+    });
+    expect(screen.queryByText(/4 Boards/)).toBeNull();
+    expect(screen.getByText(/2 Boards/)).toBeTruthy();
+  });
+
+  it('requires fresh review if the API rejects a changed document after the last read', async () => {
+    const account = studyAccount();
+    await account.open();
+    account.transport.mockResolvedValueOnce(Response.json(account.other));
+    account.transport.mockResolvedValueOnce(
+      Response.json({ error: 'document_changed' }, { status: 412 }),
+    );
+    account.confirm();
+    await screen.findByText(/Review the list again/);
+    expect(account.deletes()).toHaveLength(1);
+    expect(screen.queryByText('Delete study document')).toBeNull();
+  });
+
   it('requires confirmation, distinguishes identical titles and deletes only the selected study document', async () => {
     const account = studyAccount();
     expect(account.transport.mock.calls.some(([url]) => String(url).endsWith('/documents'))).toBe(
@@ -438,6 +520,9 @@ describe('Private study document deletion', () => {
     await screen.findByText(/Study document deleted/);
     expect(account.deletes()).toHaveLength(1);
     expect(account.deletes()[0]![0]).toBe('https://api.example.test/v1/documents/doc_two');
+    expect(new Headers(account.deletes()[0]![1]?.headers).get('if-match')).toMatch(
+      /^"[a-f0-9]{64}"$/u,
+    );
     expect(screen.getAllByRole('button', { name: /Review deletion/ })).toHaveLength(1);
     expect(screen.getByText('Request account deletion')).toBeTruthy();
   });

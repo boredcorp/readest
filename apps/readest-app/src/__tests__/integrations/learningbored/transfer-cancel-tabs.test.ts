@@ -16,6 +16,7 @@ const book: Book = {
   createdAt: 1,
   updatedAt: 2,
 };
+const otherBook = { ...book, hash: 'b'.repeat(32), title: 'The Paper Mill' };
 const uploadBook = vi.fn();
 const updateBook = vi.fn();
 const closeTabs: (() => void)[] = [];
@@ -30,7 +31,7 @@ async function openTab() {
   closeTabs.push(() => queue.setSession(null));
   await queue.initialize(
     { uploadBook } as unknown as AppService,
-    () => [{ ...book }],
+    () => [{ ...book }, { ...otherBook }],
     updateBook,
     (key) => key,
   );
@@ -126,6 +127,116 @@ describe('cross-tab private upload cancellation', () => {
     first.queue.resumeQueue();
     expect(localStorage.getItem(queueKey)).toBe(pending);
   });
+
+  it('recovers both paused uploads after two independent tabs close before storage events', async () => {
+    const first = await openTab();
+    const second = await openTab();
+    first.queue.pauseQueue();
+    const a = first.queue.queueUpload(book, 10, owner)!;
+    const b = second.queue.queueUpload(otherBook, 10, owner)!;
+    expect(a).toBeTruthy();
+    expect(b).toBeTruthy();
+    for (const close of closeTabs.splice(0)) close();
+
+    const restored = await openTab();
+    expect(restored.paused()).toBe(true);
+    expect(restored.status(a)).toBe('pending');
+    expect(restored.status(b)).toBe('pending');
+    expect(uploadBook).not.toHaveBeenCalled();
+    restored.queue.resumeQueue();
+    await vi.waitFor(() => {
+      expect(restored.status(a)).toBe('completed');
+      expect(restored.status(b)).toBe('completed');
+    });
+    expect(uploadBook.mock.calls.map(([copy]) => copy.hash).sort()).toEqual([
+      book.hash,
+      otherBook.hash,
+    ]);
+    localStorage.removeItem(queueKey);
+    const reopened = await openTab();
+    expect(reopened.status(a)).toBeUndefined();
+    expect(reopened.status(b)).toBeUndefined();
+  });
+
+  it('recovers a paused download after a stale tab writes a different queue', async () => {
+    const first = await openTab();
+    const second = await openTab();
+    first.queue.pauseQueue();
+    const id = first.queue.queueDownload(book, 10, owner)!;
+    second.queue.queueUpload(otherBook, 10, owner);
+    const restored = await openTab();
+    expect(restored.status(id)).toBe('pending');
+    restored.queue.cancelTransfer(id);
+    localStorage.removeItem(queueKey);
+    expect((await openTab()).status(id)).toBeUndefined();
+  });
+
+  it('restores only the new individual Retry after a stale snapshot and cancellation', async () => {
+    const { first, second, id, stale } = await pausedUpload();
+    first.queue.cancelTransfer(id);
+    first.queue.retryTransfer(id);
+    second.queue.cancelTransfer(id);
+    localStorage.setItem(queueKey, stale);
+    const restored = await openTab();
+    expect(restored.status(id)).toBe('pending');
+    restored.queue.resumeQueue();
+    await vi.waitFor(() => expect(restored.status(id)).toBe('completed'));
+    expect(uploadBook).toHaveBeenCalledOnce();
+  });
+
+  it('requires the matching account and active attempt when recovering a missing snapshot', async () => {
+    const { first, id } = await pausedUpload();
+    const snapshot = JSON.parse(localStorage.getItem(queueKey)!);
+    const attempt = snapshot.transfers[id].copyAttempt;
+    const key = 'learningbored:copy-job:v1:' + owner + ':' + attempt;
+    expect(localStorage.getItem(key)).toContain(id);
+    expect(localStorage.getItem(key)).not.toContain(session.access_token);
+    localStorage.removeItem(queueKey);
+    const other = { user: { id: owner + '2' }, access_token: 'other' };
+    localStorage.setItem('user', JSON.stringify(other.user));
+    localStorage.setItem('token', other.access_token);
+    first.queue.setSession(other);
+    expect(first.status(id)).toBeUndefined();
+    localStorage.setItem('user', JSON.stringify(session.user));
+    localStorage.setItem('token', session.access_token);
+    first.queue.setSession(session);
+    expect(first.status(id)).toBe('pending');
+    localStorage.removeItem('learningbored:copy:v1:' + owner + ':' + attempt);
+    expect((await openTab()).status(id)).toBeUndefined();
+    expect(uploadBook).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['upload', 'snapshot'],
+    ['download', 'snapshot'],
+    ['upload', 'job'],
+  ])(
+    'rejects %s when saving the %s fails and leaves no resumable attempt',
+    async (type, record) => {
+      const tab = await openTab();
+      const write = Storage.prototype.setItem;
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+        this: Storage,
+        key,
+        value,
+      ) {
+        if (record === 'snapshot' ? key === queueKey : key.startsWith('learningbored:copy-job:'))
+          throw new DOMException('Full', 'QuotaExceededError');
+        write.call(this, key, value);
+      });
+      const id =
+        type === 'upload'
+          ? tab.queue.queueUpload(book, 10, owner)
+          : tab.queue.queueDownload(book, 10, owner);
+      expect(id).toBeNull();
+      expect(Object.keys(localStorage).sort()).toEqual(['token', 'user']);
+      expect(uploadBook).not.toHaveBeenCalled();
+      vi.restoreAllMocks();
+      const again = tab.queue.queueUpload(book, 10, owner);
+      expect(again).toBeTruthy();
+      await vi.waitFor(() => expect(tab.status(again!)).toBe('completed'));
+    },
+  );
 
   it('holds a new dispatch when reading the shared pause fails', async () => {
     const tab = await openTab();

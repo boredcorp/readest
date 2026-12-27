@@ -29,6 +29,10 @@ export default function StudyDocumentManager({ client, account }: Props) {
   const cancel = useRef<HTMLButtonElement>(null);
   const manage = useRef<HTMLButtonElement>(null);
   const active = useRef(false);
+  const pendingRemovals = useRef<Array<(doc: LearningBoredDocumentSummary) => boolean> | null>(
+    null,
+  );
+  const checking = useRef<string | null>(null);
 
   useEffect(() => {
     active.current = true;
@@ -45,16 +49,24 @@ export default function StudyDocumentManager({ client, account }: Props) {
   const current = () => active.current && account.isCurrent();
 
   useEffect(() => {
-    if (!opened) return;
     return subscribeToStudyDocumentRemoval(account, (matches) => {
-      if (matches(opened.document.readerBookId ?? '', opened.document.id)) {
+      const removed = (doc: LearningBoredDocumentSummary) =>
+        matches(doc.readerBookId ?? '', doc.id);
+      // A GET already in flight may contain a document that another tab just removed.
+      pendingRemovals.current?.push(removed);
+      if (selected && removed(selected)) {
+        checking.current = null;
+        setSelected(null);
+      }
+      if (opened && removed(opened.document)) {
         dialog.current?.close();
         setOpened(null);
-        setDocuments(null);
-        setMessage(_('The study document was removed.'));
       }
+      // The list may already be queued for render but absent from this closure.
+      setDocuments((rows) => (rows?.some(removed) ? rows.filter((row) => !removed(row)) : rows));
+      if (documents?.some(removed)) setMessage(_('The study document was removed.'));
     });
-  }, [account, opened]);
+  }, [_, account, documents, opened, selected]);
 
   function openDocument(document: LearningBoredDocumentSummary, mode: 'boards' | 'practice') {
     if (!current() || busy) return;
@@ -71,12 +83,16 @@ export default function StudyDocumentManager({ client, account }: Props) {
       return;
     }
     setBusy(true);
+    const removals: Array<(doc: LearningBoredDocumentSummary) => boolean> = [];
+    pendingRemovals.current = removals;
     try {
       const result = await client.listDocuments();
-      if (current()) setDocuments(result.documents);
+      if (current())
+        setDocuments(result.documents.filter((doc) => !removals.some((removed) => removed(doc))));
     } catch {
       if (current()) setMessage(_('Could not load study documents. Try again when connected.'));
     } finally {
+      pendingRemovals.current = null;
       if (current()) setBusy(false);
     }
   }
@@ -84,9 +100,10 @@ export default function StudyDocumentManager({ client, account }: Props) {
   async function remove() {
     if (!selected || busy || !current()) return;
     setBusy(true);
+    checking.current = selected.id;
     try {
       const latest = await client.getDocument(selected.id);
-      if (!current()) return;
+      if (!current() || checking.current !== selected.id) return;
       if (
         latest.id !== selected.id ||
         latest.readerBookId !== selected.readerBookId ||
@@ -102,7 +119,7 @@ export default function StudyDocumentManager({ client, account }: Props) {
         setMessage(_('The study document changed. Review the list again before deleting.'));
         return;
       }
-      await client.deleteDocument(selected.id);
+      await client.deleteDocument(selected.id, selected);
       if (!account.isCurrent()) return;
       const cleared = await clearDeletedStudyDocument(account, selected);
       if (!current()) return;
@@ -112,15 +129,27 @@ export default function StudyDocumentManager({ client, account }: Props) {
           ? _('Study document deleted. Storage cleanup may still be in progress.')
           : _('Study document deleted. Local recovery data may remain. Contact support.'),
       );
-    } catch {
-      if (!current()) return;
+    } catch (error) {
+      if (!current() || checking.current !== selected.id) return;
       setDocuments(null);
+      if (
+        error &&
+        typeof error === 'object' &&
+        'status' in error &&
+        error.status === 412 &&
+        'code' in error &&
+        error.code === 'document_changed'
+      ) {
+        setMessage(_('The study document changed. Review the list again before deleting.'));
+        return;
+      }
       setMessage(
         _(
           'We could not confirm deletion. Check the list again and contact support before retrying.',
         ),
       );
     } finally {
+      checking.current = null;
       if (current()) {
         setBusy(false);
         setSelected(null);
