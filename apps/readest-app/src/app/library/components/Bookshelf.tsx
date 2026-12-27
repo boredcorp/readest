@@ -30,6 +30,7 @@ import {
   confirmLearningBoredImport,
   getPrivateImportFailure,
   logImportDetails,
+  usesAtomicBookImport,
 } from '@/integrations/learningbored/presentation/import-privacy';
 import { useResponsiveSize } from '@/hooks/useResponsiveSize';
 import { navigateToLibrary, navigateToReader, showReaderWindow } from '@/utils/nav';
@@ -336,7 +337,7 @@ const Bookshelf: React.FC<BookshelfProps> = ({
         const book = await appService.importBook(importBookUrl, libraryBooks);
         if (book) {
           setLibrary(libraryBooks);
-          await appService.saveLibraryBooks(libraryBooks);
+          if (!usesAtomicBookImport(appService)) await appService.saveLibraryBooks(libraryBooks);
           navigateToReader(router, [book.hash]);
         }
       };

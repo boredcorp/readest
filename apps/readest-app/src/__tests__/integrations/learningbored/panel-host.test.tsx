@@ -4,9 +4,11 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 
 const readerContext = vi.hoisted(() => ({ sideBarBookKey: 'book-key' }));
 
-vi.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => (message: string) => message,
-}));
+vi.mock('@/hooks/useTranslation', async () => {
+  const { formatLearningBoredCopy } =
+    await import('@/integrations/learningbored/presentation/context');
+  return { useTranslation: () => formatLearningBoredCopy };
+});
 
 vi.mock('@/store/sidebarStore', () => ({
   useSidebarStore: () => ({ sideBarBookKey: readerContext.sideBarBookKey }),
@@ -205,6 +207,59 @@ describe('LearningBored panel host', () => {
     expect(screen.getByRole('button', { name: 'Board it' })).toBeTruthy();
   });
 
+  it.each([19, 12001])('preserves the previous capture on a %i character selection', (length) => {
+    const createGeneration = vi.fn<LearningBoredClient['createGeneration']>(
+      () => new Promise(() => {}),
+    );
+    const reader = privateReader({ ...createLearningBoredPreviewClient(), createGeneration });
+    reader.setAccount('learner-a');
+    capture('The original selection is valid.');
+    const before = JSON.stringify(localStorage);
+    capture('x'.repeat(length));
+    expect(createGeneration).toHaveBeenCalledOnce();
+    expect(JSON.stringify(localStorage)).toBe(before);
+    expect(screen.getByText('The original selection is valid.')).toBeTruthy();
+  });
+
+  it.each([20, 12000])('submits the exact %i character selection', (length) => {
+    const createGeneration = vi.fn<LearningBoredClient['createGeneration']>(
+      () => new Promise(() => {}),
+    );
+    const reader = privateReader({ ...createLearningBoredPreviewClient(), createGeneration });
+    reader.setAccount('learner-a');
+    const text = '🌱'.repeat(length / 2);
+    capture(text);
+    expect(createGeneration.mock.calls[0]?.[0].selectedText).toBe(text);
+  });
+
+  it.each([
+    [409, 'insufficient_chalk', { availableChalk: 0, requiredChalk: 1 }, /balance is 0 Chalk/i],
+    [
+      429,
+      'daily_chalk_limit_reached',
+      { resetsAt: '2026-12-28T00:00:00.000Z' },
+      /2026-12-28 00:00 UTC/,
+    ],
+  ] as const)(
+    'explains %s without promising another grant',
+    async (status, code, details, message) => {
+      const createGeneration = vi.fn<LearningBoredClient['createGeneration']>().mockRejectedValue({
+        status,
+        code,
+        details,
+        message: 'do not echo this',
+      });
+      const reader = privateReader({ ...createLearningBoredPreviewClient(), createGeneration });
+      reader.setAccount('learner-a');
+      capture('A fictional gear spins.');
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toMatch(message);
+      expect(alert.textContent).toMatch(/saved Boards and practice.*free/i);
+      expect(alert.textContent).not.toMatch(/connection|do not echo/i);
+      expect(createGeneration).toHaveBeenCalledOnce();
+    },
+  );
+
   it('sends one request per explicit retry even if the second response is lost', async () => {
     const createGeneration = vi
       .fn<LearningBoredClient['createGeneration']>()
@@ -331,23 +386,23 @@ describe('LearningBored panel host', () => {
     localStorage.setItem('unrelated', 'leave intact');
     const first = privateReader();
     first.setAccount('learner-a');
-    capture('Private choice A.');
-    expect(screen.getByText('Private choice A.')).toBeTruthy();
+    capture('Private selection number A.');
+    expect(screen.getByText('Private selection number A.')).toBeTruthy();
     expect(readLearningBoredReaderSession('book-1')).toBeNull();
     first.unmount();
 
     const next = privateReader();
-    expect(screen.queryByText('Private choice A.')).toBeNull();
+    expect(screen.queryByText('Private selection number A.')).toBeNull();
     next.setAccount('learner-a');
-    expect(screen.getByText('Private choice A.')).toBeTruthy();
+    expect(screen.getByText('Private selection number A.')).toBeTruthy();
     next.setAccount('learner-b');
-    expect(screen.queryByText('Private choice A.')).toBeNull();
-    expect(JSON.stringify(localStorage)).not.toContain('Private choice A.');
-    capture('Private choice B.');
-    expect(screen.getByText('Private choice B.')).toBeTruthy();
+    expect(screen.queryByText('Private selection number A.')).toBeNull();
+    expect(JSON.stringify(localStorage)).not.toContain('Private selection number A.');
+    capture('Private selection number B.');
+    expect(screen.getByText('Private selection number B.')).toBeTruthy();
     next.setAccount(null);
-    expect(screen.queryByText('Private choice B.')).toBeNull();
-    expect(JSON.stringify(localStorage)).not.toContain('Private choice B.');
+    expect(screen.queryByText('Private selection number B.')).toBeNull();
+    expect(JSON.stringify(localStorage)).not.toContain('Private selection number B.');
     expect(localStorage.getItem('unrelated')).toBe('leave intact');
     next.setAccount('learner-b');
     expect(screen.queryByRole('complementary')).toBeNull();
@@ -371,7 +426,7 @@ describe('LearningBored panel host', () => {
   it('lets a newer tab switch owners without losing its new selection or trusting a cached id', () => {
     const reader = privateReader();
     reader.setAccount('learner-a');
-    capture('Previous selection.');
+    capture('The previous selection.');
     const newValue = JSON.stringify({ id: 'learner-b' });
     localStorage.setItem('user', newValue);
     writeLearningBoredReaderSession(
@@ -391,7 +446,7 @@ describe('LearningBored panel host', () => {
       window.dispatchEvent(new StorageEvent('storage', { key: 'user', newValue }));
     });
     expect(screen.queryByRole('complementary')).toBeNull();
-    expect(JSON.stringify(localStorage)).not.toContain('Previous selection.');
+    expect(JSON.stringify(localStorage)).not.toContain('The previous selection.');
     reader.setAccount('learner-b');
     expect(screen.getByText('Newer selection.')).toBeTruthy();
   });

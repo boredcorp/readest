@@ -50,6 +50,10 @@ it('keeps detailed import diagnostics only in the ordinary Reader profile', () =
 it('keeps actionable removal guidance without echoing private file or parser data', () => {
   const pending = 'Finish removing this book in the transfer queue before importing it again.';
   const raw = new Error('Failed to parse /private-title.pdf, private parser details');
+  const storage = getPrivateImportFailure(new Error('Could not save the Reader library.'));
+  expect(storage).toMatch(/device storage.*reopen/i);
+  expect(getPrivateImportFailure(raw, storage)).toBe(storage);
+  expect(getPrivateImportFailure(new Error(pending), storage)).toBe(pending);
   expect(getPrivateImportFailure(raw)).toBe(
     'The book could not be imported. Check the file and try again.',
   );
@@ -60,6 +64,21 @@ it('keeps actionable removal guidance without echoing private file or parser dat
   vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', undefined);
   vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_ENABLED', undefined);
   expect(getPrivateImportFailure(raw)).toBeNull();
+});
+
+it('clears loading on every batch exit and waits for durable private imports before upload', () => {
+  const page = readFileSync(resolve(import.meta.dirname, '../../../app/library/page.tsx'), 'utf8');
+  const batch = page.slice(
+    page.indexOf('const importBooks ='),
+    page.indexOf('const updateBookTransferProgress ='),
+  );
+  expect(batch).toMatch(
+    /try \{\s+await importConfirmedFiles\([^]*?finally \{\s+setLoading\(false\)/u,
+  );
+  expect(batch).toMatch(
+    /const book = await appService\?\.importBook\([^]*?if \(!book\) return null;[^]*?transferManager\.queueAutoUpload/u,
+  );
+  expect(batch).toMatch(/if \(!atomicImport && successfulImports\.length > 0\)/u);
 });
 
 it.each([

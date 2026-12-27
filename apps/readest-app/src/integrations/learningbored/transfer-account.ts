@@ -14,6 +14,13 @@ export function canRetryInBulk(transfer: TransferItem) {
 // Only the existing Supabase auth callback can establish the account. Hold its
 // token in memory and never serialize it with the queue or an upload attempt.
 let active: { subject: string; token: string } | null = null;
+let lifetime = 0;
+
+// Renewing a token keeps the library open. A lock retires all work from the
+// previous session, even if the same learner later signs in again.
+export function transferLifetime() {
+  return lifetime;
+}
 
 export function updateTransferSession(session: TransferSession | null) {
   if (!getLearningBoredPrivateBetaPolicy().active) return false;
@@ -22,7 +29,9 @@ export function updateTransferSession(session: TransferSession | null) {
     session?.user.id && session.access_token
       ? { subject: session.user.id, token: session.access_token }
       : null;
-  return previous !== active?.subject;
+  if (previous === active?.subject) return false;
+  lifetime++;
+  return true;
 }
 
 // undefined is ordinary Readest. null blocks private transfers, including

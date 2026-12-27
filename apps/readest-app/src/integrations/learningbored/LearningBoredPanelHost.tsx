@@ -17,6 +17,7 @@ import LearningBoredProgressPanel from './LearningBoredProgressPanel';
 import LearningBoredReviewPanel from './LearningBoredReviewPanel';
 import { isLearningBoredPrivateBetaProfile } from './private-beta-policy';
 import { subscribeToStudyDocumentRemoval } from './study-document-removal';
+import { isSupportedPassageLength } from './capture-preflight';
 import { StudyAccountContext } from './study-storage';
 import { resolveLearningBoredCfiLocation } from './location';
 import {
@@ -98,7 +99,8 @@ const StudyPanels: React.FC<LearningBoredPanelHostProps> = ({ client: clientOver
 
   useEffect(() => {
     return subscribeToLearningBoredCaptures(({ bookKey, passage }) => {
-      if (account && !account.isCurrent()) return;
+      if ((account && !account.isCurrent()) || !isSupportedPassageLength(passage.selectedText))
+        return;
       const previous = readLearningBoredReaderSession(passage.bookId, account);
       const session: LearningBoredReaderSession = {
         version: 2,

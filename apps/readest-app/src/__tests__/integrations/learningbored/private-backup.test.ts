@@ -185,6 +185,34 @@ it('skips a different revision with the same legacy id, name and length before m
   expect(service.saveLibraryBooks).not.toHaveBeenCalled();
 });
 
+it.each([true, false])(
+  'never imports private note receipts from a ZIP (existing book %s)',
+  async (exists) => {
+    const { service, restore } = fixture(exists ? [book('a')] : [], [book('a')]);
+    service.exists.mockResolvedValue(exists);
+    service.readFile.mockImplementation(async (_path, _base, mode) =>
+      mode === 'binary'
+        ? new TextEncoder().encode('{}').buffer
+        : JSON.stringify({ privateNoteReceipts: { local: '12:0' }, lastSyncedAtNotes: 44 }),
+    );
+    entries[3] = entry(
+      entries[3]!.filename,
+      JSON.stringify({
+        booknotes: [{ id: 'foreign', updatedAt: 12, deletedAt: 22 }],
+        privateNoteReceipts: { foreign: '12:22' },
+        lastSyncedAtNotes: 12345,
+        progress: [3, 5],
+      }),
+    );
+    await restore();
+    const saved = service.writeFile.mock.calls.find(([path]) => path.endsWith('/config.json'))!;
+    const config = JSON.parse(saved[2]);
+    expect(config.booknotes[0].deletedAt).toBe(22);
+    expect(config.privateNoteReceipts).toEqual(exists ? { local: '12:0' } : undefined);
+    expect(config.lastSyncedAtNotes).toBe(exists ? 44 : undefined);
+  },
+);
+
 it('preserves note deletions in either copy despite a later edit timestamp in the other', async () => {
   const { service, restore } = fixture([book('a')], [book('a')]);
   service.exists.mockResolvedValue(true);

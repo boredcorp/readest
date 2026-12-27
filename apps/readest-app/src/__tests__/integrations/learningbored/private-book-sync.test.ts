@@ -1,8 +1,8 @@
 import { createElement } from 'react';
-import { cleanup, fireEvent, render, renderHook, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import BookmarkToggler from '@/app/reader/components/BookmarkToggler';
-import type { BookNote } from '@/types/book';
+import type { BookConfig, BookNote } from '@/types/book';
 import { useNotesSync } from '@/app/reader/hooks/useNotesSync';
 import { useProgressSync } from '@/app/reader/hooks/useProgressSync';
 
@@ -11,6 +11,9 @@ const syncConfigs = vi.fn();
 const setConfig = vi.fn();
 const addAnnotation = vi.fn();
 const updateBooknotes = vi.fn();
+const getCFIFromXPointer = vi.fn();
+let progressConfig: Partial<BookConfig> = {};
+let remoteProgress: Partial<BookConfig> = {};
 let booknotes: BookNote[] | undefined;
 let remoteChange: Partial<BookNote> = {};
 const note: BookNote = {
@@ -27,7 +30,10 @@ vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: { id: 'owner' 
 vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => (key: string) => key }));
 vi.mock('@/store/settingsStore', () => ({ useSettingsStore: () => ({ settings: {} }) }));
 vi.mock('@/context/EnvContext', () => ({ useEnv: () => ({ envConfig: {} }) }));
-vi.mock('@/utils/xcfi', () => ({ getXPointerFromCFI: async () => ({ xpointer: 'point' }) }));
+vi.mock('@/utils/xcfi', () => ({
+  getXPointerFromCFI: async () => ({ xpointer: 'point' }),
+  getCFIFromXPointer: (...args: unknown[]) => getCFIFromXPointer(...args),
+}));
 vi.mock('@/utils/cfi', () => ({ getIndexFromCfi: () => 0, isCfiInLocation: () => true }));
 vi.mock('@/components/Button', () => ({
   default: ({ onClick }: { onClick: () => void }) => createElement('button', { onClick }),
@@ -48,14 +54,15 @@ vi.mock('@/store/readerStore', () => ({
 }));
 vi.mock('@/store/bookDataStore', () => ({
   useBookDataStore: () => ({
-    getBookData: () => ({ book }),
-    getConfig: () => ({ location: 'local', updatedAt: 1, booknotes }),
+    getBookData: () => ({ book, bookDoc: {} }),
+    getConfig: () => ({ location: 'local', updatedAt: 1, booknotes, ...progressConfig }),
     updateBooknotes,
     setConfig,
   }),
 }));
 vi.mock('@/hooks/useSync', () => ({
   useSync: () => ({
+    useSyncInited: true,
     syncNotes,
     syncConfigs,
     syncedNotes: [
@@ -64,7 +71,13 @@ vi.mock('@/hooks/useSync', () => ({
     ],
     syncedConfigs: [
       { bookHash: 'second', metaHash: book.metaHash, progress: [9, 10], updatedAt: 3 },
-      { bookHash: 'first', metaHash: book.metaHash, progress: [1, 10], updatedAt: 2 },
+      {
+        bookHash: 'first',
+        metaHash: book.metaHash,
+        progress: [1, 10],
+        updatedAt: 2,
+        ...remoteProgress,
+      },
     ],
   }),
 }));
@@ -74,9 +87,36 @@ describe('private document sync', () => {
     book.format = 'PDF';
     booknotes = undefined;
     remoteChange = {};
+    progressConfig = {};
+    remoteProgress = {};
     cleanup();
     vi.clearAllMocks();
     vi.unstubAllEnvs();
+  });
+
+  it('keeps new notes, removals and receipts while converting a remote reading position', async () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    let resolve!: (cfi: string) => void;
+    getCFIFromXPointer.mockImplementationOnce(() => new Promise((done) => (resolve = done)));
+    progressConfig = { location: note.cfi, privateNoteReceipts: { mine: '10:0' } };
+    booknotes = [note];
+    remoteProgress = { xpointer: 'remote' };
+    renderHook(() => useProgressSync('first-view'));
+    expect(getCFIFromXPointer).toHaveBeenCalledOnce();
+    booknotes = [
+      { ...note, deletedAt: 20 },
+      { ...note, id: 'later' },
+    ];
+    progressConfig = {
+      ...progressConfig,
+      booknotes,
+      privateNoteReceipts: { mine: '10:20' },
+      lastPushedAtNotes: 25,
+    };
+    await act(async () => resolve(note.cfi));
+    expect(setConfig).toHaveBeenCalledOnce();
+    const updated = { ...progressConfig, ...setConfig.mock.calls[0]![1] };
+    expect(updated).toMatchObject({ ...progressConfig, progress: [1, 10] });
   });
 
   it('does not stamp an automatic CFI conversion as a new edit', async () => {
@@ -101,6 +141,7 @@ describe('private document sync', () => {
     await waitFor(() =>
       expect(setConfig).toHaveBeenCalledWith('first-view', {
         booknotes: [expect.objectContaining({ id: note.id, deletedAt: 20, updatedAt: 10 })],
+        privateNoteReceipts: {},
       }),
     );
     expect(addAnnotation).not.toHaveBeenCalled();
@@ -114,6 +155,7 @@ describe('private document sync', () => {
     await waitFor(() =>
       expect(setConfig).toHaveBeenCalledWith('first-view', {
         booknotes: [expect.objectContaining({ id: note.id, deletedAt: 20 })],
+        privateNoteReceipts: { mine: '30:20' },
       }),
     );
     expect(addAnnotation).toHaveBeenCalledTimes(2);
@@ -145,6 +187,7 @@ describe('private document sync', () => {
       await waitFor(() => expect(setConfig).toHaveBeenCalledTimes(2));
       expect(setConfig).toHaveBeenCalledWith('first-view', {
         booknotes: [expect.objectContaining({ id: 'mine' })],
+        privateNoteReceipts: { mine: '30:0' },
       });
       expect(setConfig).toHaveBeenCalledWith(
         'first-view',

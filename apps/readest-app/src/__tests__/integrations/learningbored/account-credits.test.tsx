@@ -8,6 +8,7 @@ import type {
 } from '@/integrations/learningbored/client';
 import { LearningBoredClientProvider } from '@/integrations/learningbored/LearningBoredClientContext';
 import { StudyAccountContext } from '@/integrations/learningbored/study-storage';
+import { getLearningBoredReaderSessionStorageKey } from '@/integrations/learningbored/session';
 import { clearDeletedStudyDocument } from '@/integrations/learningbored/study-document-removal';
 import { LEARNINGBORED_PREVIEW_REVIEW_ITEM } from '@/integrations/learningbored/preview/review-fixtures';
 import LearningBoredAccountPresentation, {
@@ -99,7 +100,7 @@ function studyAccount(availableChalk = CREDITS.availableChalk) {
     revision: 1,
     isCurrent,
     storage: {
-      getItem: vi.fn(() => null),
+      getItem: vi.fn<(key: string) => string | null>(() => null),
       setItem: vi.fn(),
       removeItem: vi.fn(),
       matchesKey: (scoped: string, key: string) => scoped === 'current:' + key,
@@ -176,6 +177,7 @@ function studyAccount(availableChalk = CREDITS.availableChalk) {
     figures: [],
     recallPreview: [],
   };
+  let answered = false;
   const transport = vi.fn(async (input: string | Request | URL, init?: RequestInit) => {
     if (init?.method === 'DELETE') return new Response(null, { status: 204 });
     const url = String(input);
@@ -192,6 +194,24 @@ function studyAccount(availableChalk = CREDITS.availableChalk) {
     if (url.endsWith('/boards/board_one?includeSource=true'))
       return Response.json({ ...saved, selectedText: 'Pollen now travels between flowers.' });
     if (url.endsWith('/boards/board_one')) return Response.json(saved);
+    if (url.endsWith('/boards/board_one/comprehension')) {
+      if (init?.method === 'POST') answered = true;
+      return Response.json({
+        boardId: saved.id,
+        passageId: 'passage_one',
+        status: answered ? 'answered' : 'unanswered',
+        outcome: answered ? 'breakthrough' : null,
+        feedbackId: answered ? 'clarity' : null,
+        respondedAt: answered ? document.createdAt : null,
+      });
+    }
+    if (url.endsWith('/feedback') && init?.method === 'POST') {
+      return Response.json({
+        id: 'correction',
+        suppressedRecallItemId: null,
+        createdAt: document.createdAt,
+      });
+    }
     if (url.endsWith('/me/credits')) return Response.json({ ...CREDITS, availableChalk });
     if (url.includes('/review/next?')) {
       const item = LEARNINGBORED_PREVIEW_REVIEW_ITEM;
@@ -294,11 +314,11 @@ describe('Return to practice from Account', () => {
       expect(shape.value).toBe('process_flow');
     });
     expect(
-      account.transport.mock.calls.filter(([url]) => String(url).includes('/boards/')),
+      account.transport.mock.calls.filter(([url]) => String(url).includes('/boards/board_one?')),
     ).toHaveLength(2);
     for (const [url, init] of account.transport.mock.calls) {
       expect(init?.method).toBe('GET');
-      if (String(url).includes('/boards/'))
+      if (String(url).includes('/boards/board_one?'))
         expect(String(url)).toMatch(/board_one\?includeSource=true$/);
     }
     expect(screen.queryByText('Board it')).toBeNull();
@@ -306,6 +326,38 @@ describe('Return to practice from Account', () => {
     account.switchUser();
     expect(screen.queryByText('The orchard cycle')).toBeNull();
     expect(screen.queryByLabelText('From your passage')).toBeNull();
+  });
+
+  it('offers the same optional clarity and correction actions at zero Chalk without creating study material', async () => {
+    const account = studyAccount(0);
+    fireEvent.click((await viewSavedBoards())[0]!);
+    const yes = await screen.findByRole('button', { name: 'Yes, I understand it' });
+    const writes = () =>
+      account.transport.mock.calls
+        .filter(([, init]) => init?.method !== 'GET')
+        .map(([url, init]) => [
+          init?.method,
+          new URL(String(url)).pathname,
+          JSON.parse(String(init?.body)),
+        ]);
+    expect(writes()).toEqual([]);
+    fireEvent.click(yes);
+    await screen.findByText('Thanks — your answer was recorded.');
+    fireEvent.click(screen.getByRole('button', { name: 'Report' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send report' }));
+    await screen.findByText('Thanks — your feedback was recorded.');
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Boards' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Open Board 1/ }));
+    await screen.findByText('Thanks — your answer was recorded.');
+    expect(screen.queryByRole('button', { name: 'Yes, I understand it' })).toBeNull();
+    expect(writes()).toEqual([
+      ['POST', '/v1/boards/board_one/comprehension', { outcome: 'breakthrough' }],
+      [
+        'POST',
+        '/v1/feedback',
+        { boardId: 'board_one', category: 'factually_wrong', suppressItem: false },
+      ],
+    ]);
   });
 
   it('reads a saved Board with zero Chalk, no questions and no capture through GETs alone', async () => {
@@ -326,6 +378,7 @@ describe('Return to practice from Account', () => {
         .sort(),
     ).toEqual([
       'GET /v1/boards/board_one',
+      'GET /v1/boards/board_one/comprehension',
       'GET /v1/documents',
       'GET /v1/documents/doc_two/mastery',
       'GET /v1/me/credits',
@@ -526,6 +579,32 @@ describe('Private study document deletion', () => {
     expect(screen.getAllByRole('button', { name: /Review deletion/ })).toHaveLength(1);
     expect(screen.getByText('Request account deletion')).toBeTruthy();
   });
+
+  it.each([true, false])(
+    'keeps a replacement made during DELETE (prior capture %s)',
+    async (prior) => {
+      const account = studyAccount();
+      const key = getLearningBoredReaderSessionStorageKey(account.other.readerBookId);
+      const pending = Promise.withResolvers<void>();
+      const request = vi
+        .spyOn(account.client, 'deleteDocument')
+        .mockImplementation(() => pending.promise);
+      let value = prior ? JSON.stringify({ captureId: 'original' }) : null;
+      account.storage.getItem.mockImplementation((name) => (name === key ? value : null));
+      account.storage.removeItem.mockImplementation((name) => {
+        if (name === key) value = null;
+      });
+      await account.open();
+      account.confirm();
+      await waitFor(() => expect(request).toHaveBeenCalledOnce());
+      const replacement = JSON.stringify({ captureId: 'newer' });
+      value = replacement;
+      pending.resolve();
+      await screen.findByText(/Study document deleted\. Storage cleanup/);
+      expect(value).toBe(replacement);
+      expect(account.storage.removeItem).not.toHaveBeenCalledWith(key);
+    },
+  );
 
   it('invalidates an open confirmation on account change and blocks stale dispatch', async () => {
     const account = studyAccount();

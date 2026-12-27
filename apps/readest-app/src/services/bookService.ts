@@ -28,6 +28,7 @@ import { decodeBookJson } from '@/integrations/learningbored/book-json';
 import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import {
   assertPrivateImportAvailable,
+  preparePrivateImport,
   privateBookHash,
   reservePrivateImport,
 } from '@/integrations/learningbored/private-book-files';
@@ -256,6 +257,7 @@ export async function importBook(
   try {
     const privateImport = getLearningBoredPrivateBetaPolicy().active;
     const trackImport = privateImport && saveBook && !transient ? beginPrivateImport() : undefined;
+    const staged = trackImport && preparePrivateImport(fs, overwrite);
     let loadedBook: BookDoc;
     let format: BookFormat;
     let filename: string;
@@ -305,6 +307,7 @@ export async function importBook(
     }
     const metaHash = getMetadataHash(loadedBook.metadata);
     const previous = lookup(hash);
+    const snapshot = staged && previous ? { ...previous } : undefined;
     // Keep an existing tombstone and its timestamps intact if an import fails.
     let existingBook = privateImport && previous ? { ...previous } : previous;
     let metaHashMatch = false;
@@ -392,31 +395,36 @@ export async function importBook(
 
     importWrite = trackImport?.(book, sampled);
     if (!(await fs.exists(getDir(book), 'Books'))) {
-      await fs.createDir(getDir(book), 'Books');
+      if (staged) staged.files.push({ path: getDir(book), content: '' });
+      else await fs.createDir(getDir(book), 'Books');
     }
     const bookFilename = getLocalBookFilename(privateImport && existingBook ? existingBook : book);
     if (saveBook && !transient && (!(await fs.exists(bookFilename, 'Books')) || overwrite)) {
-      await writeDownload(
-        importWrite,
-        async () => {
-          if (/\.txt$/i.test(filename)) {
-            await fs.writeFile(bookFilename, 'Books', fileobj);
-          } else if (typeof file === 'string' && isContentURI(file)) {
-            await fs.copyFile(file, bookFilename, 'Books');
-          } else if (typeof file === 'string' && !isValidURL(file)) {
-            try {
-              // Direct copy avoids buffering large desktop files. Some selected directories
-              // permit reads but not copies.
+      if (staged) {
+        await staged.addBinary(bookFilename, await fileobj.arrayBuffer());
+      } else {
+        await writeDownload(
+          importWrite,
+          async () => {
+            if (/\.txt$/i.test(filename)) {
+              await fs.writeFile(bookFilename, 'Books', fileobj);
+            } else if (typeof file === 'string' && isContentURI(file)) {
               await fs.copyFile(file, bookFilename, 'Books');
-            } catch {
-              await fs.writeFile(bookFilename, 'Books', await fileobj.arrayBuffer());
+            } else if (typeof file === 'string' && !isValidURL(file)) {
+              try {
+                // Direct copy avoids buffering large desktop files. Some selected directories
+                // permit reads but not copies.
+                await fs.copyFile(file, bookFilename, 'Books');
+              } catch {
+                await fs.writeFile(bookFilename, 'Books', await fileobj.arrayBuffer());
+              }
+            } else {
+              await fs.writeFile(bookFilename, 'Books', fileobj);
             }
-          } else {
-            await fs.writeFile(bookFilename, 'Books', fileobj);
-          }
-        },
-        () => fs.removeFile(bookFilename, 'Books'),
-      );
+          },
+          () => fs.removeFile(bookFilename, 'Books'),
+        );
+      }
     }
     if (saveCover && (!(await fs.exists(getCoverFilename(book), 'Books')) || overwrite)) {
       let cover = await loadedBook.getCover();
@@ -428,16 +436,25 @@ export async function importBook(
       }
       if (cover) {
         const bytes = await cover.arrayBuffer();
-        await writeDownload(
-          importWrite,
-          () => fs.writeFile(getCoverFilename(book), 'Books', bytes),
-          () => fs.removeFile(getCoverFilename(book), 'Books'),
-        );
+        if (staged) {
+          await staged.addBinary(getCoverFilename(book), bytes);
+        } else {
+          await writeDownload(
+            importWrite,
+            () => fs.writeFile(getCoverFilename(book), 'Books', bytes),
+            () => fs.removeFile(getCoverFilename(book), 'Books'),
+          );
+        }
       }
     }
     // Never overwrite the config file only when it's not existed
     if (!existingBook) {
-      await saveBookConfigFn(book, INIT_BOOK_CONFIG);
+      if (staged)
+        staged.files.push({
+          path: getConfigFilename(book),
+          content: JSON.stringify(INIT_BOOK_CONFIG),
+        });
+      else await saveBookConfigFn(book, INIT_BOOK_CONFIG);
     } else if (metaHashMatch && oldBookDir && oldBookDir !== getDir(book)) {
       // Migrate config from old directory to new directory, updating bookHash and metaHash
       // Use aggregated best config when available from deduplication
@@ -481,12 +498,28 @@ export async function importBook(
         if (existingBook) existingBook.filePath = file;
       }
     }
+    const imported = existingBook ?? book;
+    if (options.group) Object.assign(imported, options.group);
+    if (privateImport && previous && saveBook && !transient) {
+      imported.deletedAt = null;
+      imported.updatedAt = Math.max(
+        Date.now(),
+        (previous.createdAt ?? 0) + 1,
+        (previous.updatedAt ?? 0) + 1,
+        (previous.deletedAt ?? 0) + 1,
+      );
+      // Selecting the same live bytes again must not invalidate an open tab.
+      if (previous.deletedAt) imported.createdAt = imported.updatedAt;
+      imported.syncedAt = null;
+    }
+    if (staged) await staged.publish(imported, snapshot, sampled, importWrite);
     book.coverImageUrl = await generateCoverImageUrlFn(book);
     const f = file as ClosableFile;
     if (f && f.close) {
       await f.close();
     }
 
+    staged?.checkAccount();
     if (importWrite) {
       assertPrivateImportAvailable(hash, sampled);
       await importWrite.confirm();
@@ -504,15 +537,6 @@ export async function importBook(
         }
       }
     } else if (privateImport && previous) {
-      if (saveBook && !transient) {
-        existingBook.deletedAt = null;
-        existingBook.createdAt = existingBook.updatedAt = Math.max(
-          Date.now(),
-          (previous.createdAt ?? 0) + 1,
-          (previous.deletedAt ?? 0) + 1,
-        );
-        existingBook.syncedAt = null;
-      }
       return Object.assign(previous, existingBook);
     }
     return existingBook || book;

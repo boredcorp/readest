@@ -2703,6 +2703,31 @@ describe('LearningBored reader result panel', () => {
   });
 
   it.each(['failed', 'cancelled'] as const)(
+    'explains a %s generation blocked by a daily limit even without reset details',
+    async (status) => {
+      vi.useFakeTimers();
+      const retryGeneration = vi
+        .fn<LearningBoredClient['retryGeneration']>()
+        .mockRejectedValue({ status: 429, code: 'daily_chalk_limit_reached' });
+      renderPanel({
+        client: createClient({
+          retryGeneration,
+          getGeneration: vi.fn(async () => ({ id: 'generation-1', status })),
+        }),
+      });
+      await advancePoll();
+      fireEvent.click(
+        screen.getByRole('button', { name: status === 'failed' ? 'Try again' : 'Start again' }),
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.getByText(/daily Chalk limit.*UTC/i)).toBeTruthy();
+      expect(retryGeneration).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(['failed', 'cancelled'] as const)(
     'announces a %s generation retry request failure with recovery guidance',
     async (status) => {
       vi.useFakeTimers();

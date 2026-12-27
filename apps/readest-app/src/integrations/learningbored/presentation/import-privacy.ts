@@ -5,6 +5,10 @@ import {
 } from '../private-beta-policy';
 import type { LearningBoredTranslationFunc } from './context';
 
+export function usesAtomicBookImport(service: Pick<AppService, 'appPlatform'> | null) {
+  return service?.appPlatform === 'web' && getLearningBoredPrivateBetaPolicy().active;
+}
+
 // File names, source URLs and parser errors can all identify a private book.
 export function logImportDetails(level: 'log' | 'info' | 'error', ...details: unknown[]) {
   if (!getLearningBoredPrivateBetaPolicy().active) console[level](...details);
@@ -13,10 +17,13 @@ export function logImportDetails(level: 'log' | 'info' | 'error', ...details: un
 // Keep only a safe batch notice. Removal guidance takes priority over a generic failure.
 export function getPrivateImportFailure(error: unknown, previous?: string | null) {
   if (!getLearningBoredPrivateBetaPolicy().active) return null;
-  return previous === PENDING_BOOK_REMOVAL_MESSAGE ||
-    (error instanceof Error && error.message === PENDING_BOOK_REMOVAL_MESSAGE)
-    ? PENDING_BOOK_REMOVAL_MESSAGE
-    : 'The book could not be imported. Check the file and try again.';
+  const reason = error instanceof Error ? error.message : null;
+  if (previous === PENDING_BOOK_REMOVAL_MESSAGE || reason === PENDING_BOOK_REMOVAL_MESSAGE)
+    return PENDING_BOOK_REMOVAL_MESSAGE;
+  const storage =
+    'Reader could not save this book. Check device storage, reopen your library and try again.';
+  if (previous === storage || reason === 'Could not save the Reader library.') return storage;
+  return 'The book could not be imported. Check the file and try again.';
 }
 
 export function getLearningBoredSyncNotice(translate: LearningBoredTranslationFunc) {

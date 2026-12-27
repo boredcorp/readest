@@ -18,6 +18,8 @@ import { useReaderStore } from '@/store/readerStore';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useTranslation } from '@/hooks/useTranslation';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
+import { notePending } from '@/integrations/learningbored/private-note-sync';
 import { getStyles } from '@/utils/style';
 import { navigateToLogin } from '@/utils/nav';
 import { eventDispatcher } from '@/utils/event';
@@ -169,6 +171,9 @@ const ViewMenu: React.FC<ViewMenuProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [keepCoverSpread]);
 
+  const pendingNotes =
+    getLearningBoredPrivateBetaPolicy().active &&
+    config?.booknotes?.some((note) => notePending(config, note));
   const lastSyncTime = Math.max(
     config?.lastSyncedAtConfig || 0,
     config?.lastSyncedAtNotes || 0,
@@ -315,13 +320,15 @@ const ViewMenu: React.FC<ViewMenuProps> = ({
         label={
           !user
             ? _('Sign in to Sync')
-            : lastSyncTime
-              ? _('Synced at {{time}}', {
-                  time: formatLocaleDateTime(lastSyncTime),
-                })
-              : _('Never synced')
+            : pendingNotes
+              ? _('Note changes pending. Sync now')
+              : lastSyncTime
+                ? _('Synced at {{time}}', {
+                    time: formatLocaleDateTime(lastSyncTime),
+                  })
+                : _('Never synced')
         }
-        Icon={user ? MdSync : MdSyncProblem}
+        Icon={user && !pendingNotes ? MdSync : MdSyncProblem}
         iconClassName={user && viewState?.syncing ? 'animate-reverse-spin' : ''}
         onClick={handleSync}
         siblings={

@@ -38,11 +38,14 @@ export function stagePrivateBook(
   stored: Map<string, Book>,
   restore: PrivateBookRestore,
   resolve: (path: string) => string,
+  importing = false,
 ) {
   const { book, previous, files, check } = restore;
+  check();
   const current = stored.get(book.hash);
+  // Only an explicit import can replace the same tombstone seen before the transaction.
   if (
-    current?.deletedAt ||
+    (importing ? current?.deletedAt !== previous?.deletedAt : current?.deletedAt) ||
     current?.createdAt !== previous?.createdAt ||
     current?.updatedAt !== previous?.updatedAt ||
     (current && getLocalBookFilename(current) !== getLocalBookFilename(book))

@@ -6,6 +6,7 @@ import { WebAppService } from '@/services/webAppService';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useLibraryStore } from '@/store/libraryStore';
 import { useReaderStore } from '@/store/readerStore';
+import { eventDispatcher } from '@/utils/event';
 import type { Book, BookConfig, BookNote } from '@/types/book';
 import type { BookDoc } from '@/libs/document';
 import type { SystemSettings } from '@/types/settings';
@@ -68,6 +69,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   entries.clear();
   transaction.mockClear();
   vi.unstubAllEnvs();
@@ -128,10 +130,12 @@ it('keeps a private deletion with no location through reopen, save and older bac
 });
 
 it.each([{ deletedAt: 20 }, { createdAt: 20 }])(
-  'ignores a stale save across removal or reimport %o',
+  'rejects a stale save across removal or reimport %o',
   async (change) => {
     entries.set(index, JSON.stringify([{ ...book, ...change }]));
-    await saveBookConfig(fs, book, { updatedAt: 30, booknotes: [{ ...note, deletedAt: 29 }] });
+    await expect(
+      saveBookConfig(fs, book, { updatedAt: 30, booknotes: [{ ...note, deletedAt: 29 }] }),
+    ).rejects.toThrow('book changed');
     expect(entries.get(path)).toBe(JSON.stringify(config));
   },
 );
@@ -164,20 +168,50 @@ it('keeps unsynced note deletions eligible after another tab advances its sync c
   expect((await loadBookConfig(fs, book, settings)).lastSyncedAtNotes).toBe(200_000_000);
 });
 
-it('skips an open view from an earlier import even after the tab reloads its library', async () => {
-  const save = vi.fn();
-  const env = {
-    getAppService: async () => ({ saveBookConfig: save, saveLibraryBooks: save }),
-  } as unknown as EnvConfigType;
-  useLibraryStore.getState().setLibrary([{ ...book, createdAt: 25 }]);
-  useBookDataStore.setState({
-    booksData: {
-      [book.hash]: { id: book.hash, book, file: null, config, bookDoc: null, isFixedLayout: true },
-    },
-  });
-  await useBookDataStore.getState().saveConfig(env, book.hash, { ...config }, settings);
-  expect(save).not.toHaveBeenCalled();
-});
+it.each([true, false])(
+  'warns and keeps a stale edit in the open tab (library refreshed=%s)',
+  async (refreshed) => {
+    const toast = vi.spyOn(eventDispatcher, 'dispatch');
+    const save = vi.fn();
+    const env = {
+      getAppService: async () => ({
+        saveBookConfig: (original: Book, next: BookConfig) => saveBookConfig(fs, original, next),
+        saveLibraryBooks: save,
+      }),
+    } as unknown as EnvConfigType;
+    const replacement = { ...book, createdAt: 25 };
+    entries.set(index, JSON.stringify([replacement]));
+    useLibraryStore.getState().setLibrary([refreshed ? replacement : book]);
+    const before = useLibraryStore.getState().library;
+    useBookDataStore.setState({
+      booksData: {
+        [book.hash]: {
+          id: book.hash,
+          book,
+          file: null,
+          config,
+          bookDoc: null,
+          isFixedLayout: true,
+        },
+      },
+    });
+    const draft = useBookDataStore
+      .getState()
+      .updateBooknotes(book.hash, [{ ...note, note: 'New edit' }])!;
+    await useBookDataStore.getState().saveConfig(env, book.hash, draft, settings);
+    expect(toast).toHaveBeenCalledWith(
+      'toast',
+      expect.objectContaining({
+        type: 'error',
+        message: expect.stringMatching(/copy.*reopen/i),
+      }),
+    );
+    expect(useBookDataStore.getState().getConfig(book.hash)?.booknotes?.[0]?.note).toBe('New edit');
+    expect(entries.get(path)).toBe(JSON.stringify(config));
+    expect(useLibraryStore.getState().library).toBe(before);
+    expect(save).not.toHaveBeenCalled();
+  },
+);
 
 it('leaves ordinary Readest config loading and replacement unchanged', async () => {
   vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', undefined);

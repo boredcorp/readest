@@ -59,6 +59,8 @@ export interface FileSystem {
   readFile(path: string, base: BaseDir, mode: 'text' | 'binary'): Promise<string | ArrayBuffer>;
   /** Merge private web notes with the current device copy in a single transaction. */
   writePrivateBookConfig?(book: Book, content: string): Promise<void>;
+  /** Publish one private import and its library row in a single transaction. */
+  writePrivateImport?(entry: PrivateBookRestore): Promise<void>;
   writeFile(
     path: string,
     base: BaseDir,

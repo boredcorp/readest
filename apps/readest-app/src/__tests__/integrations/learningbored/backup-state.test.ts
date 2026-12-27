@@ -38,6 +38,8 @@ const upsert = vi.fn();
 const files = vi.fn();
 const filters = vi.fn();
 const from = vi.fn();
+const newest = vi.fn();
+const readBook = vi.fn<() => (typeof existing)[]>();
 vi.mock('@/utils/access', () => ({
   validateUserAndToken: async () => ({ user: { id: owner }, token: 'fixture' }),
 }));
@@ -74,6 +76,7 @@ describe('private Reader backup reconciliation', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     existing = { ...row };
+    readBook.mockImplementation(() => [{ ...existing }]);
     vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
     rpc
       .mockResolvedValueOnce({
@@ -87,8 +90,24 @@ describe('private Reader backup reconciliation', () => {
       const query = {
         select: () => query,
         range: () => query,
-        or: () => query,
-        order: () => query,
+        or: (clause: string) => {
+          if (clause.startsWith('updated_at.gt.')) {
+            const since = Date.parse(clause.split(',')[0]!.slice('updated_at.gt.'.length));
+            if (since > 0) {
+              query.data = query.data.filter(
+                (row) =>
+                  Date.parse(row.updated_at ?? '') > since ||
+                  Date.parse(row.deleted_at ?? '') > since,
+              );
+            }
+          }
+          return query;
+        },
+        order: (column: string) => {
+          query.limit = () => newest(column) ?? query;
+          return query;
+        },
+        limit: () => query,
         eq: (field: string, value: string) => {
           filters(table, field, value);
           return query;
@@ -98,14 +117,15 @@ describe('private Reader backup reconciliation', () => {
           return query;
         },
         in: files,
-        not: () => update.mock.results.at(-1)?.value,
         upsert,
         update: (patch: unknown) => {
           const result = update(patch);
+          query.error = result.error;
           query.data = result.data ?? [{ ...existing, ...(patch as Partial<typeof row>) }];
           return query;
         },
-        data: [{ ...existing }],
+        error: null,
+        data: table === 'books' ? readBook() : [],
       };
       return query;
     });
@@ -156,6 +176,66 @@ describe('private Reader backup reconciliation', () => {
     expect(filters).toHaveBeenCalledWith('files', 'user_id', owner);
     expect(filters).toHaveBeenCalledWith('files', 'deleted_at', null);
     expect(files).toHaveBeenCalledWith('book_hash', [hash]);
+  });
+
+  it.each(['updated_at', 'uploaded_at', 'other edit', 'other deletion'])(
+    'publishes a removal after a fast device timestamp (%s) through incremental sync',
+    async (source) => {
+      const stamp = '2099-12-01T10:01:00.000Z';
+      existing.updated_at = source === 'updated_at' ? stamp : uploaded;
+      existing.uploaded_at = source === 'uploaded_at' ? stamp : uploaded;
+      if (source.startsWith('other')) {
+        const field = source === 'other edit' ? 'updated_at' : 'deleted_at';
+        newest.mockImplementation((column: string) =>
+          column === field ? { data: [{ [field]: stamp }] } : undefined,
+        );
+      }
+      expect((await remove(book.file_key)).success).toEqual([book.file_key]);
+      expect(filters).toHaveBeenCalledWith('books', 'uploaded_at', existing.uploaded_at);
+      expect(filters).toHaveBeenCalledWith('books', 'updated_at', existing.updated_at);
+      existing = { ...existing, ...update.mock.calls[0]![0] };
+      const cursor = Date.parse(stamp);
+      const response = await GET(new NextRequest(url.replace('since=0', 'since=' + cursor)));
+      const { books } = await response.json();
+      expect(books).toHaveLength(1);
+      const synced = transformBookFromDB(books[0]);
+      expect(synced.uploadedAt).toBeNull();
+      expect(synced.updatedAt).toBeGreaterThan(cursor);
+    },
+  );
+
+  it('keeps cleanup pending if an intervening upload or edit invalidates the revision', async () => {
+    update.mockReturnValueOnce({ data: [] });
+    expect((await remove(book.file_key)).pending).toEqual([book.file_key]);
+    expect(filters).toHaveBeenCalledWith('books', 'updated_at', null);
+    expect(filters).toHaveBeenCalledWith('books', 'uploaded_at', uploaded);
+  });
+
+  it('settles an orphan file with no corresponding book row', async () => {
+    readBook.mockReturnValueOnce([]);
+    expect((await remove(book.file_key)).success).toEqual([book.file_key]);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it.each([{ error: { code: '08006' } }, { data: [] }])(
+    'keeps cleanup pending on a missing or failed cursor read (%j)',
+    async (result) => {
+      newest.mockReturnValueOnce(result);
+      expect((await remove(book.file_key)).pending).toEqual([book.file_key]);
+      expect(update).not.toHaveBeenCalled();
+    },
+  );
+
+  it('advances even a null marker after a surviving file was previously discovered by sync', async () => {
+    existing.uploaded_at = null;
+    existing.updated_at = '2099-12-01T10:01:00.000Z';
+    files.mockResolvedValueOnce({ data: [{ ...book, updated_at: uploaded }], count: 1 });
+    expect((await (await pull()).json()).books[0].uploaded_at).toBe(uploaded);
+    expect((await remove(book.file_key)).success).toEqual([book.file_key]);
+    expect(filters).toHaveBeenCalledWith('books', 'uploaded_at', null);
+    expect(Date.parse(update.mock.calls[0]![0].updated_at)).toBeGreaterThan(
+      Date.parse(existing.updated_at),
+    );
   });
 
   it('keeps an active upload when a later metadata edit arrives from an offline device', async () => {

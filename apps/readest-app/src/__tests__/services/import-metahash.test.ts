@@ -37,6 +37,7 @@ vi.mock('@/libs/storage', () => ({
 }));
 
 import { BaseAppService } from '@/services/appService';
+import { WebAppService } from '@/services/webAppService';
 import { buildBookLookupIndex } from '@/services/bookService';
 
 // Concrete test subclass of BaseAppService with mocked fs
@@ -153,10 +154,139 @@ describe('importBook metaHash deduplication', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     updateTransferSession(null);
     localStorage.clear();
     vi.unstubAllEnvs();
   });
+
+  it('keeps an open private book editable after importing the same bytes again', async () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    setupMockBookDoc();
+    const book = makeBook({ hash: privateId('same'), createdAt: 12, updatedAt: 42 });
+    await service.importBook(privateFile('same'), [book]);
+    expect(book.createdAt).toBe(12);
+    expect(book.updatedAt).toBeGreaterThan(42);
+  });
+
+  it.each(['success', 'quota', 'concurrent removal', 'previously deleted', 'expired session'])(
+    'publishes a private web import and both library rows atomically (%s)',
+    async (scenario) => {
+      vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+      const app = new WebAppService();
+      mockOpen.mockResolvedValue({
+        book: {
+          metadata: { ...TEST_METADATA },
+          getCover: async () => ({ arrayBuffer: async () => new Uint8Array([5]).buffer }),
+        },
+        format: 'EPUB',
+      });
+      mockPartialMD5.mockResolvedValue('c'.repeat(32));
+      const file = Object.assign(privateFile('sample'), {
+        arrayBuffer: async () => new TextEncoder().encode('sample').buffer,
+      });
+      const hash = privateId('sample');
+      const root = 'Readest/Books/';
+      const key = root + 'library.json';
+      const committed = new Map<string, unknown>();
+      const books: Book[] = [];
+      if (scenario === 'previously deleted') {
+        books.push(makeBook({ hash, deletedAt: Date.now() + 500 }));
+        committed.set(key, JSON.stringify(books));
+        committed.set(root + hash + '/config.json', '{"progress":[3,4]}');
+      }
+      const index = buildBookLookupIndex(books);
+      if (scenario === 'concurrent removal')
+        committed.set(key, JSON.stringify([makeBook({ hash, deletedAt: Date.now() })]));
+      const before = new Map(committed);
+      function request<T>(result: T) {
+        const req = { result, onsuccess: () => {} };
+        queueMicrotask(() => req.onsuccess());
+        return req;
+      }
+      const transaction = vi.fn((_store: string, _mode: string) => {
+        const pending = new Map<string, unknown>();
+        let aborted = false;
+        const tx = {
+          oncomplete: () => {},
+          onabort: () => {},
+          abort() {
+            aborted = true;
+            tx.onabort();
+          },
+          objectStore: () => ({
+            transaction: tx,
+            get: (path: string) =>
+              request(committed.has(path) ? { content: committed.get(path) } : undefined),
+            put: ({ path, content }: { path: string; content: unknown }) => {
+              pending.set(path, content);
+              if (pending.size === 1)
+                setTimeout(() => {
+                  if (aborted) return;
+                  if (scenario === 'quota' && pending.has(key)) return tx.abort();
+                  pending.forEach((value, name) => committed.set(name, value));
+                  tx.oncomplete();
+                });
+            },
+          }),
+        };
+        return tx;
+      });
+      vi.stubGlobal('indexedDB', { open: () => request({ transaction, close: vi.fn() }) });
+      if (scenario === 'expired session') {
+        const session = { user: { id: 'tester' }, access_token: 'fixture' };
+        localStorage.setItem('user', JSON.stringify(session.user));
+        localStorage.setItem('token', session.access_token);
+        updateTransferSession(session);
+        vi.spyOn(file, 'arrayBuffer').mockImplementationOnce(async () => {
+          updateTransferSession(null);
+          updateTransferSession(session);
+          return new ArrayBuffer(8);
+        });
+      }
+      const group = { groupId: 'group', groupName: 'Fictional moons' };
+      const imported = app.importBook(file, books, { lookupIndex: index, group });
+      if (scenario === 'success' || scenario === 'previously deleted') {
+        await expect(imported).resolves.toMatchObject({ hash });
+        expect(committed.get(key)).toEqual(committed.get(key + '.bak'));
+        expect(JSON.parse(String(committed.get(key)))).toMatchObject([
+          { hash, ...group, deletedAt: null },
+        ]);
+        expect(committed.get(root + hash + '/Test Book.epub')).toEqual(await file.arrayBuffer());
+        expect(committed.get(root + hash + '/cover.png')).toEqual(new Uint8Array([5]).buffer);
+        expect(committed.get(root + hash + '/config.json')).toBeTruthy();
+        expect(index.byHash.get(hash)).toBe(books[0]);
+        if (scenario === 'previously deleted') {
+          expect(committed.get(root + hash + '/config.json')).toBe('{"progress":[3,4]}');
+          expect(books[0]!.createdAt).toBeGreaterThan(
+            JSON.parse(String(before.get(key)))[0].deletedAt,
+          );
+        } else {
+          const first = { ...books[0]! };
+          await app.importBook(file, books);
+          await app.saveBookConfig(first, {
+            updatedAt: 50,
+            booknotes: [
+              { id: 'new', type: 'bookmark', cfi: 'p', createdAt: 49, updatedAt: 50, note: '' },
+            ],
+          });
+          expect(
+            JSON.parse(String(committed.get(root + hash + '/config.json'))).booknotes,
+          ).toMatchObject([{ id: 'new' }]);
+        }
+      } else {
+        await expect(imported).rejects.toThrow(
+          scenario === 'expired session' ? 'account changed' : 'Could not save',
+        );
+        expect(committed).toEqual(before);
+        expect(books).toEqual([]);
+        expect(index.byHash.size).toBe(0);
+      }
+      expect(transaction.mock.calls.filter((args) => args.at(1) === 'readwrite')).toHaveLength(
+        scenario === 'success' ? 3 : scenario === 'expired session' ? 0 : 1,
+      );
+    },
+  );
 
   it.each([true, false])(
     'keeps private documents separate across import and reimport (indexed: %s)',

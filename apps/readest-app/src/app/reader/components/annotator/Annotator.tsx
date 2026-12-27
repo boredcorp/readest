@@ -49,7 +49,11 @@ import ProofreadPopup from './ProofreadPopup';
 import ExportMarkdownDialog from './ExportMarkdownDialog';
 import { getLearningBoredBookId } from '@/integrations/learningbored/book';
 import { publishLearningBoredCapture } from '@/integrations/learningbored/bridge';
-import { getLearningBoredCaptureCfi } from '@/integrations/learningbored/capture-preflight';
+import {
+  getLearningBoredCaptureCfi,
+  isSupportedPassageLength,
+} from '@/integrations/learningbored/capture-preflight';
+import { MIN_SELECTED_PASSAGE_LENGTH, MAX_SELECTED_PASSAGE_LENGTH } from '@learningbored/sdk';
 import { isLearningBoredReaderEnabled } from '@/integrations/learningbored/config';
 import {
   getLearningBoredPrivateBetaPolicy,
@@ -896,6 +900,15 @@ const Annotator: React.FC<{ bookKey: string }> = ({ bookKey }) => {
         ...(chapter ? { chapter } : {}),
       });
 
+      if (!isSupportedPassageLength(passage.selectedText)) {
+        showLearningBoredCaptureWarning(
+          _('Select between {{min}} and {{max}} characters for Board it.', {
+            min: MIN_SELECTED_PASSAGE_LENGTH,
+            max: MAX_SELECTED_PASSAGE_LENGTH,
+          }),
+        );
+        return;
+      }
       publishLearningBoredCapture({ bookKey, passage });
       handleDismissPopupAndSelection();
     } catch (error) {

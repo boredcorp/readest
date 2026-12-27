@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.hoisted(() => vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta'));
 
 const mocks = vi.hoisted(() => ({
+  format: 'PDF',
   dispatch: vi.fn(),
   getCfi: vi.fn(() => 'epubcfi(/6/2!/4/2/1:0)'),
   quickAction: null as string | null,
@@ -16,9 +17,11 @@ vi.mock('@/context/EnvContext', () => ({
   useEnv: () => ({ envConfig: {}, appService: null }),
 }));
 
-vi.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => (message: string) => message,
-}));
+vi.mock('@/hooks/useTranslation', async () => {
+  const { formatLearningBoredCopy } =
+    await import('@/integrations/learningbored/presentation/context');
+  return { useTranslation: () => formatLearningBoredCopy };
+});
 
 vi.mock('@/hooks/useResponsiveSize', () => ({
   useResponsiveSize: (size: number) => size,
@@ -82,7 +85,7 @@ vi.mock('@/store/bookDataStore', () => ({
     getBookData: () => ({
       book: {
         title: 'Fictional PDF lesson',
-        format: 'PDF',
+        format: mocks.format,
         primaryLanguage: 'en',
       },
       bookDoc: { toc: [], metadata: { language: 'en' } },
@@ -189,12 +192,14 @@ vi.mock('@/app/reader/components/annotator/ExportMarkdownDialog', () => ({ defau
 vi.mock('@/integrations/learningbored/LearningBoredCapturePanel', () => ({ default: () => null }));
 
 import Annotator from '@/app/reader/components/annotator/Annotator';
+import { subscribeToLearningBoredCaptures } from '@/integrations/learningbored/bridge';
 
 describe('LearningBored PDF action in the annotator', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
     mocks.quickAction = null;
+    mocks.format = 'PDF';
     localStorage.clear();
     setSelectionForTest = undefined;
 
@@ -247,6 +252,45 @@ describe('LearningBored PDF action in the annotator', () => {
       });
       expect(await screen.findByRole('button', { name: 'Copy' })).toBeTruthy();
       expect(screen.queryByRole('button', { name: /Dictionary|Wikipedia|Translate/u })).toBeNull();
+    },
+  );
+
+  it.each([19, 12001])(
+    'warns without publishing an EPUB selection of length %i',
+    async (length) => {
+      mocks.format = 'EPUB';
+      const received = vi.fn();
+      const unsubscribe = subscribeToLearningBoredCaptures(received);
+      try {
+        render(<Annotator bookKey='pdf-book' />);
+        const paragraph = document.createElement('p');
+        paragraph.textContent = 'x'.repeat(length);
+        document.body.append(paragraph);
+        const range = document.createRange();
+        range.selectNodeContents(paragraph);
+        act(() =>
+          setSelectionForTest?.({
+            key: 'pdf-book',
+            text: range.toString(),
+            range,
+            index: 0,
+            page: 1,
+          }),
+        );
+        fireEvent.click(
+          await screen.findByRole('button', {
+            name: 'Board it — capture the selected passage for LearningBored',
+          }),
+        );
+        expect(mocks.dispatch).toHaveBeenCalledWith('toast', {
+          type: 'warning',
+          message: 'Select between 20 and 12000 characters for Board it.',
+          timeout: 4000,
+        });
+        expect(received).not.toHaveBeenCalled();
+      } finally {
+        unsubscribe();
+      }
     },
   );
 

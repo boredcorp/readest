@@ -1,5 +1,6 @@
 import type { Configuration, Entry, ZipWriter } from '@zip.js/zip.js';
 import { decodeBookJson } from '@/integrations/learningbored/book-json';
+import { beginLibraryExport } from '@/integrations/learningbored/library-account';
 import {
   beginBackupRestore,
   type RestoredFile,
@@ -100,18 +101,23 @@ async function addBackupEntriesToZip(
   writer: ZipWriter<unknown>,
   appService: AppService,
   onProgress?: ProgressCallback,
+  check?: () => void,
 ): Promise<void> {
   const { Uint8ArrayReader } = await import('@zip.js/zip.js');
 
   // Generate canonical library.json from the current storage backend
+  check?.();
   const books = await appService.loadLibraryBooks();
+  check?.();
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const libraryBooks = books.map(({ coverImageUrl, ...rest }) => rest);
   const libraryJson = new TextEncoder().encode(JSON.stringify(libraryBooks, null, 2));
   await writer.add(getLibraryFilename(), new Uint8ArrayReader(libraryJson));
 
   // Add all book files, skipping library metadata files
+  check?.();
   const booksDir = await appService.resolveFilePath('', 'Books');
+  check?.();
   const files = await appService.readDirectory(booksDir, 'None');
   let bookFiles = files.filter((f) => f.size > 0 && !isLibraryMetaFile(f.path));
   const isPrivate = getLearningBoredPrivateBetaPolicy().active;
@@ -136,6 +142,7 @@ async function addBackupEntriesToZip(
   const total = bookFiles.length;
 
   for (let i = 0; i < bookFiles.length; i++) {
+    check?.();
     const file = bookFiles[i]!;
     onProgress?.(i + 1, total, file.path);
     try {
@@ -164,13 +171,15 @@ const ZIP_WRITE_CONFIG: Partial<Configuration> = {
 export async function createBackupZip(
   appService: AppService,
   onProgress?: ProgressCallback,
+  check?: () => void,
 ): Promise<ArrayBuffer> {
   await configureZip(ZIP_WRITE_CONFIG);
   const { BlobWriter, ZipWriter } = await import('@zip.js/zip.js');
 
   const blobWriter = new BlobWriter('application/zip');
   const writer = new ZipWriter(blobWriter);
-  await addBackupEntriesToZip(writer, appService, onProgress);
+  await addBackupEntriesToZip(writer, appService, onProgress, check);
+  check?.();
   await writer.close();
   const blob = await blobWriter.getData();
   return await blob.arrayBuffer();
@@ -348,9 +357,19 @@ async function restoreEntries(
           : undefined;
         restore.check(bookDir);
         let content = text ? decodeBookJson(data, config) : entryBuffer(data);
-        if (config && existingBook && prior !== undefined && typeof content === 'string') {
-          const local = JSON.parse(decodeBookJson(prior, true));
-          content = JSON.stringify(mergeBookConfigs(local, JSON.parse(content)));
+        if (config && typeof content === 'string') {
+          // A portable ZIP cannot acknowledge uploads or establish where
+          // this account stopped pulling, even when it has newer progress.
+          const incoming: Partial<BookConfig> = JSON.parse(content);
+          const local: Partial<BookConfig> | undefined =
+            existingBook && prior !== undefined
+              ? JSON.parse(decodeBookJson(prior, true))
+              : undefined;
+          const restored = local ? mergeBookConfigs(local, incoming) : incoming;
+          restored.privateNoteReceipts = local?.privateNoteReceipts;
+          restored.lastSyncedAtNotes = local?.lastSyncedAtNotes;
+          restored.lastPushedAtNotes = local?.lastPushedAtNotes;
+          content = JSON.stringify(restored);
         }
         files.push({ path, content, before: prior });
       }
@@ -479,8 +498,9 @@ export async function saveBackupFile(
     return true;
   } else {
     // Web: build zip in memory then save
-    const zipData = await createBackupZip(appService, onProgress);
-    let filePath: string | undefined;
-    return appService.saveFile(filename, zipData, { filePath, mimeType: 'application/zip' });
+    const check = beginLibraryExport();
+    const zipData = await createBackupZip(appService, onProgress, check);
+    check?.();
+    return appService.saveFile(filename, zipData, { mimeType: 'application/zip' });
   }
 }

@@ -7,7 +7,46 @@ import {
   PENDING_BOOK_REMOVAL_MESSAGE,
 } from './private-beta-policy';
 import { readRemoval } from './removal-journal';
-import { transferOwner } from './transfer-account';
+import { transferLifetime, transferOwner } from './transfer-account';
+import type { RestoredFile } from './private-backup';
+import { type Download, writeDownload } from './download-removal';
+
+// Keep prepared bytes off disk until parsing finishes. Each web import then
+// shares the same compare-and-save transaction as private archive restoration.
+export function preparePrivateImport(fs: FileSystem, overwrite: boolean) {
+  if (!fs.writePrivateImport) return;
+  const publish = fs.writePrivateImport.bind(fs);
+  const owner = transferOwner();
+  const lifetime = transferLifetime();
+  const files: RestoredFile[] = [];
+  function checkAccount() {
+    if (owner !== transferOwner() || lifetime !== transferLifetime()) {
+      throw new Error('The active transfer account changed.');
+    }
+  }
+  return {
+    files,
+    checkAccount,
+    async addBinary(path: string, content: ArrayBuffer) {
+      const before =
+        overwrite && (await fs.exists(path, 'Books'))
+          ? await fs.readFile(path, 'Books', 'binary')
+          : undefined;
+      files.push({ path, content, before });
+    },
+    publish(book: Book, previous: Book | undefined, sampled: string, download: Download) {
+      const check = () => {
+        checkAccount();
+        download?.check();
+        assertPrivateImportAvailable(book.hash, sampled);
+      };
+      return writeDownload(download, () => {
+        check();
+        return publish({ book, previous, files, check });
+      });
+    },
+  };
+}
 
 // A stale tab may still show an active book after device cleanup. Until the
 // full removal settles, a retry can delete the local file again. Check the

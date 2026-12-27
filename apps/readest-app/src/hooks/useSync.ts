@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useEnv } from '@/context/EnvContext';
 import { useSyncContext } from '@/context/SyncContext';
@@ -13,6 +13,7 @@ import { Book, BookConfig, BookDataRecord, BookNote } from '@/types/book';
 import { navigateToLogin } from '@/utils/nav';
 import { useReaderStore } from '@/store/readerStore';
 import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
+import { reviewPrivateNoteReply } from '@/integrations/learningbored/private-note-sync';
 
 const transformsFromDB = {
   books: transformBookFromDB,
@@ -48,6 +49,8 @@ export function useSync(bookKey?: string) {
   const [syncingConfigs, setSyncingConfigs] = useState(false);
   const [syncingNotes, setSyncingNotes] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [noteUploadFailed, setNoteUploadFailed] = useState(false);
+  const retiredNotes = useRef<NonNullable<SyncResult['notes']>>([]);
   const [lastSyncedAtBooks, setLastSyncedAtBooks] = useState<number>(0);
   const [lastSyncedAtConfigs, setLastSyncedAtConfigs] = useState<number>(0);
   const [lastSyncedAtNotes, setLastSyncedAtNotes] = useState<number>(0);
@@ -165,7 +168,23 @@ export function useSync(bookKey?: string) {
 
     try {
       const result = await syncClient.pushChanges(payload);
-      setSyncResult(result);
+      if (payload.notes?.length && getLearningBoredPrivateBetaPolicy().active) {
+        const { receipts, accepted } = reviewPrivateNoteReply(payload.notes, result.notes);
+        if (bookKey && receipts.size) {
+          setConfig(bookKey, {
+            privateNoteReceipts: {
+              ...getConfig(bookKey)?.privateNoteReceipts,
+              ...Object.fromEntries(receipts),
+            },
+          });
+        }
+        retiredNotes.current = accepted.filter((row) => row.deleted_at);
+        setSyncResult({ ...result, notes: accepted });
+        if (receipts.size !== payload.notes.length)
+          throw new Error('Incomplete note acknowledgement');
+      } else {
+        setSyncResult(result);
+      }
       return true;
     } catch {
       setSyncError('Error pushing changes');
@@ -224,7 +243,10 @@ export function useSync(bookKey?: string) {
     async (bookNotes?: BookNote[], bookId?: string, metaHash?: string, op: SyncOp = 'both') => {
       if (!lastSyncedAtInited) return;
       if ((op === 'push' || op === 'both') && bookNotes?.length) {
-        const pushed = await pushChanges({ notes: bookNotes });
+        const privateNotes = getLearningBoredPrivateBetaPolicy().active;
+        const sent = privateNotes ? bookNotes.map((note) => ({ ...note })) : bookNotes;
+        const pushed = await pushChanges({ notes: sent });
+        if (privateNotes) setNoteUploadFailed(!pushed);
         if (pushed && bookId && bookKey) {
           setConfig(bookKey, { lastPushedAtNotes: Date.now() });
         }
@@ -253,7 +275,16 @@ export function useSync(bookKey?: string) {
       const configs = dbBookConfigs?.map((dbBookConfig) =>
         transformsFromDB['configs'](dbBookConfig as unknown as DBBookConfig),
       );
-      const notes = dbBookNotes?.map((dbBookNote) =>
+      // A batched GET can replace the POST result before this effect runs.
+      // Previously retired IDs may already be behind the incremental cursor.
+      let noteRows = dbBookNotes;
+      if (retiredNotes.current.length) {
+        const byId = new Map(dbBookNotes?.map((row) => [row.id, row]));
+        for (const retired of retiredNotes.current) byId.set(retired.id, retired);
+        retiredNotes.current = [];
+        noteRows = [...byId.values()];
+      }
+      const notes = noteRows?.map((dbBookNote) =>
         transformsFromDB['notes'](dbBookNote as unknown as DBBookNote),
       );
       if (books) setSyncedBooks(books);
@@ -264,7 +295,8 @@ export function useSync(bookKey?: string) {
 
   return {
     syncing: syncingBooks || syncingConfigs || syncingNotes,
-    syncError,
+    syncError: noteUploadFailed ? 'Error pushing changes' : syncError,
+    noteUploadFailed,
     syncResult,
     syncedBooks,
     syncedConfigs,

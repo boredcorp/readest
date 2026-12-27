@@ -308,15 +308,16 @@ export default function LearningBoredBoardSurface({
       {showActions && (onOpenProgress || onReport) ? (
         <section className={styles['section']}>
           <div className={styles['buttonGrid']}>
-            <button
-              type='button'
-              className={styles['secondaryButton']}
-              disabled={!onOpenProgress}
-              onClick={() => onOpenProgress?.(board.documentId)}
-            >
-              <BarChart3 aria-hidden='true' />
-              {translate('Progress')}
-            </button>
+            {onOpenProgress && (
+              <button
+                type='button'
+                className={styles['secondaryButton']}
+                onClick={() => onOpenProgress(board.documentId)}
+              >
+                <BarChart3 aria-hidden='true' />
+                {translate('Progress')}
+              </button>
+            )}
             <button
               type='button'
               className={styles['textButton']}

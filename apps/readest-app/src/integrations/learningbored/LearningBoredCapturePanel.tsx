@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useId, useReducer, useRef, useState } from 'react';
-import { Check, Ellipsis, Send, Trash2 } from 'lucide-react';
+import { Ellipsis, Trash2 } from 'lucide-react';
 
 import {
   isLearningBoredTerminalStatus,
@@ -9,7 +9,6 @@ import {
   type LearningBoredBoardKind,
   type LearningBoredBoardResult,
   type LearningBoredClient,
-  type LearningBoredFeedbackCategory,
   type LearningBoredFigureRegenerationIssue,
   type LearningBoredFigureRegenerationSnapshot,
   type LearningBoredGenerationSnapshot,
@@ -20,9 +19,10 @@ import {
 import { startLearningBoredPoller } from './polling';
 import { isLearningBoredPrivateBetaProfile } from './private-beta-policy';
 import type { LearningBoredReaderSession } from './session';
-import LearningBoredComprehensionPrompt from './LearningBoredComprehensionPrompt';
+import LearningBoredBoardWithFeedback from './LearningBoredBoardWithFeedback';
 import {
   type LearningBoredPresentationTheme,
+  type LearningBoredTranslationFunc,
   useLearningBoredPresentationTheme,
   useLearningBoredTranslation,
 } from './presentation/context';
@@ -30,22 +30,49 @@ import LearningBoredWorkSurfaceShell, {
   learningBoredWorkSurfaceStyles,
 } from './work-surface/LearningBoredWorkSurfaceShell';
 import LearningBoredGenerationState from './work-surface/LearningBoredGenerationState';
-import LearningBoredBoardSurface from './work-surface/LearningBoredBoardSurface';
 import {
   isActiveFigureRegeneration,
   LearningBoredFigureReplacementState,
 } from './work-surface/LearningBoredFigureSurface';
 
-const REPORT_CATEGORIES: Array<{ value: LearningBoredFeedbackCategory; label: string }> = [
-  { value: 'factually_wrong', label: 'Something is wrong' },
-  { value: 'not_in_passage', label: 'Not supported by the passage' },
-  { value: 'scaffold_wrong', label: 'The added explanation is wrong' },
-  { value: 'figure_misleading', label: 'A picture is misleading' },
-  { value: 'wrong_board_kind', label: 'This Board shape does not fit' },
-  { value: 'unclear_layout', label: 'The layout is unclear' },
-];
-
 type PanelOperation = 'creating' | 'cancelling' | 'retrying' | 'rerendering';
+
+function chalkRefusal(error: unknown, _: LearningBoredTranslationFunc) {
+  if (!error || typeof error !== 'object' || !('status' in error) || !('code' in error)) return;
+  const details =
+    'details' in error && error.details && typeof error.details === 'object' ? error.details : {};
+  const free = _('Saved Boards and practice are still free.');
+  if (error.status === 409 && error.code === 'insufficient_chalk') {
+    const balance = 'availableChalk' in details ? details.availableChalk : undefined;
+    const required = 'requiredChalk' in details ? details.requiredChalk : undefined;
+    const reason =
+      typeof balance === 'number' &&
+      Number.isSafeInteger(balance) &&
+      balance >= 0 &&
+      typeof required === 'number' &&
+      Number.isSafeInteger(required) &&
+      required > 0
+        ? _('This Board needs {{required}} Chalk. Your balance is {{balance}} Chalk.', {
+            required,
+            balance,
+          })
+        : _('You do not have enough Chalk for this Board. Check your balance in Account.');
+    return `${reason} ${free}`;
+  }
+  if (error.status === 429 && error.code === 'daily_chalk_limit_reached') {
+    const reset =
+      'resetsAt' in details && typeof details.resetsAt === 'string'
+        ? Date.parse(details.resetsAt)
+        : NaN;
+    const reason = Number.isFinite(reset)
+      ? _('You reached the daily Chalk limit. Try again after {{reset}} UTC.', {
+          reset: new Date(reset).toISOString().slice(0, 16).replace('T', ' '),
+        })
+      : _('You reached the daily Chalk limit. Try again after the UTC reset.');
+    return `${reason} ${free}`;
+  }
+  return undefined;
+}
 
 interface PanelMachineState {
   generation: LearningBoredGenerationSnapshot | null;
@@ -387,17 +414,6 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
   const presentationTheme = useLearningBoredPresentationTheme();
   const structuralOnly = isLearningBoredPrivateBetaProfile();
   const [machine, dispatch] = useReducer(panelMachineReducer, session, createInitialMachineState);
-  const [reportBoardId, setReportBoardId] = useState<string | null>(null);
-  const reportOpen = reportBoardId !== null && reportBoardId === machine.board?.id;
-  const [reportCategory, setReportCategory] = useState<LearningBoredFeedbackCategory | ''>(
-    'factually_wrong',
-  );
-  const [reportComment, setReportComment] = useState('');
-  const [reportSelection, setReportSelection] = useState<{
-    id: string;
-    figure?: LearningBoredBoardFigure;
-  } | null>(null);
-  const reportDescriptionId = useId();
   const [themeRefreshRevision, setThemeRefreshRevision] = useState(0);
   const [themeRefreshError, setThemeRefreshError] = useState<string | null>(null);
   const [figureRegenerationDraft, setFigureRegenerationDraft] =
@@ -407,9 +423,6 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
   const [figureRegenerationError, setFigureRegenerationError] = useState<string | null>(null);
   const [figureHydrationError, setFigureHydrationError] = useState<string | null>(null);
   const [figureRegenerationSubmitting, setFigureRegenerationSubmitting] = useState(false);
-  const [feedbackSubmitting, setFeedbackSubmitting] = useState(false);
-  const [feedbackError, setFeedbackError] = useState<string | null>(null);
-  const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
   const [kindRerendering, setKindRerendering] = useState(false);
   const [showScaffold, setShowScaffold] = useState(session.showScaffold);
   const createAttemptRef = useRef<string | null>(null);
@@ -418,10 +431,8 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
   const projectionRequestRef = useRef(0);
   const kindRerenderRequestRef = useRef(0);
   const themeRefreshFailuresRef = useRef({ theme: presentationTheme, count: 0 });
-  const feedbackInFlightRef = useRef<symbol | null>(null);
   const figureReplacementTriggerRef = useRef<HTMLButtonElement | null>(null);
   const figureReplacementFocusReturnPendingRef = useRef(false);
-  const reportCategoryRef = useRef<HTMLSelectElement>(null);
   const latestSessionRef = useRef(session);
   const renderedThemeRef = useRef(presentationTheme);
   const latestPresentationThemeRef = useRef(presentationTheme);
@@ -623,11 +634,13 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
         { signal: controller.signal },
       );
       if (!controller.signal.aborted) await applySnapshot(snapshot, controller.signal);
-    } catch {
+    } catch (error) {
       if (!controller.signal.aborted) {
         dispatch({
           type: 'operation_failed',
-          message: _('LearningBored could not start. Check your connection and try again.'),
+          message:
+            chalkRefusal(error, _) ??
+            _('LearningBored could not start. Check your connection and try again.'),
         });
       }
     } finally {
@@ -792,61 +805,6 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
 
   useEffect(() => () => onSourceSpanLeave?.(), [onSourceSpanLeave]);
 
-  useEffect(() => {
-    if (reportOpen) reportCategoryRef.current?.focus();
-  }, [reportOpen]);
-
-  useEffect(() => {
-    // Node IDs are local to a Board. Retire the draft and any late response together.
-    feedbackInFlightRef.current = null;
-    setFeedbackSubmitting(false);
-    setFeedbackMessage(null);
-    setFeedbackError(null);
-    setReportBoardId(null);
-    setReportComment('');
-    setReportSelection(null);
-    setReportCategory('factually_wrong');
-  }, [machine.board?.id, machine.generation?.id]);
-
-  // Only content and figure entries have canonical Board node IDs.
-  const visibleTargets =
-    machine.board?.outline.filter(
-      (item) =>
-        (item.kind === 'content' || item.kind === 'figure') &&
-        (showScaffold || item.provenance !== 'scaffold'),
-    ) ?? [];
-  // Structural fallbacks retain a figure node for its description. A picture
-  // report needs the actual image from the same visible Board projection.
-  const pictures = new Map<string, LearningBoredBoardFigure>();
-  for (const figure of machine.board?.figures ?? []) {
-    if (figure.failed || !figure.imageUrl || !figure.id) continue;
-    const node = visibleTargets.find((item) => item.id === figure.nodeId);
-    if (node?.kind === 'figure' && !node.figureFailed && node.provenance === figure.provenance) {
-      pictures.set(node.id, figure);
-    }
-  }
-  const pictureReport = reportCategory === 'figure_misleading';
-  const reportTargets = pictureReport
-    ? visibleTargets.filter((item) => pictures.has(item.id))
-    : visibleTargets;
-  // Regeneration can replace the bytes in place without changing the figure ID.
-  const selectedPicture = reportSelection && pictures.get(reportSelection.id);
-  const samePicture =
-    selectedPicture &&
-    selectedPicture.id === reportSelection?.figure?.id &&
-    selectedPicture.imageUrl === reportSelection.figure.imageUrl;
-  const reportTarget = reportTargets.find(
-    (item) => item.id === reportSelection?.id && (!pictureReport || samePicture),
-  );
-  const canSendReport =
-    !!reportCategory && (!!reportTarget || (!pictureReport && !reportSelection));
-  useEffect(() => {
-    if (reportSelection && !reportTarget) setReportSelection(null);
-    // A redraw or hiding Added help must not turn a picture report into a
-    // whole-Board correction or silently target a replacement picture.
-    if (pictureReport && !pictures.size) setReportCategory('');
-  }, [reportSelection, reportTarget, pictureReport, pictures.size]);
-
   const handleCancel = async () => {
     const generationId = machine.generation?.id;
     if (!client || !generationId) return;
@@ -876,10 +834,12 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     try {
       const snapshot = await client.retryGeneration(generationId);
       await applySnapshot(snapshot);
-    } catch {
+    } catch (error) {
       dispatch({
         type: 'operation_failed',
-        message: _('The retry could not be started. Check your connection and try again.'),
+        message:
+          chalkRefusal(error, _) ??
+          _('The retry could not be started. Check your connection and try again.'),
       });
     }
   };
@@ -979,39 +939,6 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     }
   };
 
-  const sendFeedback = async () => {
-    if (!client || !machine.generation?.id || !machine.board || feedbackInFlightRef.current) return;
-    if (!reportCategory || !canSendReport) return;
-    const request = Symbol();
-    feedbackInFlightRef.current = request;
-    setFeedbackSubmitting(true);
-    setFeedbackError(null);
-    setFeedbackMessage(null);
-    try {
-      await client.submitFeedback({
-        generationId: machine.generation.id,
-        boardId: machine.board.id,
-        ...(reportTarget ? { nodeId: reportTarget.id } : {}),
-        ...(pictureReport && selectedPicture ? { figureId: selectedPicture.id } : {}),
-        category: reportCategory,
-        ...(reportComment.trim() ? { comment: reportComment.trim() } : {}),
-      });
-      if (feedbackInFlightRef.current !== request) return;
-      setFeedbackMessage(_('Thanks — your feedback was recorded.'));
-      setReportBoardId(null);
-      setReportComment('');
-      setReportSelection(null);
-    } catch {
-      if (feedbackInFlightRef.current !== request) return;
-      setFeedbackError(_('Your feedback could not be sent. Please try again.'));
-    } finally {
-      if (feedbackInFlightRef.current === request) {
-        feedbackInFlightRef.current = null;
-        setFeedbackSubmitting(false);
-      }
-    }
-  };
-
   if (!isOpen) return null;
 
   const status = machine.generation?.status;
@@ -1091,8 +1018,10 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
 
       {status === 'completed' && machine.board ? (
         <>
-          <LearningBoredBoardSurface
+          <LearningBoredBoardWithFeedback
             key={machine.board.id}
+            client={client}
+            generationId={machine.generation?.id}
             board={machine.board}
             passageText={session.passage?.selectedText}
             selectedKind={selectedKind ?? machine.board.kind}
@@ -1105,13 +1034,6 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
             onReplaceFigure={structuralOnly ? undefined : openFigureRegeneration}
             onStartReview={client ? onStartReview : undefined}
             onOpenProgress={client ? onOpenProgress : undefined}
-            onReport={
-              client
-                ? () => setReportBoardId(reportOpen ? null : (machine.board?.id ?? null))
-                : undefined
-            }
-            reportOpen={reportOpen}
-            reportControlsId='learningbored-report-form'
             figureReplacement={
               <LearningBoredFigureReplacementState
                 draft={figureRegenerationDraft}
@@ -1126,137 +1048,10 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
                 translate={_}
               />
             }
-            comprehension={(onChooseShape) =>
-              client && machine.board ? (
-                <LearningBoredComprehensionPrompt
-                  boardId={machine.board.id}
-                  client={client}
-                  onChooseShape={onChooseShape}
-                />
-              ) : null
-            }
-            reportForm={
-              reportOpen ? (
-                <form
-                  id='learningbored-report-form'
-                  className={learningBoredWorkSurfaceStyles['reportForm']}
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    void sendFeedback();
-                  }}
-                >
-                  <label className={learningBoredWorkSurfaceStyles['field']}>
-                    {_('What needs attention?')}
-                    <select
-                      ref={reportCategoryRef}
-                      disabled={feedbackSubmitting}
-                      className={learningBoredWorkSurfaceStyles['select']}
-                      value={reportCategory}
-                      onChange={(event) =>
-                        setReportCategory(event.target.value as LearningBoredFeedbackCategory)
-                      }
-                    >
-                      {!reportCategory && (
-                        <option value='' disabled>
-                          {_('Choose a reason')}
-                        </option>
-                      )}
-                      {REPORT_CATEGORIES.filter(
-                        (category) => category.value !== 'figure_misleading' || pictures.size > 0,
-                      ).map((category) => (
-                        <option key={category.value} value={category.value}>
-                          {_(category.label)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  {reportTargets?.length ? (
-                    <label className={learningBoredWorkSurfaceStyles['field']}>
-                      {_('Which part of the Board?')}
-                      <select
-                        className={learningBoredWorkSurfaceStyles['select']}
-                        value={reportTarget?.id ?? ''}
-                        disabled={feedbackSubmitting}
-                        aria-describedby={reportTarget ? reportDescriptionId : undefined}
-                        required={pictureReport}
-                        onChange={(event) => {
-                          const id = event.target.value;
-                          setReportSelection(id ? { id, figure: pictures.get(id) } : null);
-                        }}
-                      >
-                        <option value='' disabled={pictureReport}>
-                          {pictureReport ? _('Choose a picture') : _('Whole Board')}
-                        </option>
-                        {reportTargets.map((item, index) => (
-                          <option key={item.id} value={item.id}>
-                            {index + 1}.{' '}
-                            {item.provenance === 'scaffold'
-                              ? _('Added help')
-                              : _('From your passage')}{' '}
-                            — {item.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  ) : null}
-                  {reportTarget ? (
-                    <div
-                      id={reportDescriptionId}
-                      className={learningBoredWorkSurfaceStyles['outlineItem']}
-                      data-provenance={reportTarget.provenance}
-                      aria-live='polite'
-                    >
-                      <strong>{reportTarget.label}</strong>
-                      {reportTarget.provenance === 'scaffold' ? (
-                        <span className={learningBoredWorkSurfaceStyles['scaffoldMarker']}>
-                          {_('Added to help — not from your document')}
-                        </span>
-                      ) : null}
-                      <span className={learningBoredWorkSurfaceStyles['outlineDescription']}>
-                        {reportTarget.description}
-                      </span>
-                    </div>
-                  ) : null}
-                  <label className={learningBoredWorkSurfaceStyles['field']}>
-                    {_('Details (optional)')}
-                    <textarea
-                      className={learningBoredWorkSurfaceStyles['textarea']}
-                      disabled={feedbackSubmitting}
-                      maxLength={4_000}
-                      value={reportComment}
-                      onChange={(event) => setReportComment(event.target.value)}
-                    />
-                  </label>
-                  <button
-                    type='submit'
-                    className={`${learningBoredWorkSurfaceStyles['primaryButton']} ${learningBoredWorkSurfaceStyles['fullWidth']}`}
-                    disabled={feedbackSubmitting || !canSendReport}
-                  >
-                    <Send aria-hidden='true' />
-                    {_('Send report')}
-                  </button>
-                </form>
-              ) : null
-            }
             onSourceSpanEnter={onSourceSpanEnter}
             onSourceSpanLeave={onSourceSpanLeave}
             translate={_}
           />
-
-          {feedbackMessage ? (
-            <p
-              className={`${learningBoredWorkSurfaceStyles['success']} ${learningBoredWorkSurfaceStyles['inlineStatus']}`}
-              role='status'
-            >
-              <Check aria-hidden='true' />
-              {feedbackMessage}
-            </p>
-          ) : null}
-          {feedbackError ? (
-            <p className={learningBoredWorkSurfaceStyles['error']} role='alert'>
-              {feedbackError}
-            </p>
-          ) : null}
           {themeRefreshError ? (
             <p className={learningBoredWorkSurfaceStyles['error']} role='alert'>
               {themeRefreshError}

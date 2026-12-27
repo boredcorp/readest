@@ -1,5 +1,5 @@
 import { getLearningBoredPrivateBetaPolicy } from './private-beta-policy';
-import { requireTransferOwner } from './transfer-account';
+import { requireTransferOwner, transferLifetime, transferOwner } from './transfer-account';
 
 // The web Reader keeps its library, per-book configs and pending edits in module-level
 // stores. Once opened, their owner cannot change during this document's lifetime.
@@ -32,4 +32,26 @@ export function librarySyncOwner() {
   if (retiring || !subject) throw new Error('No active library account.');
   opened = true;
   return requireTransferOwner(subject);
+}
+
+// A signed-out, unowned library can still be exported. A locked learner's
+// database must never look like that library while sign-out is pending.
+export function beginLibraryExport() {
+  if (!getLearningBoredPrivateBetaPolicy().active) return;
+  const owner = subject;
+  const lifetime = transferLifetime();
+  const check = () => {
+    if (
+      retiring ||
+      owner === undefined ||
+      owner !== subject ||
+      lifetime !== transferLifetime() ||
+      owner !== transferOwner()
+    ) {
+      throw new Error('The active library account changed.');
+    }
+  };
+  check();
+  opened = true;
+  return check;
 }

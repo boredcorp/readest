@@ -2,7 +2,6 @@ import { Sha256 } from '@aws-crypto/sha256-js';
 import type { LearningBoredDocumentSummary } from './client';
 import { createAccountGradeOutbox } from './review-grade-outbox';
 import {
-  clearLearningBoredReaderSession,
   getLearningBoredReaderSessionStorageKey,
   getLegacyLearningBoredReaderSessionStorageKey,
   isCurrentStudyCapture,
@@ -22,6 +21,50 @@ function fingerprint(id: string) {
   return Array.from(hash.digestSync(), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
+// Panel state can change during DELETE. Only a new capture replaces its identity.
+// For pre-identity or malformed records compare the exact stored value instead.
+function recoveryIdentity(raw: string | null) {
+  if (raw === null) return null;
+  try {
+    const data: unknown = JSON.parse(raw);
+    if (
+      data &&
+      typeof data === 'object' &&
+      'captureId' in data &&
+      typeof data.captureId === 'string' &&
+      data.captureId
+    ) {
+      return fingerprint(data.captureId);
+    }
+  } catch {
+    // An unreadable record still needs to be removed if unchanged.
+  }
+  return 'legacy-' + fingerprint(raw);
+}
+
+export function reviewStudyRecovery(account: StudyAccount, { readerBookId }: RemovedDocument) {
+  if (!readerBookId) return [];
+  try {
+    return [
+      getLearningBoredReaderSessionStorageKey(readerBookId),
+      getLegacyLearningBoredReaderSessionStorageKey(readerBookId),
+    ].map((key) => ({ key, identity: recoveryIdentity(account.storage.getItem(key)) }));
+  } catch {
+    return null;
+  }
+}
+
+// Use the same scoped match in this window and when a storage event arrives later.
+function removalMatch(account: StudyAccount, signal: string): Parameters<RemovalListener>[0] {
+  const [document, book, removedCapture] = signal.split(':');
+  return (bookId, documentId, captureId) => {
+    if (documentId) return fingerprint(documentId) === document;
+    if (fingerprint(bookId) !== book) return false;
+    if (removedCapture && captureId) return fingerprint(captureId) === removedCapture;
+    return !isCurrentStudyCapture(account.storage, bookId, captureId);
+  };
+}
+
 export function subscribeToStudyDocumentRemoval(account: StudyAccount, listener: RemovalListener) {
   const local = listeners.get(account) ?? new Set<RemovalListener>();
   listeners.set(account, local);
@@ -31,13 +74,7 @@ export function subscribeToStudyDocumentRemoval(account: StudyAccount, listener:
     if (!key || !account.isCurrent()) return;
     if (account.storage.matchesKey?.(key, REMOVAL_SIGNAL)) {
       if (!newValue) return;
-      const [document, book] = newValue.split(':');
-      listener((bookId, documentId, captureId) =>
-        documentId
-          ? fingerprint(documentId) === document
-          : fingerprint(bookId) === book &&
-            !isCurrentStudyCapture(account.storage, bookId, captureId),
-      );
+      listener(removalMatch(account, newValue));
       return;
     }
 
@@ -60,32 +97,37 @@ export function subscribeToStudyDocumentRemoval(account: StudyAccount, listener:
 export async function clearDeletedStudyDocument(
   account: StudyAccount,
   document: RemovedDocument,
+  reviewed = reviewStudyRecovery(account, document),
 ): Promise<boolean> {
   if (!account.isCurrent()) return false;
   const { storage } = account;
   const { readerBookId, id } = document;
-  if (readerBookId) clearLearningBoredReaderSession(readerBookId, account);
+  let cleared = reviewed !== null;
+  for (const { key, identity } of reviewed ?? []) {
+    if (identity === null) continue;
+    try {
+      if (recoveryIdentity(storage.getItem(key)) !== identity) continue;
+      storage.removeItem(key);
+      if (recoveryIdentity(storage.getItem(key)) === identity) cleared = false;
+    } catch {
+      cleared = false;
+    }
+  }
 
   if (!account.isCurrent()) return false;
   const gradeCleanup = createAccountGradeOutbox(storage).clearDocument(id);
+  const removedCapture = reviewed?.[0]?.identity ?? '';
+  const signal = `${fingerprint(id)}:${readerBookId ? fingerprint(readerBookId) : ''}:${removedCapture}`;
+  const matches = removalMatch(account, signal);
   for (const listener of listeners.get(account) ?? []) {
-    listener((bookId, documentId) => (documentId ? documentId === id : bookId === readerBookId));
+    listener(matches);
   }
   try {
     // Account practice also works without a saved capture. Send an ephemeral scoped
     // signal in that case too, without storing content or raw document identifiers.
-    storage.setItem(
-      REMOVAL_SIGNAL,
-      `${fingerprint(id)}:${readerBookId ? fingerprint(readerBookId) : ''}`,
-    );
+    storage.setItem(REMOVAL_SIGNAL, signal);
     storage.removeItem(REMOVAL_SIGNAL);
-    return (
-      (await gradeCleanup).status === 'cleared' &&
-      account.isCurrent() &&
-      (!readerBookId ||
-        (storage.getItem(getLearningBoredReaderSessionStorageKey(readerBookId)) === null &&
-          storage.getItem(getLegacyLearningBoredReaderSessionStorageKey(readerBookId)) === null))
-    );
+    return (await gradeCleanup).status === 'cleared' && account.isCurrent() && cleared;
   } catch {
     return false;
   }

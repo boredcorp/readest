@@ -62,6 +62,8 @@ export interface ImportBookOptions {
   transient?: boolean;
   /** Pre-built lookup index for O(1) dedup during batch imports. */
   lookupIndex?: BookLookupIndex;
+  /** Apply the destination group before publishing the imported book. */
+  group?: Pick<Book, 'groupId' | 'groupName'>;
 }
 
 export interface Book {
@@ -413,6 +415,7 @@ export interface BookConfig {
   lastSyncedAtNotes?: number;
   lastPushedAtConfig?: number;
   lastPushedAtNotes?: number;
+  privateNoteReceipts?: Record<string, string>;
   foliateImportedAt?: number;
 
   // Per-book switch for hardcover exports in reader menu.

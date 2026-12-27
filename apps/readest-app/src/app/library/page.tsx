@@ -98,6 +98,7 @@ import {
   confirmLearningBoredImport,
   getPrivateImportFailure,
   logImportDetails,
+  usesAtomicBookImport,
 } from '@/integrations/learningbored/presentation/import-privacy';
 import {
   getLearningBoredRoutePresentation,
@@ -424,7 +425,11 @@ const LibraryPageContent = ({
         });
       }
       setLibrary(libraryBooks);
-      appService.saveLibraryBooks(libraryBooks);
+      if (
+        !usesAtomicBookImport(appService) ||
+        (!appService.isMobile && !settings.autoImportBooksOnOpen)
+      )
+        await appService.saveLibraryBooks(libraryBooks);
 
       logImportDetails('log', 'Opening books:', bookIds);
       if (bookIds.length > 0) {
@@ -602,6 +607,15 @@ const LibraryPageContent = ({
   const importBooks = async (files: SelectedFile[], groupId?: string) => {
     if (!files.length || !(await confirmLearningBoredImport(appService, _))) return;
     setLoading(true);
+    try {
+      await importConfirmedFiles(files, groupId);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const importConfirmedFiles = async (files: SelectedFile[], groupId?: string) => {
+    const atomicImport = usesAtomicBookImport(appService);
     const { library } = useLibraryStore.getState();
     // Build the lookup index ONCE per import batch so each book lookup is
     // O(1) instead of O(n) over the existing library. importBook also keeps
@@ -616,19 +630,18 @@ const LibraryPageContent = ({
       const file = selectedFile.file || selectedFile.path;
       if (!file) return null;
       try {
-        const book = await appService?.importBook(file, library, { lookupIndex });
-        if (!book) return null;
         const { path, basePath } = selectedFile;
+        let group: Pick<Book, 'groupId' | 'groupName'> | undefined;
         if (groupId) {
-          book.groupId = groupId;
-          book.groupName = getGroupName(groupId);
+          group = { groupId, groupName: getGroupName(groupId) };
         } else if (path && basePath) {
           const rootPath = getDirPath(basePath);
           const groupName = getDirPath(path).replace(rootPath, '').replace(/^\//, '');
-          book.groupName = groupName;
-          book.groupId = getGroupId(groupName);
+          group = { groupName, groupId: getGroupId(groupName) };
         }
 
+        const book = await appService?.importBook(file, library, { lookupIndex, group });
+        if (!book) return null;
         if (user && !book.uploadedAt && settings.autoUpload) {
           transferManager.queueAutoUpload(book, user.id, _);
         }
@@ -650,21 +663,18 @@ const LibraryPageContent = ({
     for (let i = 0; i < files.length; i += concurrency) {
       const batch = files.slice(i, i + concurrency);
       const importedBooks = (await Promise.all(batch.map(processFile))).filter((book) => !!book);
-      // Update store state per batch (so the UI can render imported books
-      // incrementally) but defer disk persistence until the entire batch is
-      // done — saving library.json once per batch of 4 books was the dominant
-      // cost for large imports.
+      // Private web imports already committed each successful file with its row.
+      // Other adapters continue to defer persistence until the last batch.
       await updateBooks(envConfig, importedBooks, { skipSave: true });
     }
 
-    // Persist the full library once after every file in the batch is done.
-    if (successfulImports.length > 0) {
+    if (!atomicImport && successfulImports.length > 0) {
       const finalLibrary = useLibraryStore.getState().library;
       const finalAppService = await envConfig.getAppService();
       await finalAppService.saveLibraryBooks(finalLibrary);
     }
 
-    pushLibrary();
+    if (!atomicImport || successfulImports.length > 0) pushLibrary();
 
     if (privateFailure) {
       eventDispatcher.dispatch('toast', {
@@ -693,8 +703,6 @@ const LibraryPageContent = ({
         type: 'success',
       });
     }
-
-    setLoading(false);
   };
 
   const updateBookTransferProgress = throttle((bookHash: string, progress: ProgressPayload) => {

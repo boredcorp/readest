@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import type { LearningBoredBoardResult, LearningBoredClient } from '../client';
 import type { StudyAccount } from '../study-storage';
-import BoardSurface from '../work-surface/LearningBoredBoardSurface';
+import LearningBoredBoardWithFeedback from '../LearningBoredBoardWithFeedback';
 import WorkSurface, {
   learningBoredWorkSurfaceStyles as styles,
 } from '../work-surface/LearningBoredWorkSurfaceShell';
@@ -16,8 +16,8 @@ type Props = {
   onClose: () => void;
 };
 
-// Saved Boards outlive the browser's capture. Use only document reads and
-// the authorized Board snapshot, without preparing a new generation or grade.
+// Reading, reshaping and checking answer status are free reads. Only a
+// deliberate response or correction may write from this view.
 export default function SavedBoards({ account, client, documentId, onClose }: Props) {
   const _ = useLearningBoredTranslation();
   const theme = useLearningBoredPresentationTheme();
@@ -103,7 +103,9 @@ export default function SavedBoards({ account, client, documentId, onClose }: Pr
           </button>
         </div>
       ) : board ? (
-        <BoardSurface
+        <LearningBoredBoardWithFeedback
+          key={board.id}
+          client={client}
           board={board}
           passageText={board.selectedText}
           selectedKind={kind ?? board.kind}
@@ -115,7 +117,6 @@ export default function SavedBoards({ account, client, documentId, onClose }: Pr
           }}
           showScaffold={help}
           onScaffoldChange={setHelp}
-          showActions={false}
           translate={_}
         />
       ) : !selected && links ? (

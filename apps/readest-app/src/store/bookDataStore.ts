@@ -6,6 +6,10 @@ import { BookDoc } from '@/libs/document';
 import { useLibraryStore } from './libraryStore';
 import { deviceRemoved } from '@/integrations/learningbored/download-removal';
 import { transferOwner } from '@/integrations/learningbored/transfer-account';
+import {
+  PrivateBookConflict,
+  warnPrivateBookConflict,
+} from '@/integrations/learningbored/private-book-config';
 
 export interface BookData {
   /* Persistent data shared with different views of the same book */
@@ -92,8 +96,13 @@ export const useBookDataStore = create<BookDataState>((set, get) => ({
     const owner = transferOwner();
     if (owner !== undefined) {
       const opened = get().booksData[hash]?.book;
-      if (opened && opened.createdAt !== original.createdAt) return;
-      if (original.deletedAt || deviceRemoved(owner ?? undefined, hash)) return;
+      if (
+        (opened && opened.createdAt !== original.createdAt) ||
+        original.deletedAt ||
+        deviceRemoved(owner ?? undefined, hash)
+      ) {
+        return warnPrivateBookConflict();
+      }
     }
     const updatedBook: Book = {
       ...original,
@@ -102,11 +111,39 @@ export const useBookDataStore = create<BookDataState>((set, get) => ({
       downloadedAt:
         owner === undefined ? original.downloadedAt || Date.now() : original.downloadedAt,
     };
-    const newLibrary = [updatedBook, ...library.slice(0, idx), ...library.slice(idx + 1)];
-    setLibrary(newLibrary);
+    // Do not publish a stale private view as the latest progress before the
+    // IndexedDB transaction has checked the actual lifetime on this device.
+    if (owner === undefined)
+      setLibrary([updatedBook, ...library.slice(0, idx), ...library.slice(idx + 1)]);
 
     config.updatedAt = Date.now();
-    await appService.saveBookConfig(updatedBook, config, settings);
+    try {
+      await appService.saveBookConfig(updatedBook, config, settings);
+    } catch (error) {
+      if (error instanceof PrivateBookConflict) return warnPrivateBookConflict();
+      throw error;
+    }
+    if (owner !== undefined) {
+      const current = useLibraryStore.getState();
+      const position = current.hashIndex.get(hash);
+      if (position === undefined || transferOwner() !== owner) return;
+      const latest = current.library[position]!;
+      if (
+        latest.deletedAt ||
+        latest.createdAt !== original.createdAt ||
+        deviceRemoved(owner ?? undefined, hash)
+      )
+        return;
+      setLibrary([
+        {
+          ...latest,
+          progress: updatedBook.progress,
+          updatedAt: Math.max(latest.updatedAt, updatedBook.updatedAt),
+        },
+        ...current.library.slice(0, position),
+        ...current.library.slice(position + 1),
+      ]);
+    }
     await appService.saveLibraryBooks(useLibraryStore.getState().library);
   },
   updateBooknotes: (key: string, booknotes: BookNote[]) => {

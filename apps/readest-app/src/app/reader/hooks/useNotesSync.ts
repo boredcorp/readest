@@ -3,6 +3,8 @@ import { useAuth } from '@/context/AuthContext';
 import { useSync } from '@/hooks/useSync';
 import { getBookLookupMetaHash, matchesSyncedBook } from '@/integrations/learningbored/book';
 import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
+import { notePending, noteRevision } from '@/integrations/learningbored/private-note-sync';
+import { usePrivateNoteDelivery } from '@/integrations/learningbored/usePrivateNoteDelivery';
 import { removeBookNoteOverlays } from '@/app/reader/utils/annotatorUtil';
 import { BookNote, FIXED_LAYOUT_FORMATS } from '@/types/book';
 import { useBookDataStore } from '@/store/bookDataStore';
@@ -14,7 +16,8 @@ import { getIndexFromCfi } from '@/utils/cfi';
 
 export const useNotesSync = (bookKey: string) => {
   const { user } = useAuth();
-  const { syncedNotes, syncNotes, lastSyncedAtNotes } = useSync(bookKey);
+  const { syncedNotes, syncNotes, lastSyncedAtNotes, useSyncInited, noteUploadFailed } =
+    useSync(bookKey);
   const { getConfig, setConfig, getBookData } = useBookDataStore();
   const { getView } = useReaderStore();
 
@@ -130,21 +133,36 @@ export const useNotesSync = (bookKey: string) => {
     if (!config?.location || !book || !user) return {};
 
     const bookNotes = config.booknotes ?? [];
-    const newNotes = bookNotes.filter(
-      (note) =>
-        !note.xpointer0 ||
-        lastSyncedAtNotes < note.updatedAt ||
-        lastSyncedAtNotes < (note.deletedAt ?? 0),
-    );
-    newNotes.forEach((note) => {
-      note.bookHash = book.hash;
-      note.metaHash = book.metaHash;
-    });
+    // Editors can mutate a note in place during conversion or upload. Always
+    // acknowledge the exact snapshot sent, never a later removal or edit.
+    const newNotes = bookNotes
+      .filter((note) =>
+        privateNotes
+          ? notePending(config, note)
+          : !note.xpointer0 ||
+            lastSyncedAtNotes < note.updatedAt ||
+            lastSyncedAtNotes < (note.deletedAt ?? 0),
+      )
+      .map((note) => ({ ...note, bookHash: book.hash, metaHash: book.metaHash }));
     return {
       notes: newNotes,
       lastSyncedAt: lastSyncedAtNotes,
     };
-  }, [user, bookKey, lastSyncedAtNotes, getConfig, getBookData]);
+  }, [user, bookKey, lastSyncedAtNotes, getConfig, getBookData, privateNotes]);
+
+  usePrivateNoteDelivery(
+    bookKey,
+    privateNotes && config?.location && useSyncInited ? user?.id : undefined,
+    config,
+    noteUploadFailed,
+    async (signal) => {
+      const book = getBookData(bookKey)?.book;
+      if (!book) return;
+      const notes = await populateXPointersForPush(getNewNotes().notes ?? []);
+      if (!signal.aborted)
+        await syncNotes(notes, book.hash, getBookLookupMetaHash(book.metaHash), 'both');
+    },
+  );
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const handleAutoSync = useCallback(
@@ -169,7 +187,7 @@ export const useNotesSync = (bookKey: string) => {
   );
 
   useEffect(() => {
-    if (!config?.location || !user) return;
+    if (privateNotes || !config?.location || !user) return;
     handleAutoSync();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config?.booknotes, handleAutoSync]);
@@ -198,11 +216,21 @@ export const useNotesSync = (bookKey: string) => {
       if (!newNotes.length) return;
       // Convert xpointer-only notes (from KOReader) to CFI
       const convertedNotes = await convertXPointersOnPull(newNotes);
-      const oldNotes = getConfig(bookKey)?.booknotes ?? [];
+      const latest = getConfig(bookKey);
+      if (!latest) return;
+      const oldNotes = latest.booknotes ?? [];
+      const receipts = { ...latest.privateNoteReceipts };
       const byId = new Map(oldNotes.map((note) => [note.id, note]));
       const merged = convertedNotes.map((incoming) => {
         const previous = byId.get(incoming.id);
-        const resolved = processNewNote(incoming, previous);
+        // A live remote revision cannot acknowledge or replace unsent work.
+        // A remote deletion still retires that ID, even after a local edit.
+        const pending = privateNotes && previous && notePending(latest, previous);
+        const resolved =
+          pending && !incoming.deletedAt ? previous : processNewNote(incoming, previous);
+        if (privateNotes && (!pending || incoming.deletedAt)) {
+          receipts[incoming.id] = noteRevision(resolved);
+        }
         const note = privateNotes ? resolved : incoming;
         if (privateNotes && note.deletedAt && previous?.cfi && !previous.deletedAt) {
           removeBookNoteOverlays(view, previous);
@@ -219,7 +247,10 @@ export const useNotesSync = (bookKey: string) => {
         ...oldNotes.filter((oldNote) => !convertedNotes.some((n) => n.id === oldNote.id)),
         ...merged,
       ];
-      setConfig(bookKey, { booknotes: mergedNotes });
+      setConfig(bookKey, {
+        booknotes: mergedNotes,
+        ...(privateNotes && { privateNoteReceipts: receipts }),
+      });
     };
     processSyncedNotes();
     // eslint-disable-next-line react-hooks/exhaustive-deps

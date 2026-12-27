@@ -5,6 +5,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { LearningBoredClient, LearningBoredDocumentSummary } from '../client';
 import {
   clearDeletedStudyDocument,
+  reviewStudyRecovery,
   subscribeToStudyDocumentRemoval,
 } from '../study-document-removal';
 import type { StudyAccount } from '../study-storage';
@@ -101,6 +102,7 @@ export default function StudyDocumentManager({ client, account }: Props) {
     if (!selected || busy || !current()) return;
     setBusy(true);
     checking.current = selected.id;
+    const recovery = reviewStudyRecovery(account, selected);
     try {
       const latest = await client.getDocument(selected.id);
       if (!current() || checking.current !== selected.id) return;
@@ -121,7 +123,7 @@ export default function StudyDocumentManager({ client, account }: Props) {
       }
       await client.deleteDocument(selected.id, selected);
       if (!account.isCurrent()) return;
-      const cleared = await clearDeletedStudyDocument(account, selected);
+      const cleared = await clearDeletedStudyDocument(account, selected, recovery);
       if (!current()) return;
       setDocuments((rows) => rows?.filter((row) => row.id !== selected.id) ?? null);
       setMessage(

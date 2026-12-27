@@ -1,6 +1,24 @@
 import type { Book, BookConfig, BookNote } from '@/types/book';
 import { decodeBookJson } from './book-json';
 import { readBooks } from './library-merge';
+import { eventDispatcher } from '@/utils/event';
+import { stubTranslation as _ } from '@/utils/misc';
+
+export class PrivateBookConflict extends Error {
+  constructor() {
+    super('The local book changed.');
+  }
+}
+
+export function warnPrivateBookConflict() {
+  void eventDispatcher.dispatch('toast', {
+    type: 'error',
+    message: _(
+      'This book changed in another tab. Changes here could not be saved. Copy any new notes before you reopen the book.',
+    ),
+    timeout: 10000,
+  });
+}
 
 // A page turn in another tab cannot establish that a note was deliberately recreated.
 // A fresh annotation at the same location has its own ID.
@@ -47,7 +65,9 @@ export function savePrivateBookConfig(
   return new Promise<void>((resolve, reject) => {
     const tx = db.transaction('files', 'readwrite');
     tx.oncomplete = () => resolve();
-    tx.onabort = () => reject(new Error('Could not save book settings.'));
+    let conflict = false;
+    tx.onabort = () =>
+      reject(conflict ? new PrivateBookConflict() : new Error('Could not save book settings.'));
     const store = tx.objectStore('files');
     const main = store.get(library);
     const backup = store.get(library + '.bak');
@@ -56,9 +76,11 @@ export function savePrivateBookConfig(
       try {
         const books = readBooks(main.result) ?? readBooks(backup.result);
         if (!books && (main.result || backup.result)) return tx.abort();
-        // Initial import writes the first config before publishing the library row.
         const current = books?.find((row) => row.hash === book.hash);
-        if (current && (current.deletedAt || current.createdAt !== book.createdAt)) return;
+        if (current && (current.deletedAt || current.createdAt !== book.createdAt)) {
+          conflict = true;
+          return tx.abort();
+        }
         const next: BookConfig = JSON.parse(decodeBookJson(content, true));
         if (config.result) {
           const saved: BookConfig = JSON.parse(decodeBookJson(config.result.content, true));

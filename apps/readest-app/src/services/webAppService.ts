@@ -65,6 +65,33 @@ async function openIndexedDB(path: string): Promise<IDBDatabase> {
   });
 }
 
+async function saveWebLibrary(books: Book[], entry?: PrivateBookRestore, importing = false) {
+  const owner = transferOwner();
+  const { fp } = resolvePath(getLibraryFilename(), 'Books');
+  const db = await openIndexedDB(fp);
+  try {
+    await savePrivateLibrary(
+      db,
+      fp,
+      books,
+      // Only a deliberate import replaces this device copy. Keep other removals in force.
+      (hash) =>
+        !(importing && hash === entry?.book.hash) && deviceRemoved(owner ?? undefined, hash),
+      entry &&
+        ((store, stored) =>
+          stagePrivateBook(
+            store,
+            stored,
+            entry,
+            (path) => resolvePath(path, 'Books').fp,
+            importing,
+          )),
+    );
+  } finally {
+    db.close();
+  }
+}
+
 const indexedDBFileSystem: FileSystem = {
   resolvePath,
   async getPrefix(base: BaseDir) {
@@ -160,6 +187,9 @@ const indexedDBFileSystem: FileSystem = {
     } finally {
       db.close();
     }
+  },
+  async writePrivateImport(entry) {
+    return saveWebLibrary([entry.book], entry, true);
   },
   async writeFile(path, base, content, signal) {
     const { fp } = this.resolvePath(path, base);
@@ -338,30 +368,11 @@ export class WebAppService extends BaseAppService {
 
   override async saveLibraryBooks(books: Book[]) {
     if (!getLearningBoredPrivateBetaPolicy().active) return super.saveLibraryBooks(books);
-    return this.saveWebLibrary(books);
+    return saveWebLibrary(books);
   }
 
   async restorePrivateBook(restore: PrivateBookRestore) {
-    return this.saveWebLibrary([restore.book], restore);
-  }
-
-  private async saveWebLibrary(books: Book[], restore?: PrivateBookRestore) {
-    const owner = transferOwner();
-    const { fp } = this.resolvePath(getLibraryFilename(), 'Books');
-    const db = await openIndexedDB(fp);
-    try {
-      await savePrivateLibrary(
-        db,
-        fp,
-        books,
-        (hash) => deviceRemoved(owner ?? undefined, hash),
-        restore &&
-          ((store, stored) =>
-            stagePrivateBook(store, stored, restore, (path) => this.resolvePath(path, 'Books').fp)),
-      );
-    } finally {
-      db.close();
-    }
+    return saveWebLibrary([restore.book], restore);
   }
 
   override async init() {

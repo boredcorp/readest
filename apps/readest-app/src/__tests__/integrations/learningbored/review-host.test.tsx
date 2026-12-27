@@ -131,6 +131,7 @@ import type { LearningBoredClient } from '@/integrations/learningbored/client';
 import LearningBoredPanelHost from '@/integrations/learningbored/LearningBoredPanelHost';
 import {
   clearDeletedStudyDocument,
+  reviewStudyRecovery,
   subscribeToStudyDocumentRemoval,
 } from '@/integrations/learningbored/study-document-removal';
 import {
@@ -234,7 +235,7 @@ describe('LearningBored review host', () => {
 
   it('drops the original panel on delayed deletion even when another capture already exists', () => {
     const { storage } = privateHost();
-    capture('Removed lesson');
+    capture('Previously removed lesson');
     const scopedKey = localStorage.key(0)!;
     const key = getLearningBoredReaderSessionStorageKey('book-1');
     const replacement = JSON.stringify({
@@ -247,8 +248,50 @@ describe('LearningBored review host', () => {
     act(() => {
       window.dispatchEvent(new StorageEvent('storage', { key: scopedKey, newValue: null }));
     });
-    expect(screen.queryByText('Removed lesson')).toBeNull();
+    expect(screen.queryByText('Previously removed lesson')).toBeNull();
     expect(storage.getItem(key)).toBe(replacement);
+  });
+
+  it('matches only the reviewed capture in local and delayed cross-tab notifications', async () => {
+    const { account, storage } = privateHost();
+    const doc = { id: 'document-fictional', readerBookId: 'book-1' };
+    const key = getLearningBoredReaderSessionStorageKey('book-1');
+    capture();
+    const prior = JSON.parse(storage.getItem(key)!).captureId;
+    const review = reviewStudyRecovery(account, doc);
+    capture();
+    const replacement = storage.getItem(key)!;
+    const next = JSON.parse(replacement).captureId;
+    expect(next).not.toBe(prior);
+    const set = vi.spyOn(storage, 'setItem');
+    const results: boolean[][] = [];
+    const unsubscribe = subscribeToStudyDocumentRemoval(account, (matches) => {
+      results.push([
+        matches('book-1', undefined, prior),
+        matches('book-1', undefined, next),
+        matches('book-1', doc.id),
+      ]);
+    });
+    await act(async () => {
+      await clearDeletedStudyDocument(account, doc, review);
+    });
+    const [signalKey, signal] = set.mock.calls.find(([key]) => key.includes('document-removed'))!;
+    expect(signal).not.toContain(prior);
+    storage.setItem(signalKey, signal);
+    const scoped = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)).find(
+      (key) => key && storage.matchesKey?.(key, signalKey),
+    );
+    storage.removeItem(signalKey);
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: scoped, newValue: signal }));
+    });
+    unsubscribe();
+    expect(results).toEqual([
+      [true, false, true],
+      [true, false, true],
+    ]);
+    expect(storage.getItem(key)).toBe(replacement);
+    expect(screen.getByText(passage().selectedText)).toBeTruthy();
   });
 
   it('keeps independent Account practice open when only a local capture was cleared', () => {
@@ -387,7 +430,11 @@ describe('LearningBored review host', () => {
     act(() => publishLearningBoredCapture({ bookKey: 'book-key', passage: passage() }));
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
 
-    const replacement = { ...passage(), selectedText: 'Second', surroundingContext: 'Second' };
+    const replacement = {
+      ...passage(),
+      selectedText: 'Second selected passage.',
+      surroundingContext: 'Second selected passage.',
+    };
     act(() => publishLearningBoredCapture({ bookKey: 'book-key', passage: replacement }));
     await act(async () => {
       retry.resolve({ generationId: 'generation-from-first-passage' });
@@ -468,11 +515,11 @@ describe('LearningBored review host', () => {
       act(() =>
         publishLearningBoredCapture({
           bookKey: 'book-key',
-          passage: passage('book-1', 'A new selection.'),
+          passage: passage('book-1', 'An entirely new selection.'),
         }),
       );
       expect(screen.getByText('New capture')).toBeTruthy();
-      expect(screen.getByText('A new selection.')).toBeTruthy();
+      expect(screen.getByText('An entirely new selection.')).toBeTruthy();
       expect(screen.queryByText('document-fictional')).toBeNull();
     },
   );
@@ -482,17 +529,17 @@ describe('LearningBored review host', () => {
     act(() =>
       publishLearningBoredCapture({
         bookKey: 'other-key',
-        passage: passage('book-2', 'Another book.'),
+        passage: passage('book-2', 'Another selected book.'),
       }),
     );
-    expect(screen.getByText('Another book.')).toBeTruthy();
+    expect(screen.getByText('Another selected book.')).toBeTruthy();
     expect(screen.getByText('New capture')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Start review' }));
     expect(screen.getByRole('button', { name: 'Close review' })).toBeTruthy();
     switchTo('book-key');
     expect(screen.getByText(passage().selectedText)).toBeTruthy();
     switchTo('other-key');
-    expect(screen.getByText('Another book.')).toBeTruthy();
+    expect(screen.getByText('Another selected book.')).toBeTruthy();
     expect(screen.getByText('Restored')).toBeTruthy();
   });
 
