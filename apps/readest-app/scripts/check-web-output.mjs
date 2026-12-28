@@ -1,5 +1,6 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { extname, resolve } from 'node:path';
+import ts from 'typescript';
 
 const rootDir = process.cwd();
 
@@ -43,74 +44,22 @@ const countMatches = async (files, pattern) => {
   return count;
 };
 
-const countSyntaxOutsideLiterals = (contents, syntax) => {
+// A quote inside a regex can desynchronize a hand-written JavaScript lexer.
+// Parse only candidate chunks, then inspect regex literals without executing them.
+const countLookbehinds = (literal) => {
+  const end = literal.lastIndexOf('/');
+  const unicodeSets = literal.slice(end + 1).includes('v');
+  let classDepth = 0;
   let count = 0;
-  const states = [{ mode: 'code', templateBraceDepth: null }];
 
-  for (let index = 0; index < contents.length; index += 1) {
-    const current = contents[index];
-    const next = contents[index + 1];
-    const state = states.at(-1);
-
-    if (state.mode === 'line-comment') {
-      if (current === '\n') states.pop();
-      continue;
-    }
-    if (state.mode === 'block-comment') {
-      if (current === '*' && next === '/') {
-        states.pop();
-        index += 1;
-      }
-      continue;
-    }
-    if (state.mode === 'string') {
-      if (current === '\\') {
-        index += 1;
-      } else if (current === state.quote) {
-        states.pop();
-      }
-      continue;
-    }
-    if (state.mode === 'template') {
-      if (current === '\\') {
-        index += 1;
-      } else if (current === '`') {
-        states.pop();
-      } else if (current === '$' && next === '{') {
-        states.push({ mode: 'code', templateBraceDepth: 1 });
-        index += 1;
-      }
-      continue;
-    }
-
-    if (current === '/' && next === '/') {
-      states.push({ mode: 'line-comment' });
-      index += 1;
-      continue;
-    }
-    if (current === '/' && next === '*') {
-      states.push({ mode: 'block-comment' });
-      index += 1;
-      continue;
-    }
-    if (current === "'" || current === '"') {
-      states.push({ mode: 'string', quote: current });
-      continue;
-    }
-    if (current === '`') {
-      states.push({ mode: 'template' });
-      continue;
-    }
-    if (state.templateBraceDepth !== null) {
-      if (current === '{') {
-        state.templateBraceDepth += 1;
-      } else if (current === '}') {
-        state.templateBraceDepth -= 1;
-        if (state.templateBraceDepth === 0) states.pop();
-        continue;
-      }
-    }
-    if (syntax.some((token) => contents.startsWith(token, index))) {
+  for (let i = 1; i < end; i += 1) {
+    if (literal[i] === '\\') {
+      i += 1;
+    } else if (literal[i] === '[' && (!classDepth || unicodeSets)) {
+      classDepth += 1;
+    } else if (literal[i] === ']' && classDepth) {
+      classDepth -= 1;
+    } else if (!classDepth && (literal.startsWith('(?<=', i) || literal.startsWith('(?<!', i))) {
       count += 1;
     }
   }
@@ -118,11 +67,31 @@ const countSyntaxOutsideLiterals = (contents, syntax) => {
   return count;
 };
 
-const countSyntaxMatches = async (files, syntax) => {
+const countSyntaxMatches = async (files, candidates, countNode) => {
   let count = 0;
   for (const file of files) {
     const contents = await readFile(file, 'utf8');
-    count += countSyntaxOutsideLiterals(contents, syntax);
+    if (!candidates.some((token) => contents.includes(token))) continue;
+
+    const source = ts.createSourceFile(
+      file,
+      contents,
+      ts.ScriptTarget.Latest,
+      false,
+      ts.ScriptKind.JS,
+    );
+    if (source.parseDiagnostics.length) {
+      const problem = source.parseDiagnostics[0];
+      throw new Error(
+        `Cannot parse ${file} at ${problem.start}: ${ts.flattenDiagnosticMessageText(problem.messageText, '\n')}`,
+      );
+    }
+
+    const visit = (node) => {
+      count += countNode(node);
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
   }
   return count;
 };
@@ -150,7 +119,9 @@ const checks = {
       new Set(['.js', '.mjs']),
     );
     assertFilesFound(files, 'built JavaScript');
-    const count = await countSyntaxMatches(files, ['?.']);
+    const count = await countSyntaxMatches(files, ['?.'], (node) =>
+      ts.isOptionalChain(node) && node.questionDotToken ? 1 : 0,
+    );
     return {
       count,
       passMessage: 'No optional chaining found in web output.',
@@ -163,7 +134,9 @@ const checks = {
       new Set(['.js', '.mjs']),
     );
     assertFilesFound(files, 'built JavaScript');
-    const count = await countSyntaxMatches(files, ['(?<=', '(?<!']);
+    const count = await countSyntaxMatches(files, ['(?<=', '(?<!'], (node) =>
+      ts.isRegularExpressionLiteral(node) ? countLookbehinds(node.text) : 0,
+    );
     return {
       count,
       passMessage: 'No lookbehind regular expressions found in web output.',
