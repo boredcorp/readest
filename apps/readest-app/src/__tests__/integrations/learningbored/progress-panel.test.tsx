@@ -327,6 +327,59 @@ describe('LearningBored progress panel', () => {
     expect(onStartReview).toHaveBeenCalledWith(DOCUMENT.id, 'concept-lapsed');
   });
 
+  it.each([401, 403, 404])(
+    'retires progress and practice actions after denied Board access (%s)',
+    async (status) => {
+      const client = createClient();
+      render(
+        <LearningBoredProgressPanel
+          client={client}
+          documentId={DOCUMENT.id}
+          initialSelectedConceptId='concept-lapsed'
+          onClose={vi.fn()}
+          onStartReview={vi.fn()}
+        />,
+      );
+      const open = await screen.findByRole('button', { name: 'Open Board' });
+      expect(screen.getByRole('button', { name: 'Review this concept' })).toBeTruthy();
+      const denied = { status, code: status === 404 ? 'not_found' : 'forbidden' };
+      vi.mocked(client.getBoard).mockRejectedValueOnce(denied);
+      vi.mocked(client.getDocument).mockRejectedValueOnce(denied);
+      vi.mocked(client.getDocumentMastery).mockRejectedValueOnce(denied);
+      fireEvent.click(open);
+      await screen.findByText('That Board could not be opened. Please try again.');
+      fireEvent.click(screen.getByRole('button', { name: 'Back to progress' }));
+      expect(screen.queryByText('Fictional signal path')).toBeNull();
+      expect(screen.queryByText(DOCUMENT.title)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Review this concept' })).toBeNull();
+      await screen.findByText('Your progress could not be loaded. Please try again.');
+      expect(client.getDocument).toHaveBeenCalledTimes(2);
+      expect(client.getDocumentMastery).toHaveBeenCalledTimes(2);
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(await screen.findByText('Fictional signal path')).toBeTruthy();
+    },
+  );
+
+  it.each([503, 404])('keeps progress on a transient Board read failure (%s)', async (status) => {
+    const client = createClient();
+    vi.mocked(client.getBoard).mockRejectedValueOnce({ status, code: 'http_error' });
+    render(
+      <LearningBoredProgressPanel
+        client={client}
+        documentId={DOCUMENT.id}
+        initialSelectedConceptId='concept-lapsed'
+        onClose={vi.fn()}
+        onStartReview={vi.fn()}
+      />,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Board' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    await screen.findByRole('heading', { name: 'Fictional signal Board' });
+    fireEvent.click(screen.getByRole('button', { name: 'Back to progress' }));
+    expect(screen.getByText('Fictional signal path')).toBeTruthy();
+    expect(client.getDocumentMastery).toHaveBeenCalledTimes(1);
+  });
+
   it('does not advertise a nonexistent action for a legacy concept without due items or Boards', () => {
     render(
       <LearningBoredConceptList

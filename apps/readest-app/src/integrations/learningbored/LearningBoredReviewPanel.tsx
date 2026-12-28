@@ -25,6 +25,7 @@ import {
   type LearningBoredReviewGradeOutboxWriteResult,
 } from './review-grade-outbox';
 import { StudyAccountContext } from './study-storage';
+import { isMissingStudyTarget } from './study-access';
 import { subscribeToStudyDocumentRemoval } from './study-document-removal';
 import {
   formatLearningBoredCopy,
@@ -47,6 +48,8 @@ type GradeRecovery = 'persist' | 'retry' | 'reload' | null;
 type GradeSubmissionMode = 'initial' | 'retry-storage' | 'reconcile';
 // The outbox is shared by the learner. Only a request from this review can advance its count.
 type GradeOrigin = 'current' | 'previous' | 'blocking-unsent';
+const REVIEW_PAGE_SIZE = 20;
+const MAX_QUEUE_LIMIT = 100;
 
 export interface LearningBoredReviewPanelProps {
   client: LearningBoredClient;
@@ -98,6 +101,7 @@ interface LearningBoredReviewScreenBase {
 
 export type LearningBoredReviewScreen =
   | ({ kind: 'loading' } & LearningBoredReviewScreenBase)
+  | ({ kind: 'retired' } & LearningBoredReviewScreenBase)
   | ({ kind: 'load-error'; message: string } & LearningBoredReviewScreenBase)
   | ({
       kind: 'start';
@@ -190,14 +194,12 @@ function createReviewRequestId(): string {
   return `reader-review-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-function isDefinitiveGradeFailure(error: unknown): boolean {
+function reviewRejection(error: unknown): 'removed' | 'invalid' | null {
   // A session challenge or a proxy error cannot settle the original request.
+  if (isMissingStudyTarget(error)) return 'removed';
   if (!error || typeof error !== 'object' || !('status' in error) || !('code' in error))
-    return false;
-  return (
-    (error.status === 400 && error.code === 'invalid_request') ||
-    (error.status === 404 && error.code === 'not_found')
-  );
+    return null;
+  return error.status === 400 && error.code === 'invalid_request' ? 'invalid' : null;
 }
 
 const REVIEW_STATE_LABELS: Record<LearningBoredReviewVisualState, string> = {
@@ -285,6 +287,12 @@ export function LearningBoredReviewPresentation({
         <LoaderCircle className={styles['spinner']} aria-hidden='true' />
         <p className={styles['description']}>{translate('Loading your review queue…')}</p>
       </div>
+    );
+  } else if (screen.kind === 'retired') {
+    content = (
+      <section className={styles['centerState']}>
+        <ReviewRecoveryNotice recovery={screen.recovery} actions={actions} translate={translate} />
+      </section>
     );
   } else if (screen.kind === 'load-error') {
     content = (
@@ -657,6 +665,7 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
   translateRef.current = _;
   const pendingActionRef = useRef<PendingAction>(null);
   const reviewSignal = useRef<AbortSignal | null>(null);
+  const excludedQuestions = useRef(new Set<string>());
   const gradeOrigin = useRef<GradeOrigin>('previous');
   const shownAtRef = useRef(Date.now());
   const questionRef = useRef<HTMLHeadingElement>(null);
@@ -738,23 +747,38 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
       try {
         const result = await client.getNextReviewItems(
           {
-            limit: 20,
+            // A failed report may leave every disputed item at the front of the queue.
+            limit: Math.min(MAX_QUEUE_LIMIT, REVIEW_PAGE_SIZE + excludedQuestions.current.size),
             ...(documentId ? { documentId } : {}),
             ...(conceptId ? { conceptId } : {}),
           },
           { signal },
         );
         if (signal?.aborted) return;
-        setItems(result.items);
-        setQueue(result.queue);
-        const potentialCount = result.queue.dueNow + result.queue.newAvailable;
-        setContinuationExhausted(result.items.length === 0 && potentialCount > 0);
+        const summary = { ...result.queue };
+        const available = result.items.filter((item) => {
+          if (!excludedQuestions.current.has(item.recallItem.id)) return true;
+          // Subtract only exclusions still present in this response. The API
+          // already discounts successfully suppressed items from its totals.
+          if (item.reviewState.state === 'new' && item.reviewState.dueAt === null) {
+            summary.newAvailable = Math.max(0, summary.newAvailable - 1);
+          } else {
+            summary.dueNow = Math.max(0, summary.dueNow - 1);
+            summary.dueToday = Math.max(0, summary.dueToday - 1);
+          }
+          return false;
+        });
+        const page = available.slice(0, REVIEW_PAGE_SIZE);
+        setItems(page);
+        setQueue(summary);
+        const potentialCount = summary.dueNow + summary.newAvailable;
+        setContinuationExhausted(page.length === 0 && potentialCount > 0);
         if (options.resetProgress) {
           setReviewedCount(0);
           setRemovedCount(0);
-          setSessionPlannedCount(Math.max(result.items.length, potentialCount));
+          setSessionPlannedCount(Math.max(page.length, potentialCount));
         } else {
-          setSessionPlannedCount((count) => Math.max(count, result.items.length));
+          setSessionPlannedCount((count) => Math.max(count, page.length));
         }
       } catch {
         // A queue failure is independent of any pending grade recovery.
@@ -785,6 +809,22 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
     setGradeRecovery(null);
   }, []);
 
+  const retireQuestion = useCallback((recallItemId: string) => {
+    // The entire document may have been deleted. Discard its cached page
+    // before waiting for storage or allowing another keyboard action.
+    excludedQuestions.current.add(recallItemId);
+    setItems([]);
+    setAnswer(null);
+    setSelectedOptionId(null);
+    setStatusMessage('');
+    setGradeRecovery('reload');
+    setError(
+      translateRef.current(
+        'This question is no longer available. Reload the queue before continuing.',
+      ),
+    );
+  }, []);
+
   const reveal = useCallback(async () => {
     if (!current || answer || pendingGradeRef.current || !startAction('reveal')) return;
     const recallItemId = current.recallItem.id;
@@ -796,12 +836,13 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
       }
       setAnswer(revealed.answer);
       setStatusMessage(_('Answer revealed. Choose a grade from 1 to 4.'));
-    } catch {
-      setError(_('The answer could not be revealed. Please try again.'));
+    } catch (error) {
+      if (isMissingStudyTarget(error)) retireQuestion(recallItemId);
+      else setError(_('The answer could not be revealed. Please try again.'));
     } finally {
       finishAction();
     }
-  }, [_, answer, client, current, finishAction, startAction]);
+  }, [_, answer, client, current, finishAction, retireQuestion, startAction]);
 
   const submitGrade = useCallback(
     async (entry: LearningBoredReviewGradeOutboxEntry, mode: GradeSubmissionMode) => {
@@ -893,7 +934,11 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
       } catch (gradeError) {
         if (!gradeIsCurrent(entry, signal)) return;
         if (gradeError instanceof Error && gradeError.name === 'AbortError') return;
-        if (isDefinitiveGradeFailure(gradeError)) {
+        const rejection = reviewRejection(gradeError);
+        if (rejection) {
+          const removed =
+            rejection === 'removed' && current?.recallItem.id === entry.request.recallItemId;
+          if (removed) retireQuestion(entry.request.recallItemId);
           const cleared = await outboxStore.clear(entry.request.clientRequestId);
           if (!gradeIsCurrent(entry, signal)) return;
           if (cleared.status === 'conflict') return holdConflictingGrade(cleared.entry, keepAnswer);
@@ -904,6 +949,7 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
               return;
             }
           }
+          if (removed) return;
           setGradeRecovery('reload');
           setError(
             _(
@@ -936,6 +982,7 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
       queue?.dueNow,
       queue?.newAvailable,
       releasePendingGrade,
+      retireQuestion,
       startAction,
     ],
   );
@@ -1010,6 +1057,7 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
         return;
       }
       const recallItemId = current.recallItem.id;
+      excludedQuestions.current.add(recallItemId);
       const wasNew = current.reviewState.state === 'new' && current.reviewState.dueAt === null;
       const dueNowAfter = Math.max(0, (queue?.dueNow ?? 0) - (wasNew ? 0 : 1));
       const newAvailableAfter = Math.max(0, (queue?.newAvailable ?? 0) - (wasNew ? 1 : 0));
@@ -1266,7 +1314,7 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
         } catch (gradeError) {
           if (gradeError instanceof Error && gradeError.name === 'AbortError') return;
           if (!gradeIsCurrent(entry, controller.signal)) return;
-          if (isDefinitiveGradeFailure(gradeError)) {
+          if (reviewRejection(gradeError)) {
             const cleared = await outboxStore.clear(entry.request.clientRequestId);
             if (!gradeIsCurrent(entry, controller.signal)) return;
             if (cleared.status === 'conflict') {
@@ -1352,6 +1400,8 @@ const LearningBoredReviewPanel: React.FC<LearningBoredReviewPanelProps> = ({
       message: _('Your review queue could not be loaded. Please try again.'),
       recovery,
     };
+  } else if (started && !current && gradeRecovery === 'reload') {
+    screen = { kind: 'retired', recovery };
   } else if (!started && items.length === 0) {
     screen = {
       kind: 'summary',

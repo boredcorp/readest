@@ -386,6 +386,37 @@ describe('Return to practice from Account', () => {
     },
   );
 
+  it.each(['open', 'reshape'])(
+    'rechecks saved links after a deleted Board rejects %s without showing cached concepts',
+    async (action) => {
+      const account = studyAccount(0);
+      const [open] = await viewSavedBoards();
+      const missing = () => Response.json({ error: 'not_found' }, { status: 404 });
+      if (action === 'open') {
+        account.transport.mockResolvedValueOnce(missing());
+        fireEvent.click(open!);
+      } else {
+        fireEvent.click(open!);
+        await screen.findByRole('button', { name: 'Yes, I understand it' });
+        account.transport.mockResolvedValueOnce(missing());
+        fireEvent.change(screen.getByRole('combobox', { name: 'Board shape' }), {
+          target: { value: 'process_flow' },
+        });
+      }
+      await screen.findByRole('alert');
+      account.transport.mockResolvedValueOnce(missing());
+      fireEvent.click(screen.getByRole('button', { name: 'Back to Boards' }));
+      expect(screen.queryAllByRole('button', { name: /^Open Board/ })).toHaveLength(0);
+      await screen.findByRole('alert');
+      expect(screen.queryByText(/Pollen|Fruit/)).toBeNull();
+      expect(
+        account.transport.mock.calls.filter(([url]) => String(url).endsWith('/mastery')),
+      ).toHaveLength(2);
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(await screen.findAllByRole('button', { name: /^Open Board/ })).toHaveLength(2);
+    },
+  );
+
   it.each(['clarity', 'correction', 'access'] as const)(
     'clears the saved Board and unsent draft when %s confirms loss of access',
     async (action) => {

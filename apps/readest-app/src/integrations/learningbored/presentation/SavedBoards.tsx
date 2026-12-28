@@ -47,9 +47,10 @@ export default function SavedBoards({ account, client, documentId, onClose }: Pr
   const [failed, setFailed] = useState(false);
   const board = confirmed?.board;
   const displayedKind = failed ? confirmed?.kind : (request.kind ?? confirmed?.kind);
+  const showingLinks = !selected && links !== null;
 
   useEffect(() => {
-    if (!account.isCurrent() || (!selected && links)) return;
+    if (!account.isCurrent() || showingLinks) return;
     const controller = new AbortController();
     const current = () => !controller.signal.aborted && account.isCurrent();
     const options = { signal: controller.signal };
@@ -81,13 +82,17 @@ export default function SavedBoards({ account, client, documentId, onClose }: Pr
     };
     void load().catch((error: unknown) => {
       if (current()) {
-        if (!request.kind || !isTransientReadFailure(error)) setConfirmed(null);
+        const transient = isTransientReadFailure(error);
+        if (!request.kind || !transient) setConfirmed(null);
+        // Back must recheck mastery before exposing private concept names again.
+        // Changing the cached links alone must never retry the rejected Board.
+        if (!transient) setLinks(null);
         setReshaping(false);
         setFailed(true);
       }
     });
     return () => controller.abort();
-  }, [account, client, documentId, links, selected, request]);
+  }, [account, client, documentId, showingLinks, selected, request]);
 
   if (!account.isCurrent()) return null;
 

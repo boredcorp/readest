@@ -1248,11 +1248,99 @@ describe('LearningBored review panel', () => {
     ]);
   });
 
-  it('reloads the queue instead of retrying a definitive grade rejection forever', async () => {
+  it.each(['reveal', 'grade'])(
+    'retires the entire visible question when %s confirms it was removed',
+    async (operation) => {
+      const item = dueItem('recall-one', 'Which fictional component moves?');
+      const fresh = dueItem('recall-two', 'A different question?');
+      const client = createClient([fresh]);
+      vi.mocked(client.getNextReviewItems).mockResolvedValueOnce(reviewQueue([item]));
+      const removed = { status: 404, code: 'not_found' };
+      if (operation === 'reveal') vi.mocked(client.revealReviewItem).mockRejectedValueOnce(removed);
+      else vi.mocked(client.submitReviewGrade).mockRejectedValueOnce(removed);
+      render(<LearningBoredReviewPanel client={client} onClose={vi.fn()} />);
+      await beginReview();
+      fireEvent.click(screen.getByText('The inner fictional rotor.'));
+      fireEvent.keyDown(window, { key: ' ', code: 'Space' });
+      if (operation === 'grade') {
+        await screen.findByText(revealedAnswer().anchor.sourceText);
+        await waitForGradesReady();
+        fireEvent.keyDown(window, { key: '3', code: 'Digit3' });
+      }
+
+      const reload = await screen.findByRole('button', { name: 'Reload review' });
+      expect(screen.queryByText(item.recallItem.stem)).toBeNull();
+      expect(screen.queryByText(/The inner fictional rotor/)).toBeNull();
+      expect(screen.queryByText(revealedAnswer().anchor.sourceText)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Bad choice' })).toBeNull();
+      expect(screen.queryByRole('button', { name: /Good, next review/ })).toBeNull();
+      expect(screen.queryByRole('button', { name: /Retry grade|Reveal answer/ })).toBeNull();
+      expect(localStorage).toHaveLength(0);
+      fireEvent.keyDown(window, { key: ' ', code: 'Space' });
+      fireEvent.keyDown(window, { key: '4', code: 'Digit4' });
+      expect(client.revealReviewItem).toHaveBeenCalledTimes(1);
+      expect(client.submitReviewGrade).toHaveBeenCalledTimes(operation === 'grade' ? 1 : 0);
+      fireEvent.click(reload);
+      await beginReview();
+      expect(screen.getByText(fresh.recallItem.stem)).toBeTruthy();
+      expect(screen.queryByText(/your choice/)).toBeNull();
+      expect(client.getNextReviewItems).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('hides a removed private question even while the grade lock prevents cleanup', async () => {
+    const isCurrent = () => true;
+    const storage = createStudyStorage('current', isCurrent);
+    const account = { revision: 1, storage, isCurrent };
+    const request = vi.fn(async (_key: string, operation: () => unknown) => operation());
+    vi.stubGlobal('navigator', { locks: { request } });
     const item = dueItem('recall-one', 'Which fictional component moves?');
-    const definitiveError = Object.assign(new Error('The item was removed.'), {
-      status: 404,
-      code: 'not_found',
+    const client = createClient([item]);
+    vi.mocked(client.submitReviewGrade).mockImplementationOnce(async () => {
+      request.mockRejectedValueOnce(new Error('Lock unavailable'));
+      throw Object.assign(new Error('Removed'), { status: 404, code: 'not_found' });
+    });
+    render(
+      <StudyAccountContext.Provider value={account}>
+        <LearningBoredReviewPanel client={client} onClose={vi.fn()} />
+      </StudyAccountContext.Provider>,
+    );
+    await beginReview();
+    fireEvent.keyDown(window, { key: ' ', code: 'Space' });
+    await screen.findByText(revealedAnswer().anchor.sourceText);
+    await waitForGradesReady();
+    fireEvent.keyDown(window, { key: '3', code: 'Digit3' });
+    const reload = await screen.findByRole('button', { name: 'Reload review' });
+    await waitFor(() => expect((reload as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByText(item.recallItem.stem)).toBeNull();
+    expect(screen.queryByText(revealedAnswer().anchor.sourceText)).toBeNull();
+    expect((await createAccountGradeOutbox(storage).read()).status).toBe('available');
+    fireEvent.click(reload);
+    // A cached copy of the removed item cannot be restored by a queue refresh.
+    await screen.findByText('No validated questions are due');
+    expect((await createAccountGradeOutbox(storage).read()).status).toBe('empty');
+    expect(client.submitReviewGrade).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(item.recallItem.stem)).toBeNull();
+  });
+
+  it('permits a reveal retry after a generic proxy 404', async () => {
+    const item = dueItem('recall-one', 'Which fictional component moves?');
+    const client = createClient([item]);
+    vi.mocked(client.revealReviewItem).mockRejectedValueOnce({ status: 404, code: 'http_error' });
+    render(<LearningBoredReviewPanel client={client} onClose={vi.fn()} />);
+    await beginReview();
+    fireEvent.keyDown(window, { key: ' ', code: 'Space' });
+    await screen.findByText(/answer could not be revealed/);
+    expect(screen.getByText(item.recallItem.stem)).toBeTruthy();
+    fireEvent.keyDown(window, { key: ' ', code: 'Space' });
+    expect(await screen.findByText(revealedAnswer().anchor.sourceText)).toBeTruthy();
+  });
+
+  it('reloads the queue instead of retrying a stale grade rejection forever', async () => {
+    const item = dueItem('recall-one', 'Which fictional component moves?');
+    const definitiveError = Object.assign(new Error('The item has advanced.'), {
+      status: 400,
+      code: 'invalid_request',
     });
     const submitReviewGrade = vi
       .fn<LearningBoredClient['submitReviewGrade']>()
@@ -1336,6 +1424,40 @@ describe('LearningBored review panel', () => {
     );
     expect(client.revealReviewItem).not.toHaveBeenCalled();
   });
+
+  it('excludes disputed questions on continuation even when the reports never reached the API', async () => {
+    const page = Array.from({ length: 20 }, (_, i) =>
+      dueItem(`disputed-${i}`, `Disputed question ${i}?`, 'short_answer'),
+    );
+    const next = dueItem('next', 'Which component is fixed?', 'short_answer');
+    const all = [...page, next];
+    const client = createClient(all, {
+      getNextReviewItems: vi.fn(async ({ limit = 20 } = {}) => ({
+        ...reviewQueue(all),
+        items: all.slice(0, limit),
+      })),
+      submitFeedback: vi.fn().mockRejectedValue(new Error('Offline')),
+    });
+    render(<LearningBoredReviewPanel client={client} onClose={vi.fn()} />);
+    await beginReview();
+    for (const disputed of page) {
+      expect(screen.getByText(disputed.recallItem.stem)).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Ambiguous' }));
+      await screen.findByText(/could not confirm suppression/);
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Continue review — 1 remaining' }));
+    await screen.findByText(next.recallItem.stem);
+    expect(screen.queryByText(/Disputed question/)).toBeNull();
+    expect(screen.getByText('Question 21 of 21')).toBeTruthy();
+    fireEvent.keyDown(window, { key: ' ', code: 'Space' });
+    await waitForGradesReady();
+    fireEvent.keyDown(window, { key: '3', code: 'Digit3' });
+    expect(await screen.findByText('1 reviewed, 20 removed. 0 remain.')).toBeTruthy();
+    expect(client.submitReviewGrade).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ recallItemId: 'next' }),
+    );
+    expect(client.getNextReviewItems).toHaveBeenCalledTimes(2);
+  }, 15_000);
 
   it('announces completion when the final question is suppressed', async () => {
     const item = dueItem('recall-one', 'Which fictional component moves?');

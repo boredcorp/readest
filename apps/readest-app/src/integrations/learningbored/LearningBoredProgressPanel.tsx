@@ -11,6 +11,7 @@ import type {
   LearningBoredReadinessResult,
 } from './client';
 import { LearningBoredConceptList, LearningBoredMasterySummary } from './LearningBoredMastery';
+import { lostStudyAccess } from './study-access';
 import LearningBoredBoardOutline from './work-surface/LearningBoredBoardOutline';
 import type { LearningBoredExamOverlayProps } from './LearningBoredExamOverlay';
 import {
@@ -175,7 +176,12 @@ const LearningBoredProgressPanel: React.FC<LearningBoredProgressPanelProps> = ({
         setBoardDrillIn((current) =>
           current?.boardId === boardId ? { boardId, board, loading: false, error: null } : current,
         );
-      } catch {
+      } catch (error) {
+        if (lostStudyAccess(error)) {
+          // A deleted document can invalidate the whole overview behind the outline.
+          setData(null);
+          setLoadRevision((revision) => revision + 1);
+        }
         setBoardDrillIn((current) =>
           current?.boardId === boardId
             ? {

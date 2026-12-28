@@ -7,6 +7,7 @@ import { uploadPrivateReaderFile } from '@/integrations/learningbored/upload-ses
 import { eventDispatcher } from '@/utils/event';
 import { getStorageStats, listFiles, purgeFiles } from '@/libs/storage';
 import { removalScope, removeLibraryCopy } from '@/integrations/learningbored/cloud-deletion';
+import { removeBothCopies } from '@/integrations/learningbored/library-removal';
 import { buildReaderPermanentStorageKey } from '@/integrations/learningbored/permanent-storage-key';
 import type { Book } from '@/types/book';
 import type { AppService, FileSystem } from '@/types/system';
@@ -188,6 +189,102 @@ describe('private Reader book removal', () => {
     expect(paths()).toEqual(['book.epub', 'cover.png']);
     expect(book.deletedAt).toBeTruthy();
     expect(local.size).toBe(0);
+  });
+
+  it.each(['device marker', 'library save'])(
+    'keeps the reserved removal visible and retryable when the %s fails',
+    async (failure) => {
+      local.add('book.epub');
+      local.add('cover.png');
+      queue.pauseQueue();
+      const save = Storage.prototype.setItem;
+      let full = false;
+      const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+        this: Storage,
+        key,
+        value,
+      ) {
+        if (failure === 'device marker' && key.startsWith('learningbored:device:')) full = true;
+        if (full) throw new DOMException('Full', 'QuotaExceededError');
+        save.call(this, key, value);
+      });
+      try {
+        const result = await removeBothCopies(
+          book,
+          owner,
+          async () => {
+            await removeLibraryCopy({ deleteBook: deleteBook.bind(null, fs) }, book, 'queue');
+            throw new Error('Library unavailable');
+          },
+          (key) => key,
+        );
+        expect(result).toBe(false);
+        expect(local.size).toBe(failure === 'device marker' ? 2 : 0);
+      } finally {
+        write.mockRestore();
+      }
+      const [job] = Object.values(transfers());
+      expect(job).toMatchObject({
+        type: 'delete',
+        status: 'cleanup_pending',
+        removalTarget: { deletedAt: expect.any(Number) },
+        error: expect.stringMatching(/retry/i),
+      });
+      expect(eventDispatcher.dispatch).toHaveBeenCalledWith(
+        'toast',
+        expect.objectContaining({ message: expect.stringMatching(/saved.*transfer queue/i) }),
+      );
+      expect(queue.queueUpload(book, 10, owner)).toBeNull();
+      signIn(other);
+      expect(transfers()).toEqual({});
+      signIn(owner);
+      expect(transfers()[job!.id]?.status).toBe(
+        failure === 'device marker' ? 'pending' : 'cleanup_pending',
+      );
+      expect(send).not.toHaveBeenCalled();
+      send.mockImplementation(async () => deleted());
+      queue.retryTransfer(job!.id);
+      queue.resumeQueue();
+      await vi.waitFor(() => expect(transfers()[job!.id]?.status).toBe('completed'));
+      expect(paths()).toEqual(['book.epub', 'cover.png']);
+      expect(local.size).toBe(0);
+      expect(book.deletedAt).toBeTruthy();
+    },
+  );
+
+  it('shows the removal while saving locally and dispatches it only after that save', async () => {
+    const gate = Promise.withResolvers<void>();
+    send.mockImplementation(async () => deleted());
+    const pending = removeBothCopies(
+      book,
+      owner,
+      () => gate.promise,
+      (key) => key,
+    );
+    const [job] = Object.values(transfers());
+    queue.resumeQueue();
+    expect(send).not.toHaveBeenCalled();
+    gate.resolve();
+    expect(await pending).toBe(true);
+    expect(job?.status).toBe('in_progress');
+    await vi.waitFor(() => expect(transfers()[job!.id]?.status).toBe('completed'));
+    expect(paths()).toEqual(['book.epub', 'cover.png']);
+  });
+
+  it('retires the original removal UI if the account changes during a failed save', async () => {
+    const pending = removeBothCopies(
+      book,
+      owner,
+      async () => {
+        signIn(other);
+        throw new Error('Interrupted');
+      },
+      (key) => key,
+    );
+    expect(await pending).toBe(false);
+    expect(transfers()).toEqual({});
+    expect(eventDispatcher.dispatch).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('recovers a paused removal after a stale tab rewrites its entire queue', async () => {

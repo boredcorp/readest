@@ -273,12 +273,11 @@ export function createLearningBoredReviewGradeOutboxEntry(
   };
 }
 
-export function readLearningBoredReviewGradeOutbox(
-  now = Date.now(),
-  storage: StudyStorage | null = getStorage(),
-): LearningBoredReviewGradeOutboxReadResult {
-  if (!storage) return { status: 'unavailable' };
-
+// Deletion needs document attribution even when a grade is too old to retry.
+function inspectGrade(
+  now: number,
+  storage: StudyStorage,
+): LearningBoredReviewGradeOutboxReadResult | { status: 'invalid' } {
   let raw: string | null;
   try {
     raw = storage.getItem(STORAGE_KEY);
@@ -287,18 +286,27 @@ export function readLearningBoredReviewGradeOutbox(
   }
   if (raw === null) return { status: 'empty' };
 
-  let parsed: unknown;
   try {
-    parsed = JSON.parse(raw) as unknown;
+    const entry = parseEntry(JSON.parse(raw) as unknown, now);
+    return entry ? { status: 'available', entry } : { status: 'invalid' };
   } catch {
-    return removeAndVerify(storage) ? { status: 'empty' } : { status: 'unavailable' };
+    return { status: 'invalid' };
   }
+}
 
-  const entry = parseEntry(parsed, now);
-  if (!entry || entry.expiresAt <= now) {
+export function readLearningBoredReviewGradeOutbox(
+  now = Date.now(),
+  storage: StudyStorage | null = getStorage(),
+): LearningBoredReviewGradeOutboxReadResult {
+  if (!storage) return { status: 'unavailable' };
+  const grade = inspectGrade(now, storage);
+  if (
+    grade.status === 'invalid' ||
+    (grade.status === 'available' && grade.entry.expiresAt <= now)
+  ) {
     return removeAndVerify(storage) ? { status: 'empty' } : { status: 'unavailable' };
   }
-  return { status: 'available', entry };
+  return grade;
 }
 
 export function writeLearningBoredReviewGradeOutbox(
@@ -388,16 +396,12 @@ export function createAccountGradeOutbox(
       withGradeLock(() => clearLearningBoredReviewGradeOutbox(id, Date.now(), storage)),
     clearDocument: (documentId: string) =>
       withGradeLock<LearningBoredReviewGradeOutboxClearResult>(() => {
-        const now = Date.now();
-        // Do not prune an invalid record that cannot be attributed to this document.
-        const grade = readLearningBoredReviewGradeOutbox(now, { ...storage, removeItem: () => {} });
-        if (grade.status === 'unavailable') return grade;
+        const grade = inspectGrade(Date.now(), storage);
+        if (grade.status === 'invalid' || grade.status === 'unavailable') {
+          return { status: 'unavailable' };
+        }
         if (grade.status === 'available' && grade.entry.occurrence.documentId === documentId) {
-          return clearLearningBoredReviewGradeOutbox(
-            grade.entry.request.clientRequestId,
-            now,
-            storage,
-          );
+          return removeAndVerify(storage) ? { status: 'cleared' } : { status: 'unavailable' };
         }
         return { status: 'cleared' };
       }),

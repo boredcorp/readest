@@ -23,6 +23,7 @@ import {
   queueIndexedImports,
 } from '@/integrations/learningbored/import-uploads';
 import { removalScope, removeLibraryCopy } from '@/integrations/learningbored/cloud-deletion';
+import { removeBothCopies } from '@/integrations/learningbored/library-removal';
 import {
   type Download,
   trackDownload,
@@ -842,13 +843,10 @@ const LibraryPageContent = ({
 
       try {
         const scope = removalScope(deleteAction, user?.id);
-        if (scope === 'queue') transferManager.prepareRemoval(book, user?.id, deleteAction);
-        if (deleteAction === 'local' && transferOwner())
-          transferManager.prepareRemoval(book, user?.id, 'local');
-        // Handle local deletion immediately
-        if (deleteAction === 'local' || deleteAction === 'both') {
+        const removeLocal = async (current = () => true) => {
           if (!appService) throw new Error('Library unavailable');
           await removeLibraryCopy(appService, book, scope);
+          if (!current()) return;
           if (deleteAction === 'both') {
             book.deletedAt = Date.now();
             if (scope !== 'ordinary') book.syncedAt = null;
@@ -856,15 +854,19 @@ const LibraryPageContent = ({
             book.coverDownloadedAt = null;
           }
           await updateBook(envConfig, book);
+          if (!current()) return;
           clearBookData(book.hash);
           if (syncBooks) pushLibrary();
-        }
-
-        // Queue cloud deletion
-        if (scope !== 'device' && (deleteAction === 'cloud' || deleteAction === 'both')) {
-          const transferId = transferManager.queueDelete(book, 1, scope === 'ordinary', user?.id);
-          if (!transferId) {
-            throw new Error('Failed to queue cloud deletion');
+        };
+        if (scope === 'queue' && deleteAction === 'both') {
+          if (!(await removeBothCopies(book, user?.id, removeLocal, _))) return false;
+        } else {
+          if (deleteAction === 'local' && transferOwner())
+            transferManager.prepareRemoval(book, user?.id, 'local');
+          if (deleteAction === 'local' || deleteAction === 'both') await removeLocal();
+          if (scope !== 'device' && (deleteAction === 'cloud' || deleteAction === 'both')) {
+            const transferId = transferManager.queueDelete(book, 1, scope === 'ordinary', user?.id);
+            if (!transferId) throw new Error('Failed to queue cloud deletion');
           }
         }
 

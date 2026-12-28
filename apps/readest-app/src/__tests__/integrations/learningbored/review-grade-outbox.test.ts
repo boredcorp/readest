@@ -159,6 +159,54 @@ describe('LearningBored review grade outbox', () => {
     });
   });
 
+  it.each(['document-fictional', 'another-document'])(
+    'checks ownership before cleaning up an expired grade on deletion of %s',
+    async (id) => {
+      installLocks();
+      const isCurrent = () => true;
+      const storage = createStudyStorage('current', isCurrent);
+      const other = createStudyStorage('other', isCurrent);
+      const key = 'learningbored.review-grade-outbox.v1';
+      const created = Date.now() - SEVEN_DAYS_MS;
+      const entry = createLearningBoredReviewGradeOutboxEntry(
+        dueItem(),
+        undefined,
+        request(),
+        created,
+      );
+      for (const owner of [storage, other]) {
+        expect(writeLearningBoredReviewGradeOutbox(entry, created, owner).status).toBe('stored');
+      }
+      const original = storage.getItem(key);
+      expect(original).toBeTruthy();
+      const account = { revision: 1, storage, isCurrent };
+      expect(await clearDeletedStudyDocument(account, { id, readerBookId: null })).toBe(true);
+      expect(storage.getItem(key)).toBe(id === entry.occurrence.documentId ? null : original);
+      expect(other.getItem(key)).toBe(original);
+    },
+  );
+
+  it('preserves unattributable grades and reports unsuccessful removal', async () => {
+    installLocks();
+    const storage = createStudyStorage('current', () => true);
+    const key = 'learningbored.review-grade-outbox.v1';
+    const entry = createLearningBoredReviewGradeOutboxEntry(dueItem(), undefined, request());
+    const outbox = createAccountGradeOutbox(storage);
+    for (const raw of ['{', JSON.stringify({ ...entry, documentScope: 'another-document' })]) {
+      storage.setItem(key, raw);
+      expect(await outbox.clearDocument(entry.occurrence.documentId)).toEqual({
+        status: 'unavailable',
+      });
+      expect(storage.getItem(key)).toBe(raw);
+    }
+    storage.setItem(key, JSON.stringify(entry));
+    const blocked = createAccountGradeOutbox({ ...storage, removeItem: () => {} });
+    expect(await blocked.clearDocument(entry.occurrence.documentId)).toEqual({
+      status: 'unavailable',
+    });
+    expect(storage.getItem(key)).toBe(JSON.stringify(entry));
+  });
+
   it('keeps an unrelated grade and rejects stale or unverifiable cleanup', async () => {
     installLocks();
     const storage = createStudyStorage('current', () => true);
