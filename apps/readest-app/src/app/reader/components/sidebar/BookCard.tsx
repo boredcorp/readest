@@ -21,7 +21,7 @@ const BookCard = ({ book }: { book: Book }) => {
   };
 
   return (
-    <div className='flex h-20 w-full items-center'>
+    <div className='reader-book-card flex h-20 w-full items-center'>
       <div
         ref={bookCoverRef}
         className={clsx(

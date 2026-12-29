@@ -9,7 +9,9 @@ import {
   ImagePlus,
   RefreshCcw,
   Send,
-  Star,
+  Sparkle,
+  BookOpen,
+  Check,
   ThumbsDown,
   ThumbsUp,
   X,
@@ -19,6 +21,8 @@ import { useAuth } from '@/context/AuthContext';
 import { useTranslation } from '@/hooks/useTranslation';
 import type { MarketplaceScenePackSummary } from '@/types/book';
 import { createStoryBoredReaderClient, isStoryBoredReaderEnabled } from './client';
+import StoryBoredSceneComposer from './StoryBoredSceneComposer';
+import atlas from './StoryBoredScene.module.css';
 import { StoryBoredLogoMarkIcon } from './StoryBoredLogo';
 import {
   buildStoryBoredFeedbackPayload,
@@ -48,15 +52,6 @@ import type {
 const ACTIVE_STATUSES = new Set<StoryBoredSceneStatus>(['queued', 'prompting', 'generating']);
 const RETRYABLE_STATUSES = new Set<StoryBoredSceneStatus>(['failed', 'cancelled']);
 const MAX_CONSECUTIVE_IMAGE_REFRESHES = 2;
-
-const STYLE_OPTIONS: Array<{ value: StoryBoredStylePreset; label: string }> = [
-  { value: 'cinematic-literary', label: 'Cinematic literary' },
-  { value: 'watercolor-illustration', label: 'Watercolor illustration' },
-  { value: 'dark-fantasy', label: 'Dark fantasy' },
-  { value: 'soft-storybook', label: 'Soft storybook' },
-  { value: 'realistic-concept-art', label: 'Realistic concept art' },
-  { value: 'monochrome-sketch', label: 'Monochrome sketch' },
-];
 
 const FEEDBACK_CATEGORY_OPTIONS: Array<{ value: StoryBoredFeedbackCategory; label: string }> = [
   { value: 'matched-scene', label: 'Matched scene' },
@@ -130,7 +125,56 @@ function isIncludedSceneImageExpired(expiresAt?: string): boolean {
   return Number.isFinite(expiration) && expiration <= Date.now();
 }
 
-const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
+type PanelClient = Pick<
+  ReturnType<typeof createStoryBoredReaderClient>,
+  | 'createSceneGeneration'
+  | 'getSceneGeneration'
+  | 'listBookSceneGenerations'
+  | 'cancelSceneGeneration'
+  | 'retrySceneGeneration'
+  | 'submitFeedback'
+  | 'getOwnedLibraryScenePack'
+>;
+type PanelConnection =
+  | { mode: 'demo'; client: PanelClient }
+  | {
+      mode: 'account';
+      client: PanelClient;
+      isReady: boolean;
+      userId: string | null;
+      sessionKey: string | null;
+    };
+
+const LOCAL_SAMPLE = Symbol('local sample');
+
+function StoryBoredScenePanel(props: StoryBoredScenePanelProps) {
+  const { isReady, token, user } = useAuth();
+  const client = useMemo(
+    () => createStoryBoredReaderClient(token ? { accessToken: token } : {}),
+    [token],
+  );
+  return (
+    <ScenePanelContent
+      {...props}
+      connection={{
+        mode: 'account',
+        client,
+        isReady,
+        userId: user?.id ?? null,
+        sessionKey: token ?? null,
+      }}
+    />
+  );
+}
+
+export const ScenePanelContent: React.FC<
+  StoryBoredScenePanelProps & {
+    connection: PanelConnection;
+    onNewPreview?: () => void;
+  }
+> = ({
+  connection,
+  onNewPreview,
   isOpen,
   bookId,
   marketplaceLibraryItemId,
@@ -142,8 +186,18 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
   onClose,
 }) => {
   const _ = useTranslation();
-  const { isReady, token, user } = useAuth();
-  const userId = user?.id ?? null;
+  const feedbackId = React.useId();
+  const costId = React.useId();
+  const disclosureId = React.useId();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const resultRef = useRef<HTMLElement>(null);
+  const historyRef = useRef<HTMLHeadingElement>(null);
+  const { client } = connection;
+  const demo = connection.mode === 'demo';
+  const isReady = demo || connection.isReady;
+  // A symbol distinguishes local work from account changes without creating a credential.
+  const sessionKey = demo ? LOCAL_SAMPLE : connection.sessionKey;
+  const userId = demo ? 'local-demo' : connection.userId;
   const [stylePreset, setStylePreset] = useState<StoryBoredStylePreset>('cinematic-literary');
   const [generation, setGeneration] = useState<StoryBoredSceneGeneration | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -167,9 +221,9 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
     Set<string>
   >(() => new Set());
   const [includedSceneImageEpoch, setIncludedSceneImageEpoch] = useState(0);
-  const authEpochRef = useRef({ isReady, token, userId, version: 0 });
+  const authEpochRef = useRef({ isReady, sessionKey, userId, version: 0 });
   const authSessionEpochRef = useRef({
-    hasSession: Boolean(isReady && token && userId),
+    hasSession: Boolean(isReady && sessionKey && userId),
     userId,
     version: 0,
   });
@@ -193,18 +247,18 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
 
   if (
     authEpochRef.current.isReady !== isReady ||
-    authEpochRef.current.token !== token ||
+    authEpochRef.current.sessionKey !== sessionKey ||
     authEpochRef.current.userId !== userId
   ) {
     authEpochRef.current = {
       isReady,
-      token,
+      sessionKey,
       userId,
       version: authEpochRef.current.version + 1,
     };
   }
   const authEpoch = authEpochRef.current.version;
-  const hasAuthSession = Boolean(isReady && token && userId);
+  const hasAuthSession = Boolean(isReady && sessionKey && userId);
   const previousAuthSession = authSessionEpochRef.current;
   if (
     previousAuthSession.userId !== userId ||
@@ -227,7 +281,7 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
     return (
       current.version === epoch &&
       current.isReady &&
-      Boolean(current.token) &&
+      Boolean(current.sessionKey) &&
       Boolean(current.userId)
     );
   }, []);
@@ -236,10 +290,6 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
     return current.version === epoch && current.hasSession && current.userId === ownerUserId;
   }, []);
 
-  const client = useMemo(
-    () => createStoryBoredReaderClient(token ? { accessToken: token } : {}),
-    [token],
-  );
   const passageKey = useMemo(
     () =>
       passage
@@ -290,7 +340,7 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
     (Boolean(passage) && generationPassageKeyRef.current === passageKey);
   const visibleGeneration =
     isReady &&
-    token &&
+    sessionKey &&
     userId &&
     resolvedBookId &&
     generation &&
@@ -320,7 +370,7 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
     if (
       !isOpen ||
       !isReady ||
-      !token ||
+      !sessionKey ||
       !userId ||
       !resolvedBookId ||
       !marketplaceLibraryItemId ||
@@ -383,7 +433,7 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
     marketplaceLibraryItemId,
     marketplaceScenePackId,
     resolvedBookId,
-    token,
+    sessionKey,
     userId,
   ]);
 
@@ -436,7 +486,7 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
       const requestSelectionVersion = historySelectionVersionRef.current;
       const requestReaderIntentEpoch = readerIntentEpoch;
 
-      if (!isReady || !token || !userId || !resolvedBookId) {
+      if (!isReady || !sessionKey || !userId || !resolvedBookId) {
         sceneHistoryRef.current = EMPTY_SCENE_HISTORY;
         setSceneHistory(EMPTY_SCENE_HISTORY);
         setIsHistoryLoading(false);
@@ -552,7 +602,7 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
       passageKey,
       readerIntentEpoch,
       resolvedBookId,
-      token,
+      sessionKey,
       userId,
     ],
   );
@@ -572,7 +622,7 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
     if (
       !isOpen ||
       !isReady ||
-      !token ||
+      !sessionKey ||
       !userId ||
       !resolvedBookId ||
       !marketplaceLibraryItemId ||
@@ -594,7 +644,7 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
     marketplaceLibraryItemId,
     marketplaceScenePackId,
     resolvedBookId,
-    token,
+    sessionKey,
     userId,
   ]);
 
@@ -633,7 +683,7 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
     if (!previousAuth.isReady) return;
 
     const accountChanged = previousAuth.userId !== userId;
-    if (!accountChanged && token) return;
+    if (!accountChanged && sessionKey) return;
 
     rejectedGenerationIdRef.current = generationId ?? null;
     generationOwnerRef.current = null;
@@ -644,9 +694,9 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
     setFeedbackSubmitted(false);
     setFeedbackDraft(DEFAULT_FEEDBACK_DRAFT);
     setError(null);
-    clearStoryBoredSceneSession();
+    if (sessionKey !== LOCAL_SAMPLE) clearStoryBoredSceneSession();
     onGenerationChange?.(null);
-  }, [generationId, isReady, onGenerationChange, token, userId]);
+  }, [generationId, isReady, onGenerationChange, sessionKey, userId]);
 
   useEffect(() => {
     setIsSubmitting(false);
@@ -671,7 +721,7 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
       !isOpen ||
       !isReady ||
       !generationId ||
-      !token ||
+      !sessionKey ||
       !userId ||
       !resolvedBookId ||
       (generation?.id === generationId &&
@@ -702,7 +752,7 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
           generationOwnerRef.current = null;
           generationPassageKeyRef.current = null;
           setGeneration(null);
-          clearStoryBoredSceneSession(generationId);
+          if (sessionKey !== LOCAL_SAMPLE) clearStoryBoredSceneSession(generationId);
           onGenerationChange?.(null);
           return;
         }
@@ -739,16 +789,17 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
     onGenerationChange,
     passage,
     resolvedBookId,
-    token,
+    sessionKey,
     userId,
   ]);
 
   useEffect(() => {
     if (
       !isReady ||
+      sessionKey === LOCAL_SAMPLE ||
       !passage ||
       !generation ||
-      !token ||
+      !sessionKey ||
       !userId ||
       generationOwnerRef.current !== userId
     ) {
@@ -776,13 +827,13 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
     } else {
       clearStoryBoredSceneSession(generation.id);
     }
-  }, [generation, generationId, isReady, passage, passageKey, token, userId]);
+  }, [generation, generationId, isReady, passage, passageKey, sessionKey, userId]);
 
   useEffect(() => {
     if (
       !generation ||
       !isReady ||
-      !token ||
+      !sessionKey ||
       !userId ||
       !resolvedBookId ||
       generationOwnerRef.current !== userId ||
@@ -817,7 +868,7 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
           generationOwnerRef.current = null;
           generationPassageKeyRef.current = null;
           setGeneration(null);
-          clearStoryBoredSceneSession(generation.id);
+          if (sessionKey !== LOCAL_SAMPLE) clearStoryBoredSceneSession(generation.id);
           onGenerationChange?.(null);
           return;
         }
@@ -866,14 +917,29 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
     mergeHistoryGeneration,
     onGenerationChange,
     resolvedBookId,
-    token,
+    sessionKey,
     userId,
   ]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const opener = document.activeElement;
+    headingRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (
+        opener instanceof HTMLElement &&
+        opener.isConnected &&
+        document.activeElement === document.body
+      ) {
+        opener.focus({ preventScroll: true });
+      }
+    };
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
   const handleGenerate = async () => {
-    if (!isReady || !passage || !token || !userId) return;
+    if (!isReady || !passage || !sessionKey || !userId) return;
     const requestAuthSessionEpoch = authSessionEpoch;
     const requestUserId = userId;
     const requestPassageKey = passageKey;
@@ -931,7 +997,7 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
     if (
       !isReady ||
       !generation ||
-      !token ||
+      !sessionKey ||
       !userId ||
       !resolvedBookId ||
       generationOwnerRef.current !== userId ||
@@ -994,7 +1060,7 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
     if (
       !isReady ||
       !generation ||
-      !token ||
+      !sessionKey ||
       !userId ||
       !resolvedBookId ||
       generationOwnerRef.current !== userId ||
@@ -1073,7 +1139,7 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
     if (
       !generation ||
       !isReady ||
-      !token ||
+      !sessionKey ||
       !userId ||
       !resolvedBookId ||
       generationOwnerRef.current !== userId ||
@@ -1113,7 +1179,7 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
   };
 
   const handleSelectHistoryGeneration = async (historyGeneration: StoryBoredSceneGeneration) => {
-    if (!isReady || !token || !userId || !resolvedBookId) return;
+    if (!isReady || !sessionKey || !userId || !resolvedBookId) return;
     const requestVersion = historySelectionVersionRef.current + 1;
     historySelectionVersionRef.current = requestVersion;
     const requestAuthEpoch = authEpoch;
@@ -1155,6 +1221,7 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
       }
       applyScopedGeneration(selectedGeneration, null);
       mergeHistoryGeneration(selectedGeneration);
+      resultRef.current?.focus();
     } catch (historySelectionError) {
       if (
         historySelectionVersionRef.current === requestVersion &&
@@ -1172,7 +1239,7 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
   };
 
   const handleVisibleImageError = async () => {
-    if (!visibleGeneration || !isReady || !token || !userId || !resolvedBookId) return;
+    if (!visibleGeneration || !isReady || !sessionKey || !userId || !resolvedBookId) return;
     const failedImageUrl = visibleGeneration.image?.url;
     if (!failedImageUrl) return;
     const refreshAttemptKey = `${visibleGeneration.id}:${failedImageUrl}`;
@@ -1257,7 +1324,7 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
     historyGeneration: StoryBoredSceneGeneration,
     failedThumbnailUrl: string,
   ) => {
-    if (!isReady || !token || !userId || !resolvedBookId) return;
+    if (!isReady || !sessionKey || !userId || !resolvedBookId) return;
     const refreshAttemptKey = `${historyGeneration.id}:${failedThumbnailUrl}`;
     const refreshCount = thumbnailRefreshCountRef.current.get(historyGeneration.id) ?? 0;
 
@@ -1328,73 +1395,178 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
     );
   };
 
+  const composing = Boolean(passage && !visibleGeneration);
+  // A saved scene can belong to a different passage in this book.
+  const sourcePassage =
+    visibleGeneration && generationPassageKeyRef.current === null ? null : passage;
+
   return (
     <aside
       aria-label={_('StoryBored scene panel')}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) {
+          event.stopPropagation();
+          onClose();
+        }
+      }}
       className={clsx(
-        'bg-base-100 text-base-content border-base-300 fixed z-30 flex flex-col shadow-2xl',
-        'inset-x-0 bottom-0 max-h-[82vh] rounded-t-2xl border-t',
-        'sm:inset-y-0 sm:left-auto sm:right-0 sm:h-full sm:max-h-none sm:w-[min(420px,calc(100vw-2rem))] sm:rounded-none sm:border-l sm:border-t-0',
+        atlas['panel'],
+        'bg-base-100 text-base-content border-base-300 fixed z-30 flex flex-col shadow-xl',
+        'inset-x-0 bottom-0 max-h-[86dvh] rounded-t-2xl border-t',
+        'sm:inset-y-0 sm:left-auto sm:right-0 sm:h-full sm:max-h-none sm:w-[min(420px,calc(100vw-2rem))] sm:rounded-none sm:border-l sm:border-t-0 sm:pt-[env(safe-area-inset-top)]',
       )}
     >
-      <header className='border-base-300 flex min-h-14 items-center justify-between gap-3 border-b px-4'>
-        <div className='flex min-w-0 items-center gap-2.5'>
-          <StoryBoredLogoMarkIcon className='size-8 shrink-0' />
+      <header className='border-base-300 flex min-h-16 items-center justify-between gap-3 border-b px-4'>
+        <div className='flex min-w-0 items-center gap-3'>
+          <StoryBoredLogoMarkIcon size={28} className='shrink-0' />
           <div className='min-w-0'>
-            <h2 className='truncate text-base font-semibold'>{_('StoryBored')}</h2>
-            <p className='text-base-content/60 truncate text-xs'>
-              {_(getStatusLabel(visibleGeneration?.status))}
+            <h2 ref={headingRef} tabIndex={-1} className='truncate font-serif text-xl font-medium'>
+              {demo ? _('StoryBored demo') : _('StoryBored')}
+            </h2>
+            <p className='text-base-content/75 truncate text-xs' role='status'>
+              {demo
+                ? isActive
+                  ? _('Preparing sample…')
+                  : visibleGeneration?.status === 'completed'
+                    ? _('Sample illustration')
+                    : visibleGeneration
+                      ? _(getStatusLabel(visibleGeneration.status))
+                      : _('Choose a style to preview.')
+                : visibleGeneration
+                  ? _(getStatusLabel(visibleGeneration.status))
+                  : composing
+                    ? _('Choose a style and generate a scene.')
+                    : _('Scene history')}
             </p>
           </div>
         </div>
-        <div className='flex items-center gap-1'>
-          <button
-            type='button'
-            className='btn btn-ghost btn-sm h-10 min-h-10 w-10 p-0'
-            aria-label={_('Refresh scene history')}
-            disabled={isHistoryLoading || !resolvedBookId || !token}
-            onClick={() => void loadHistory(true)}
-          >
-            <RefreshCcw className={clsx('size-4', isHistoryLoading && 'animate-spin')} />
-          </button>
-          <button
-            type='button'
-            className='btn btn-ghost btn-sm h-10 min-h-10 w-10 p-0'
-            aria-label={_('Close')}
-            onClick={onClose}
-          >
-            <X className='size-5' />
-          </button>
-        </div>
+        <button
+          type='button'
+          className='btn btn-ghost btn-circle min-h-11 min-w-11'
+          aria-label={_('Close')}
+          onClick={onClose}
+        >
+          <X className='size-5' />
+        </button>
       </header>
 
-      <div className='min-h-0 flex-1 overflow-y-auto'>
+      <div className='min-h-0 flex-1 overflow-y-auto overscroll-contain'>
+        <StoryBoredSceneComposer
+          passage={sourcePassage}
+          generation={visibleGeneration}
+          stylePreset={stylePreset}
+          onStyleChange={setStylePreset}
+          submitting={isSubmitting}
+          demo={demo}
+          disclosureId={disclosureId}
+        />
+        <section
+          ref={resultRef}
+          tabIndex={-1}
+          aria-label={_('Scene')}
+          className={clsx('px-5', (visibleGeneration || error) && 'py-4')}
+        >
+          {visibleGeneration && (
+            <figure className={atlas['illustration']} aria-label={_('Illustration')}>
+              <figcaption className='hidden'>
+                <Sparkle className='size-4' aria-hidden='true' />
+                {_('Illustration')}
+              </figcaption>
+              {!imageUrl || shouldShowVisibleImagePlaceholder ? (
+                <div
+                  aria-busy={isActive}
+                  className={clsx(
+                    'bg-base-200 flex flex-col items-center justify-center gap-3 rounded-xl p-6 text-center',
+                    isActive ? (demo ? 'aspect-[3/2]' : 'aspect-square') : 'min-h-32',
+                  )}
+                >
+                  {isActive ? (
+                    <span
+                      className='loading loading-spinner loading-md motion-reduce:animate-none'
+                      aria-hidden='true'
+                    />
+                  ) : shouldShowVisibleImagePlaceholder ? (
+                    <ImageOff className='text-base-content/60 size-8' />
+                  ) : (
+                    <ImagePlus className='text-base-content/60 size-8' />
+                  )}
+                  <p className='text-base-content/80 text-sm' aria-live='polite'>
+                    {isVisibleImageExpired
+                      ? _('Scene image expired')
+                      : isVisibleImageUnavailable
+                        ? _('Scene image unavailable')
+                        : visibleGeneration.failureReason ||
+                          (isActive
+                            ? _('Keep reading. You can reopen this scene from the book.')
+                            : _(getStatusLabel(visibleGeneration.status)))}
+                  </p>
+                </div>
+              ) : (
+                <img
+                  crossOrigin='anonymous'
+                  src={imageUrl}
+                  alt={demo ? _('Sample illustration') : _('Generated scene')}
+                  className={clsx(
+                    'bg-base-200 w-full rounded-xl object-contain',
+                    demo ? 'aspect-[3/2]' : 'aspect-square',
+                  )}
+                  onLoad={() => handleVisibleImageLoad(visibleGeneration.id)}
+                  onError={() => void handleVisibleImageError()}
+                />
+              )}
+            </figure>
+          )}
+
+          {error && (
+            <p role='alert' className='text-error mt-3 text-sm'>
+              {error}
+            </p>
+          )}
+        </section>
+
         <section
           aria-label={_('Scene history')}
           aria-busy={isHistoryLoading}
-          className='border-base-300 border-b p-4'
+          className={clsx(atlas['history'], 'border-base-300 mt-4 border-t px-5 py-3')}
         >
-          <div className='mb-3 flex items-center justify-between gap-3'>
-            <span className='text-base-content/60 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide'>
+          <div className='mb-2 flex items-center gap-3'>
+            <h3
+              ref={historyRef}
+              tabIndex={-1}
+              className='flex items-center gap-2 font-serif text-lg font-medium'
+            >
               <HistoryIcon className='size-3.5' />
               {_('History')}
-            </span>
+            </h3>
+            <button
+              type='button'
+              className='btn btn-ghost btn-circle ms-auto min-h-11 min-w-11'
+              aria-label={_('Refresh scene history')}
+              disabled={isHistoryLoading || !resolvedBookId || !sessionKey}
+              onClick={() => void loadHistory(true)}
+            >
+              <RefreshCcw
+                className={clsx('size-4', isHistoryLoading && 'motion-safe:animate-spin')}
+              />
+            </button>
             {sceneHistory.completed.length > 0 && (
-              <span className='text-base-content/50 text-xs'>
+              <span className='text-base-content/75 text-xs'>
                 {sceneHistory.completed.length}/20
               </span>
             )}
           </div>
 
           {isHistoryLoading && sceneHistory.items.length === 0 && (
-            <div role='status' className='text-base-content/60 flex items-center gap-2 text-sm'>
+            <div role='status' className='text-base-content/75 flex items-center gap-2 text-sm'>
               <span className='loading loading-spinner loading-xs' aria-hidden='true' />
               {_('Loading saved scenes')}
             </div>
           )}
 
           {!isHistoryLoading && sceneHistory.items.length === 0 && !historyError && (
-            <p className='text-base-content/60 text-sm'>{_('No saved scenes yet')}</p>
+            <p className='text-base-content/75 text-sm'>
+              {demo ? _('Previews stay here while this book is open.') : _('No saved scenes yet')}
+            </p>
           )}
 
           {historyError && (
@@ -1404,7 +1576,7 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
           )}
 
           {sceneHistory.items.length > 0 && (
-            <div className='space-y-2'>
+            <div className='flex snap-x gap-3 overflow-x-auto px-1 pb-2 pt-1'>
               {sceneHistory.items.map((historyGeneration) => {
                 const historyImageUrl =
                   historyGeneration.image?.thumbnailUrl ?? historyGeneration.image?.url;
@@ -1417,7 +1589,7 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
                     key={historyGeneration.id}
                     type='button'
                     className={clsx(
-                      'border-base-300 hover:bg-base-200/70 flex w-full items-center gap-3 rounded-lg border p-2 text-left transition-colors',
+                      'border-base-300 hover:bg-base-200/70 flex w-40 shrink-0 snap-start flex-col gap-2 rounded-xl border p-2 text-start transition-colors',
                       isSelected && 'border-primary bg-primary/10',
                     )}
                     aria-pressed={isSelected}
@@ -1426,7 +1598,7 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
                     aria-label={`${_('Open saved scene')}: ${historyGeneration.selectedTextPreview ?? _(getStatusLabel(historyGeneration.status))}`}
                     onClick={() => void handleSelectHistoryGeneration(historyGeneration)}
                   >
-                    <span className='bg-base-200 flex size-14 shrink-0 items-center justify-center overflow-hidden rounded-md'>
+                    <span className='bg-base-200 flex aspect-video w-full shrink-0 items-center justify-center overflow-hidden rounded-md'>
                       {historyImageUrl && !historyImageExpired && !historyImageUnavailable ? (
                         <img
                           crossOrigin='anonymous'
@@ -1445,11 +1617,11 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
                         <span className='loading loading-spinner loading-sm' aria-hidden='true' />
                       )}
                     </span>
-                    <span className='min-w-0 flex-1'>
-                      <span className='block truncate text-sm font-medium'>
+                    <span className='w-full min-w-0 flex-1'>
+                      <span className='line-clamp-2 text-sm font-medium'>
                         {historyGeneration.selectedTextPreview ?? _('Saved scene')}
                       </span>
-                      <span className='text-base-content/60 mt-0.5 block text-xs'>
+                      <span className='text-base-content/75 mt-0.5 block text-xs'>
                         {historyImageExpired
                           ? _('Expired')
                           : historyImageUnavailable
@@ -1468,36 +1640,36 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
           <section
             aria-label={_('Included scenes')}
             aria-busy={isIncludedScenesLoading}
-            className='border-base-300 border-b p-4'
+            className='border-base-300 mt-4 border-t px-5 py-3'
           >
             <div className='mb-3 flex items-center justify-between gap-3'>
               <div className='min-w-0'>
-                <h3 className='text-base-content/60 text-xs font-semibold uppercase tracking-wide'>
-                  {_('Included scenes')}
-                </h3>
+                <h3 className='font-serif text-lg font-medium'>{_('Included scenes')}</h3>
                 {(includedScenePack?.label ?? marketplaceScenePack.label) && (
-                  <p className='text-base-content/50 mt-1 truncate text-xs'>
+                  <p className='text-base-content/75 mt-1 truncate text-xs'>
                     {includedScenePack?.label ?? marketplaceScenePack.label}
                   </p>
                 )}
               </div>
               <button
                 type='button'
-                className='btn btn-ghost btn-sm h-10 min-h-10 w-10 shrink-0 p-0'
+                className='btn btn-ghost btn-sm h-11 min-h-11 w-11 shrink-0 p-0'
                 aria-label={_('Refresh included scenes')}
-                disabled={isIncludedScenesLoading || !token}
+                disabled={isIncludedScenesLoading || !sessionKey}
                 onClick={() => {
                   includedScenesRefreshAttemptedRef.current.clear();
                   setUnavailableIncludedSceneImageIds(new Set());
                   void loadIncludedScenes();
                 }}
               >
-                <RefreshCcw className={clsx('size-4', isIncludedScenesLoading && 'animate-spin')} />
+                <RefreshCcw
+                  className={clsx('size-4', isIncludedScenesLoading && 'motion-safe:animate-spin')}
+                />
               </button>
             </div>
 
             {isIncludedScenesLoading && !includedScenePack && (
-              <div role='status' className='text-base-content/60 flex items-center gap-2 text-sm'>
+              <div role='status' className='text-base-content/75 flex items-center gap-2 text-sm'>
                 <span className='loading loading-spinner loading-xs' aria-hidden='true' />
                 {_('Loading included scenes')}
               </div>
@@ -1510,13 +1682,13 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
             )}
 
             {!isIncludedScenesLoading && !includedScenesError && !includedScenePack && (
-              <p className='text-base-content/60 text-sm'>
+              <p className='text-base-content/75 text-sm'>
                 {_('Included scenes are no longer available')}
               </p>
             )}
 
             {includedScenePack && includedScenePack.scenes.length === 0 && (
-              <p className='text-base-content/60 text-sm'>{_('No included scenes')}</p>
+              <p className='text-base-content/75 text-sm'>{_('No included scenes')}</p>
             )}
 
             {includedScenePack && includedScenePack.scenes.length > 0 && (
@@ -1549,7 +1721,7 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
                             }
                           />
                         ) : (
-                          <div className='text-base-content/60 flex flex-col items-center gap-2 p-6 text-center text-sm'>
+                          <div className='text-base-content/75 flex flex-col items-center gap-2 p-6 text-center text-sm'>
                             <ImageOff className='text-base-content/40 size-6' />
                             {imageExpired ? _('Scene image expired') : _('Scene image unavailable')}
                           </div>
@@ -1558,7 +1730,7 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
                       <div className='p-3'>
                         <h4 className='text-sm font-semibold'>{sceneTitle}</h4>
                         {(scene.chapter || scene.location) && (
-                          <p className='text-base-content/60 mt-1 text-xs'>
+                          <p className='text-base-content/75 mt-1 text-xs'>
                             {[scene.chapter, scene.location].filter(Boolean).join(' · ')}
                           </p>
                         )}
@@ -1576,100 +1748,15 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
           </section>
         )}
 
-        <section className='border-base-300 border-b p-4'>
-          <div className='mb-3 flex items-center justify-between gap-3'>
-            <span className='text-base-content/60 text-xs font-semibold uppercase tracking-wide'>
-              {_('Passage')}
-            </span>
-            {passage?.bookTitle && (
-              <span className='text-base-content/60 truncate text-xs'>{passage.bookTitle}</span>
-            )}
-          </div>
-          <p className='line-clamp-5 whitespace-pre-wrap text-sm leading-6'>
-            {generationPassageKeyRef.current === null && visibleGeneration?.selectedTextPreview
-              ? visibleGeneration.selectedTextPreview
-              : passage?.selectedText || _('No passage selected')}
-          </p>
-          {passage?.chapter && (
-            <p className='text-base-content/60 mt-3 truncate text-xs'>{passage.chapter}</p>
-          )}
-        </section>
-
-        <section className='border-base-300 border-b p-4'>
-          <label className='text-base-content/60 mb-2 block text-xs font-semibold uppercase tracking-wide'>
-            {_('Style')}
-          </label>
-          <select
-            className='select select-bordered h-11 min-h-11 w-full text-sm'
-            value={stylePreset}
-            disabled={!passage || isActive || isSubmitting}
-            onChange={(event) => setStylePreset(event.target.value as StoryBoredStylePreset)}
-          >
-            {STYLE_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {_(option.label)}
-              </option>
-            ))}
-          </select>
-        </section>
-
-        <section aria-live='polite' className='border-base-300 border-b p-4'>
-          <div className='mb-3 flex items-center justify-between gap-3'>
-            <span className='text-base-content/60 text-xs font-semibold uppercase tracking-wide'>
-              {_('Scene')}
-            </span>
-            <span className='bg-base-200 rounded-full px-2.5 py-1 text-xs'>
-              {_(getStatusLabel(visibleGeneration?.status))}
-            </span>
-          </div>
-
-          {!visibleGeneration && (
-            <div className='border-base-300 text-base-content/60 flex min-h-40 items-center justify-center rounded-md border border-dashed p-6 text-center text-sm'>
-              {_('Choose a style and generate a scene.')}
-            </div>
-          )}
-
-          {visibleGeneration && (!imageUrl || shouldShowVisibleImagePlaceholder) && (
-            <div className='bg-base-200 flex min-h-40 flex-col items-center justify-center gap-3 rounded-md p-6 text-center'>
-              {isActive ? (
-                <span className='loading loading-spinner loading-md' aria-hidden='true' />
-              ) : shouldShowVisibleImagePlaceholder ? (
-                <ImageOff className='text-base-content/50 size-8' />
-              ) : (
-                <ImagePlus className='text-base-content/50 size-8' />
-              )}
-              <p className='text-base-content/70 text-sm'>
-                {isVisibleImageExpired
-                  ? _('Scene image expired')
-                  : isVisibleImageUnavailable
-                    ? _('Scene image unavailable')
-                    : visibleGeneration.failureReason ||
-                      _(getStatusLabel(visibleGeneration.status))}
-              </p>
-            </div>
-          )}
-
-          {imageUrl && !shouldShowVisibleImagePlaceholder && (
-            <img
-              crossOrigin='anonymous'
-              src={imageUrl}
-              alt={_('Generated scene')}
-              className='aspect-square w-full rounded-md object-cover'
-              onLoad={() => handleVisibleImageLoad(visibleGeneration.id)}
-              onError={() => void handleVisibleImageError()}
-            />
-          )}
-
-          {error && <p className='text-error mt-3 text-sm'>{error}</p>}
-        </section>
-
         {visibleGeneration?.status === 'completed' && (
-          <section className='p-4'>
-            <span className='text-base-content/60 mb-3 block text-xs font-semibold uppercase tracking-wide'>
-              {_('Feedback')}
-            </span>
+          <section aria-labelledby={feedbackId} className={clsx(atlas['feedback'], 'px-5 pb-4')}>
+            <h3 id={feedbackId} className='mb-3 block font-serif text-lg font-medium'>
+              {demo ? _('Do you like this style?') : _('Did this match your passage?')}
+            </h3>
             {feedbackSubmitted ? (
-              <p className='text-base-content/70 text-sm'>{_('Feedback saved')}</p>
+              <p className='text-base-content/70 text-sm'>
+                {demo ? _('Demo feedback stays in this tab.') : _('Feedback saved')}
+              </p>
             ) : (
               <div className='space-y-3'>
                 <div className='grid grid-cols-2 gap-2'>
@@ -1680,10 +1767,11 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
                       feedbackDraft.matchedScene === true ? 'btn-primary' : 'btn-outline',
                     )}
                     disabled={isFeedbackSubmitting}
+                    aria-pressed={feedbackDraft.matchedScene === true}
                     onClick={() => handleFeedbackMatch(true)}
                   >
                     <ThumbsUp className='size-4' />
-                    {_('Matched')}
+                    {demo ? _('Yes') : _('Matched')}
                   </button>
                   <button
                     type='button'
@@ -1692,14 +1780,15 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
                       feedbackDraft.matchedScene === false ? 'btn-primary' : 'btn-outline',
                     )}
                     disabled={isFeedbackSubmitting}
+                    aria-pressed={feedbackDraft.matchedScene === false}
                     onClick={() => handleFeedbackMatch(false)}
                   >
                     <ThumbsDown className='size-4' />
-                    {_('Missed')}
+                    {demo ? _('No') : _('Missed')}
                   </button>
                 </div>
                 <label className='block'>
-                  <span className='text-base-content/60 mb-1 block text-xs font-semibold uppercase tracking-wide'>
+                  <span className='text-base-content/80 mb-1 block text-sm font-medium'>
                     {_('Rating')} {feedbackDraft.rating}/5
                   </span>
                   <input
@@ -1718,43 +1807,48 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
                     }
                   />
                 </label>
-                <label className='block'>
-                  <span className='text-base-content/60 mb-1 block text-xs font-semibold uppercase tracking-wide'>
-                    {_('Reason')}
-                  </span>
-                  <select
-                    className='select select-bordered h-11 min-h-11 w-full text-sm'
-                    value={feedbackDraft.category}
-                    disabled={isFeedbackSubmitting}
-                    onChange={(event) =>
-                      setFeedbackDraft((draft) => ({
-                        ...draft,
-                        category: event.target.value as StoryBoredFeedbackDraft['category'],
-                      }))
-                    }
-                  >
-                    <option value=''>{_('Choose reason')}</option>
-                    {FEEDBACK_CATEGORY_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {_(option.label)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className='block'>
-                  <span className='text-base-content/60 mb-1 block text-xs font-semibold uppercase tracking-wide'>
-                    {_('Notes')}
-                  </span>
-                  <textarea
-                    className='textarea textarea-bordered min-h-20 w-full resize-none text-sm'
-                    maxLength={2000}
-                    value={feedbackDraft.comment}
-                    disabled={isFeedbackSubmitting}
-                    onChange={(event) =>
-                      setFeedbackDraft((draft) => ({ ...draft, comment: event.target.value }))
-                    }
-                  />
-                </label>
+                <details className='space-y-3'>
+                  <summary className='cursor-pointer text-sm font-medium'>
+                    {_('Add a reason or notes')}
+                  </summary>
+                  <label className='block'>
+                    <span className='text-base-content/80 mb-1 block text-sm font-medium'>
+                      {_('Reason')}
+                    </span>
+                    <select
+                      className='select select-bordered h-11 min-h-11 w-full text-sm'
+                      value={feedbackDraft.category}
+                      disabled={isFeedbackSubmitting}
+                      onChange={(event) =>
+                        setFeedbackDraft((draft) => ({
+                          ...draft,
+                          category: event.target.value as StoryBoredFeedbackDraft['category'],
+                        }))
+                      }
+                    >
+                      <option value=''>{_('Choose reason')}</option>
+                      {FEEDBACK_CATEGORY_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {_(option.label)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className='block'>
+                    <span className='text-base-content/80 mb-1 block text-sm font-medium'>
+                      {_('Notes')}
+                    </span>
+                    <textarea
+                      className='textarea textarea-bordered min-h-20 w-full resize-none text-sm'
+                      maxLength={2000}
+                      value={feedbackDraft.comment}
+                      disabled={isFeedbackSubmitting}
+                      onChange={(event) =>
+                        setFeedbackDraft((draft) => ({ ...draft, comment: event.target.value }))
+                      }
+                    />
+                  </label>
+                </details>
                 <button
                   type='button'
                   className='btn btn-primary h-11 min-h-11 w-full'
@@ -1770,44 +1864,79 @@ const StoryBoredScenePanel: React.FC<StoryBoredScenePanelProps> = ({
         )}
       </div>
 
-      <footer className='border-base-300 flex gap-2 border-t p-4'>
-        {!visibleGeneration && (
+      <footer className='border-base-300 flex flex-wrap items-center gap-2 border-t px-4 pb-[calc(.75rem+env(safe-area-inset-bottom))] pt-3'>
+        {(composing || canRetry) && (
+          <span
+            id={costId}
+            className='text-base-content/80 flex items-center gap-1.5 px-2 text-sm font-medium'
+          >
+            <Sparkle className='text-warning size-4 fill-current' aria-hidden='true' />
+            {demo ? _('0 Ink') : _('1 Ink')}
+          </span>
+        )}
+        {composing && (
           <button
             type='button'
-            className='btn btn-primary h-11 min-h-11 flex-1'
-            disabled={!passage || !token || isSubmitting || !isStoryBoredReaderEnabled()}
+            className='btn btn-primary min-h-11 flex-1 rounded-xl'
+            disabled={!sessionKey || isSubmitting || !isStoryBoredReaderEnabled()}
+            aria-describedby={`${costId} ${disclosureId}`}
             onClick={handleGenerate}
           >
             <ImagePlus className='size-4' />
-            {isSubmitting ? _('Generating') : _('Generate')}
+            {demo ? _('Preview scene') : isSubmitting ? _('Generating') : _('Generate')}
           </button>
         )}
-        {visibleGeneration && isActive && (
+        {isActive && (
           <button
             type='button'
-            className='btn btn-outline h-11 min-h-11 flex-1'
-            disabled={isSubmitting || !token || generationOwnerRef.current !== userId}
+            className='btn btn-ghost min-h-11 rounded-xl'
+            disabled={isSubmitting || !sessionKey || generationOwnerRef.current !== userId}
             onClick={handleCancel}
           >
             <Ban className='size-4' />
             {_('Cancel')}
           </button>
         )}
-        {visibleGeneration && canRetry && (
+        {canRetry && (
           <button
             type='button'
-            className='btn btn-primary h-11 min-h-11 flex-1'
-            disabled={isSubmitting || !token || generationOwnerRef.current !== userId}
+            className='btn btn-primary min-h-11 flex-1 rounded-xl'
+            aria-describedby={costId}
+            disabled={isSubmitting || !sessionKey || generationOwnerRef.current !== userId}
             onClick={handleRetry}
           >
             <RefreshCcw className='size-4' />
             {_('Retry')}
           </button>
         )}
-        {visibleGeneration?.status === 'completed' && (
-          <button type='button' className='btn btn-ghost h-11 min-h-11 flex-1' disabled>
-            <Star className='size-4' />
+        {demo && visibleGeneration?.status === 'completed' && onNewPreview && (
+          <button
+            type='button'
+            className='btn btn-ghost min-h-11 rounded-xl'
+            onClick={onNewPreview}
+          >
+            <RefreshCcw className='size-4' /> {_('Try another style')}
+          </button>
+        )}
+        {!demo && visibleGeneration?.status === 'completed' && (
+          <button
+            type='button'
+            className='btn btn-ghost min-h-11 rounded-xl'
+            title={_('Show in scene history')}
+            onClick={() => historyRef.current?.focus()}
+          >
+            <Check className='size-4' />
             {_('Saved')}
+          </button>
+        )}
+        {!composing && !canRetry && (
+          <button
+            type='button'
+            className='btn btn-primary min-h-11 flex-1 rounded-xl'
+            onClick={onClose}
+          >
+            <BookOpen className='size-4' />
+            {_('Back to book')}
           </button>
         )}
       </footer>

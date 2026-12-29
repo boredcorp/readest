@@ -64,7 +64,7 @@ const AnnotationPopup: React.FC<AnnotationPopupProps> = ({
           'selection-popup bg-gray-600 text-white',
           notes.length > 0 && 'bg-transparent',
         )}
-        triangleClassName='text-gray-600'
+        triangleClassName={clsx('text-gray-600', notes.length === 0 && 'selection-arrow')}
         onDismiss={onDismiss}
       >
         <div className={clsx('flex h-full gap-4', isVertical ? 'flex-row' : 'flex-col')}>

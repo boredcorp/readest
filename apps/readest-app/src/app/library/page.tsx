@@ -46,6 +46,10 @@ import {
   quarantineStoryBoredMarketplaceLibraryForUser,
   syncStoryBoredMarketplaceLibrary,
 } from '@/integrations/storybored/marketplace';
+import { isStoryBoredReaderEnabled } from '@/integrations/storybored/client';
+import '@/integrations/storybored/library-atlas.css';
+import StoryBoredLibraryMasthead from '@/integrations/storybored/StoryBoredLibraryMasthead';
+import StoryBoredLibraryWelcome from '@/integrations/storybored/StoryBoredLibraryWelcome';
 import { getReaderLoginDecision } from '@/integrations/storybored/session-readiness';
 import {
   tauriHandleClose,
@@ -914,10 +918,30 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
   }
 
   const showBookshelf = libraryLoaded || libraryBooks.length > 0;
+  const hasBooks = libraryBooks.some((book) => !book.deletedAt);
+  const storyBoredLibrary = isWebAppPlatform() && isStoryBoredReaderEnabled();
+  const showMasthead =
+    storyBoredLibrary &&
+    hasBooks &&
+    !isSelectMode &&
+    !searchParams?.get('q') &&
+    !searchParams?.get('group');
+  const showCloud = isWebAppPlatform() && isAuthReady && user;
+  const refreshButton = showCloud && (
+    <button
+      type='button'
+      className='btn btn-sm btn-ghost'
+      disabled={!cloudEnabled || cloudWorking}
+      onClick={() => void refreshCloud()}
+    >
+      {cloudWorking ? _('Updating cloud library…') : _('Refresh cloud library')}
+    </button>
+  );
 
   return (
     <div
       ref={pageRef}
+      data-sb-library={storyBoredLibrary || undefined}
       aria-label={_('Your Library')}
       className={clsx(
         'library-page text-base-content full-height flex select-none flex-col overflow-hidden',
@@ -932,6 +956,7 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
         aria-label={_('Library Header')}
       >
         <LibraryHeader
+          storyBored={storyBoredLibrary}
           isSelectMode={isSelectMode}
           isSelectAll={isSelectAll}
           onImportBooksFromFiles={handleImportBooksFromFiles}
@@ -943,22 +968,27 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
           onSelectAll={handleSelectAll}
           onDeselectAll={handleDeselectAll}
         />
-        {isWebAppPlatform() && isAuthReady && user && (
-          <div className='bg-base-200 flex flex-wrap items-center justify-end gap-2 px-4 py-2'>
-            <button
-              type='button'
-              className='btn btn-sm btn-ghost'
-              disabled={!cloudEnabled || cloudWorking}
-              onClick={() => void refreshCloud()}
-            >
-              {cloudWorking ? _('Updating cloud library…') : _('Refresh cloud library')}
-            </button>
-            {cloudError && (
-              <p role='alert' className='text-error w-full text-sm'>
-                {cloudError}
-              </p>
-            )}
-          </div>
+        {showMasthead ? (
+          <StoryBoredLibraryMasthead
+            books={libraryBooks}
+            lastOpenBooks={settings.lastOpenBooks}
+            app={appService}
+            onOpen={(hash) => setPendingNavigationBookIds([hash])}
+            onImport={handleImportBooksFromFiles}
+          >
+            {refreshButton}
+          </StoryBoredLibraryMasthead>
+        ) : (
+          showCloud && (
+            <div className='bg-base-200 flex items-center justify-end px-4 py-2'>
+              {refreshButton}
+            </div>
+          )
+        )}
+        {showCloud && cloudError && (
+          <p role='alert' className='text-error w-full px-4 pb-2 text-sm'>
+            {cloudError}
+          </p>
         )}
       </div>
       {loading && (
@@ -1007,7 +1037,7 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
         />
       )}
       {showBookshelf &&
-        (libraryBooks.some((book) => !book.deletedAt) ? (
+        (hasBooks ? (
           <div aria-label={_('Your Bookshelf')} className='flex min-h-0 flex-grow flex-col'>
             <div
               ref={containerRef}
@@ -1038,10 +1068,16 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
             </div>
           </div>
         ) : (
-          <div className='hero drop-zone h-screen items-center justify-center'>
+          <div className='drop-zone flex min-h-0 flex-1 overflow-y-auto'>
             <DropIndicator />
-            <div className='hero-content text-neutral-content text-center'>
-              <div className='max-w-md'>
+            {storyBoredLibrary ? (
+              <StoryBoredLibraryWelcome
+                updating={cloudWorking}
+                onImport={handleImportBooksFromFiles}
+                onMarketplace={handleOpenMarketplace}
+              />
+            ) : (
+              <div className='m-auto max-w-md px-4 text-center'>
                 <h1 className='mb-5 text-5xl font-bold'>{_('Your Library')}</h1>
                 <p className='mb-5'>
                   {_(
@@ -1052,7 +1088,7 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
                   {_('Import Books')}
                 </button>
               </div>
-            </div>
+            )}
           </div>
         ))}
       {showDetailsBook && (

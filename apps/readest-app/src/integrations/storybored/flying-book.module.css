@@ -1,0 +1,85 @@
+.book {
+  display: block;
+  width: 100%;
+  height: auto;
+  pointer-events: none;
+  user-select: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .book[data-tone='chestnut'] {
+    --left-phase: -3.1s;
+    --right-phase: -4.5s;
+  }
+
+  /* Keep each set of ink marks attached to its own turning page. */
+  .verso,
+  .ink:last-child {
+    animation: liftLeft 7.6s ease-in-out var(--left-phase, 0s) infinite;
+  }
+
+  .recto,
+  .ink:first-child {
+    animation: liftRight 8.8s ease-in-out var(--right-phase, 0s) infinite;
+  }
+
+  .ink:first-child {
+    animation-name: inkRight;
+  }
+
+  .ink:last-child {
+    animation-name: inkLeft;
+  }
+}
+
+@keyframes liftLeft {
+  0%,
+  100% {
+    d: path('M128 52C120 28 98 17 75 8C73 30 54 62 47 80C77 83 103 104 114 133Z');
+  }
+  42% {
+    d: path('M128 52C111 27 76 16 49 16C44 42 27 72 23 90C61 88 93 105 114 133Z');
+  }
+  72% {
+    d: path('M128 52C125 24 111 13 95 6C97 36 83 56 74 75C95 87 108 104 114 133Z');
+  }
+}
+
+@keyframes liftRight {
+  0%,
+  100% {
+    d: path('M128 52C133 25 150 12 171 3C167 24 179 52 176 69C151 80 128 100 114 133Z');
+  }
+  34% {
+    d: path('M128 52C129 27 138 10 145 1C149 23 148 49 139 68C127 86 118 107 114 133Z');
+  }
+  67% {
+    d: path('M128 52C140 26 173 11 202 7C205 35 218 51 221 73C176 75 132 103 114 133Z');
+  }
+}
+
+@keyframes inkRight {
+  0%,
+  100% {
+    d: path('M135 51Q146 32 160 26M134 56Q145 39 160 33M132 64Q144 45 161 39M131 72Q141 56 154 50');
+  }
+  34% {
+    d: path('M131 51Q135 32 141 26M130 56Q134 39 140 33M129 64Q132 45 139 39M128 72Q131 56 135 50');
+  }
+  67% {
+    d: path('M140 51Q158 32 194 27M139 56Q157 39 197 33M137 64Q156 45 201 39M135 72Q149 56 181 50');
+  }
+}
+
+@keyframes inkLeft {
+  0%,
+  100% {
+    d: path('M82 34Q102 39 114 54M80 40Q99 45 113 60M77 46Q98 52 111 66M75 52Q89 55 96 61');
+  }
+  42% {
+    d: path('M59 37Q93 39 113 54M56 43Q92 45 111 60M54 49Q89 52 110 66M52 55Q76 56 86 61');
+  }
+  72% {
+    d: path('M101 31Q111 36 119 54M100 37Q110 42 118 60M98 43Q110 48 117 66M95 50Q101 54 107 61');
+  }
+}

@@ -61,6 +61,7 @@ const TabNavigation: React.FC<{
           }}
           title={getTabLabel(tab)}
           aria-label={getTabLabel(tab)}
+          aria-pressed={activeTab === tab}
         >
           <div className='m-0 flex h-6 items-center p-0'>
             {tab === 'toc' ? (

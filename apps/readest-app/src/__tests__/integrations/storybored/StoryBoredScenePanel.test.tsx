@@ -147,6 +147,140 @@ describe('StoryBored scene panel auth epoch', () => {
     vi.useRealTimers();
   });
 
+  it('labels the illustration and its feedback separately from the history strip', async () => {
+    const scene: StoryBoredSceneGeneration = {
+      ...generation('visible', 'completed'),
+      selectedTextPreview: passage.selectedText,
+      stylePreset: 'soft-storybook',
+      image: {
+        id: 'illustration',
+        generationId: 'visible',
+        url: 'https://assets.storybored.test/illustration.webp',
+        urlExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+        createdAt: new Date().toISOString(),
+        contentType: 'image/webp',
+        byteSize: 1024,
+      },
+    };
+    clientMocks.createClient.mockReturnValue(
+      readerClient({
+        listBookSceneGenerations: vi.fn().mockResolvedValue([scene]),
+      }),
+    );
+    render(<StoryBoredScenePanel isOpen passage={null} bookId='book-1' onClose={vi.fn()} />);
+
+    const image = await screen.findByRole('img', { name: 'Generated scene' });
+    const illustration = screen.getByRole('figure', { name: 'Illustration' });
+    const history = screen.getByRole('region', { name: 'Scene history' });
+    const feedback = screen.getByRole('region', { name: 'Did this match your passage?' });
+    expect(illustration.contains(image)).toBe(true);
+    expect(history.contains(image)).toBe(false);
+    expect(feedback.contains(screen.getByRole('button', { name: 'Matched' }))).toBe(true);
+    expect(
+      screen.getByRole('button', { name: /Open saved scene/ }).getAttribute('aria-pressed'),
+    ).toBe('true');
+  });
+
+  it('lets a keyboard user enter the panel and return to reading without submitting', async () => {
+    const onClose = vi.fn();
+    const createSceneGeneration = vi.fn();
+    clientMocks.createClient.mockReturnValue(readerClient({ createSceneGeneration }));
+    const readerView = (open: boolean) => (
+      <>
+        <button type='button'>Book</button>
+        <StoryBoredScenePanel isOpen={open} passage={passage} onClose={onClose} />
+      </>
+    );
+    const view = render(readerView(false));
+    const book = screen.getByRole('button', { name: 'Book' });
+    book.focus();
+    view.rerender(readerView(true));
+    await screen.findByText('No saved scenes yet');
+    const heading = screen.getByRole('heading', { name: 'StoryBored' });
+    expect(document.activeElement).toBe(heading);
+    fireEvent.keyDown(heading, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(createSceneGeneration).not.toHaveBeenCalled();
+    view.rerender(readerView(false));
+    expect(document.activeElement).toBe(book);
+  });
+
+  it('puts the selection before history and explains the cost and context before sending', async () => {
+    const selection = { ...passage, chapter: 'Moonrise', surroundingContext: 'Before and after.' };
+    const createSceneGeneration = vi.fn().mockResolvedValue(generation('new', 'queued'));
+    clientMocks.createClient.mockReturnValue(readerClient({ createSceneGeneration }));
+
+    render(<StoryBoredScenePanel isOpen passage={selection} onClose={vi.fn()} />);
+
+    const style = screen.getByRole('combobox', { name: 'Style' });
+    const quote = screen.getByText(selection.selectedText);
+    const history = screen.getByRole('region', { name: 'Scene history' });
+    expect(quote.compareDocumentPosition(style) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(style.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const generate = screen.getByRole('button', { name: 'Generate', description: /1 Ink/ });
+    expect(screen.getByText(/nearby text/i)).toBeTruthy();
+    expect(createSceneGeneration).not.toHaveBeenCalled();
+    fireEvent.change(style, { target: { value: 'soft-storybook' } });
+    fireEvent.click(generate);
+
+    await screen.findByRole('button', { name: 'Cancel' });
+    expect(createSceneGeneration).toHaveBeenCalledExactlyOnceWith({
+      ...selection,
+      stylePreset: 'soft-storybook',
+    });
+    expect(screen.queryByText('1 Ink')).toBeNull();
+  });
+
+  it('keeps the original style and discloses the reservation on retry', async () => {
+    const failed = { ...generation('old', 'failed'), stylePreset: 'dark-fantasy' };
+    const retrySceneGeneration = vi.fn().mockResolvedValue(generation('old', 'queued'));
+    clientMocks.createClient.mockReturnValue(
+      readerClient({ getSceneGeneration: vi.fn().mockResolvedValue(failed), retrySceneGeneration }),
+    );
+    render(<StoryBoredScenePanel isOpen passage={passage} generationId='old' onClose={vi.fn()} />);
+
+    const retry = await screen.findByRole('button', { name: 'Retry', description: /1 Ink/ });
+    expect(screen.queryByRole('combobox', { name: 'Style' })).toBeNull();
+    expect(screen.getByText('Dark fantasy')).toBeTruthy();
+    fireEvent.click(retry);
+    await screen.findByRole('button', { name: 'Cancel' });
+    expect(retrySceneGeneration).toHaveBeenCalledExactlyOnceWith('old');
+  });
+
+  it('never pairs a historical scene with the chapter of a different selection', async () => {
+    const saved = { ...generation('old', 'completed'), selectedTextPreview: 'Earlier that day.' };
+    const onClose = vi.fn();
+    clientMocks.createClient.mockReturnValue(
+      readerClient({ listBookSceneGenerations: vi.fn().mockResolvedValue([saved]) }),
+    );
+    render(
+      <StoryBoredScenePanel
+        isOpen
+        passage={{ ...passage, chapter: 'A different chapter' }}
+        onClose={onClose}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /Open saved scene/ }));
+    const back = await screen.findByRole('button', { name: 'Back to book' });
+    expect(document.activeElement).toBe(screen.getByRole('region', { name: 'Scene' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Saved' }));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'History' }));
+    expect(screen.queryByText('A different chapter')).toBeNull();
+    expect(screen.queryByText(passage.selectedText)).toBeNull();
+    expect(screen.queryByText('1 Ink')).toBeNull();
+    fireEvent.click(back);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers a way back to the book instead of an unusable generator in empty history', async () => {
+    render(<StoryBoredScenePanel isOpen passage={null} bookId='book-1' onClose={vi.fn()} />);
+
+    await screen.findByText('No saved scenes yet');
+    expect(screen.queryByRole('button', { name: 'Generate' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Back to book' })).toBeTruthy();
+  });
+
   it('waits for initial auth resolution before clearing scene state', () => {
     authMocks.current = {
       isReady: false,

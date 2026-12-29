@@ -5,7 +5,9 @@ import { EnvProvider } from '@/context/EnvContext';
 import Providers from '@/components/Providers';
 import { STORYBORED_LOGO_ASSETS } from '@/integrations/storybored/StoryBoredLogo';
 
+import { isStoryBoredReaderEnabled } from '@/integrations/storybored/client';
 import '../styles/globals.css';
+import '@/integrations/storybored/atlas.css';
 
 const url = process.env['NEXT_PUBLIC_SITE_URL'] ?? 'https://storybored.com/';
 const title = 'StoryBored — Never be bored by a story again';
@@ -70,6 +72,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html
       lang='en'
+      data-storybored={
+        process.env['NEXT_PUBLIC_APP_PLATFORM'] === 'web' && isStoryBoredReaderEnabled()
+          ? 'true'
+          : undefined
+      }
       className={process.env['NEXT_PUBLIC_APP_PLATFORM'] === 'tauri' ? 'edge-to-edge' : ''}
     >
       <body>

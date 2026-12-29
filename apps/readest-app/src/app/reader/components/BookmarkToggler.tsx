@@ -115,6 +115,7 @@ const BookmarkToggler: React.FC<BookmarkTogglerProps> = ({ bookKey }) => {
           <MdOutlineBookmarkAdd className='text-base-content' />
         )
       }
+      className={isBookmarked ? 'reader-marked' : undefined}
       onClick={toggleBookmark}
       label={isBookmarked ? _('Remove Bookmark') : _('Add Bookmark')}
     ></Button>

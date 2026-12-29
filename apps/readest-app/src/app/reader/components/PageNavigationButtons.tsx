@@ -82,7 +82,7 @@ const PageNavigationButtons: React.FC<PageNavigationButtonsProps> = ({
 
       <div
         className={clsx(
-          'absolute left-2 -translate-y-1/2',
+          'reader-page-turn absolute left-2 -translate-y-1/2',
           'flex items-center gap-1',
           isPageNavigationButtonsVisible ? 'top-1/2 opacity-100' : 'bottom-2 opacity-0',
           !isPageNavigationButtonsVisible && !appService?.isAndroidApp ? 'pointer-events-none' : '',
@@ -131,7 +131,7 @@ const PageNavigationButtons: React.FC<PageNavigationButtonsProps> = ({
 
       <div
         className={clsx(
-          'absolute right-2 -translate-y-1/2',
+          'reader-page-turn absolute right-2 -translate-y-1/2',
           'flex items-center gap-1',
           isPageNavigationButtonsVisible ? 'top-1/2 opacity-100' : 'bottom-2 opacity-0',
           !isPageNavigationButtonsVisible && !appService?.isAndroidApp ? 'pointer-events-none' : '',
