@@ -44,6 +44,8 @@ import useShortcuts from '@/hooks/useShortcuts';
 import ExportMarkdownDialog from './ExportMarkdownDialog';
 import { StoryBoredLogoMarkIcon } from '@/integrations/storybored/StoryBoredLogo';
 import StoryBoredScenePanel from '@/integrations/storybored/StoryBoredScenePanel';
+import { useSceneDemo } from '@/integrations/storybored/scene-demo';
+import type { DemoControl } from '@/integrations/storybored/demo/SceneDemo';
 import { isStoryBoredReaderEnabled } from '@/integrations/storybored/client';
 import { createStoryBoredPassage, getStoryBoredBookId } from '@/integrations/storybored/passage';
 import {
@@ -51,6 +53,11 @@ import {
   readStoryBoredSceneSession,
 } from '@/integrations/storybored/session';
 import type { StoryBoredPassage, StoryBoredSceneGeneration } from '@/integrations/storybored/types';
+
+const SceneDemo =
+  process.env.NODE_ENV === 'development'
+    ? React.lazy(() => import('@/integrations/storybored/demo/SceneDemo'))
+    : null;
 
 const Annotator: React.FC<{ bookKey: string }> = ({ bookKey }) => {
   const _ = useTranslation();
@@ -129,6 +136,10 @@ const Annotator: React.FC<{ bookKey: string }> = ({ bookKey }) => {
   const visibleStoryBoredHasHistory = isStoryBoredStateOwnedByCurrentUser && storyBoredHasHistory;
   const visibleStoryBoredHistoryDiscoveryFailed =
     isStoryBoredStateOwnedByCurrentUser && storyBoredHistoryDiscoveryFailed;
+  const demoMode = useSceneDemo();
+  const demoControl = useRef<DemoControl>(null);
+  const previewAvailable = demoMode !== 'unavailable' && isStoryBoredAuthReady && !storyBoredUser;
+  const previewEnabled = previewAvailable && demoMode === 'active';
   const canUseStoryBored = Boolean(
     storyBoredReaderEnabled && isStoryBoredAuthReady && storyBoredUserId,
   );
@@ -160,7 +171,8 @@ const Annotator: React.FC<{ bookKey: string }> = ({ bookKey }) => {
   const transPopupHeight = Math.min(265, maxHeight);
   const annotPopupBaseWidth = useResponsiveSize(300);
   const annotPopupButtonSlotWidth = useResponsiveSize(40);
-  const hasStoryBoredPrimaryButton = canUseStoryBored && annotationNotes.length === 0;
+  const hasStoryBoredPrimaryButton =
+    (canUseStoryBored || previewEnabled) && annotationNotes.length === 0;
   const secondaryAnnotationToolCount = annotationToolButtons.filter(
     ({ type }) => type !== 'storybored',
   ).length;
@@ -871,6 +883,17 @@ const Annotator: React.FC<{ bookKey: string }> = ({ bookKey }) => {
   };
 
   const handleStoryBored = () => {
+    if (previewEnabled && selection?.text && demoControl.current) {
+      // Only the visible excerpt is needed to preview the panel. Never collect surrounding text.
+      demoControl.current.select({
+        bookId: resolvedStoryBoredBookId,
+        bookTitle: bookData.book?.title,
+        selectedText: selection.text.trim(),
+        stylePreset: 'cinematic-literary',
+      });
+      handleDismissPopupAndSelection();
+      return;
+    }
     if (!isStoryBoredAuthReady || !storyBoredUserId || !selection || !selection.text) return;
     const cfi = selection.cfi ?? view?.getCFI(selection.index, selection.range);
     const storyBoredSelection = cfi ? { ...selection, cfi } : selection;
@@ -1064,11 +1087,13 @@ const Annotator: React.FC<{ bookKey: string }> = ({ bookKey }) => {
         };
       case 'storybored':
         return {
-          tooltipText: _('Generate a scene from selected text'),
+          tooltipText: previewEnabled
+            ? _('Preview a scene from selected text')
+            : _('Generate a scene from selected text'),
           labelText: _(label),
           Icon,
           onClick: handleStoryBored,
-          visible: canUseStoryBored,
+          visible: canUseStoryBored || previewEnabled,
           isPrimary: true,
         };
       default:
@@ -1142,24 +1167,37 @@ const Annotator: React.FC<{ bookKey: string }> = ({ bookKey }) => {
           onExport={handleConfirmExport}
         />
       )}
-      <StoryBoredScenePanel
-        isOpen={visibleStoryBoredPanel}
-        bookId={resolvedStoryBoredBookId}
-        marketplaceLibraryItemId={activeMarketplaceLibraryItemId}
-        marketplaceScenePack={activeMarketplaceScenePack}
-        passage={visibleStoryBoredPassage}
-        generationId={visibleStoryBoredGenerationId}
-        onGenerationChange={handleStoryBoredGenerationChange}
-        onHistoryChange={handleStoryBoredHistoryChange}
-        onClose={() => setShowStoryBoredPanel(false)}
-      />
+      {previewAvailable && SceneDemo ? (
+        <React.Suspense fallback={null}>
+          <SceneDemo
+            key={resolvedStoryBoredBookId}
+            bookId={resolvedStoryBoredBookId}
+            active={previewEnabled}
+            control={demoControl}
+            hideLauncher={showingPopup}
+          />
+        </React.Suspense>
+      ) : (
+        <StoryBoredScenePanel
+          isOpen={visibleStoryBoredPanel}
+          bookId={resolvedStoryBoredBookId}
+          marketplaceLibraryItemId={activeMarketplaceLibraryItemId}
+          marketplaceScenePack={activeMarketplaceScenePack}
+          passage={visibleStoryBoredPassage}
+          generationId={visibleStoryBoredGenerationId}
+          onGenerationChange={handleStoryBoredGenerationChange}
+          onHistoryChange={handleStoryBoredHistoryChange}
+          onClose={() => setShowStoryBoredPanel(false)}
+        />
+      )}
       {!visibleStoryBoredPanel &&
         (visibleStoryBoredGenerationActive ||
           visibleStoryBoredHasHistory ||
           visibleStoryBoredHistoryDiscoveryFailed) && (
           <button
             type='button'
-            className='btn btn-primary absolute bottom-4 right-4 z-30 h-12 min-h-12 w-12 rounded-full p-0 shadow-xl'
+            className='reader-scenes btn btn-primary absolute bottom-4 right-4 z-30 h-12 min-h-12 w-12 rounded-full p-0 shadow-xl'
+            data-generating={visibleStoryBoredGenerationActive || undefined}
             aria-label={storyBoredReopenLabel}
             title={storyBoredReopenLabel}
             onClick={() => setShowStoryBoredPanel(true)}

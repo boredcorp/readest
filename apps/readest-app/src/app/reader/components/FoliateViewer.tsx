@@ -35,7 +35,7 @@ import {
 import { mountAdditionalFonts, mountCustomFont } from '@/styles/fonts';
 import { layoutWarichu, relayoutWarichu } from '@/utils/warichu';
 import { getBookDirFromLanguage, getBookDirFromWritingMode } from '@/utils/book';
-import { getIndexFromCfi } from '@/utils/cfi';
+import { getEpubResumeLocation, getIndexFromCfi } from '@/utils/cfi';
 import { useUICSS } from '@/hooks/useUICSS';
 import {
   handleKeydown,
@@ -53,7 +53,7 @@ import { getMaxInlineSize } from '@/utils/config';
 import { getDirFromUILanguage } from '@/utils/rtl';
 import { canRunEmbeddedBookScripts, isTauriAppPlatform } from '@/services/environment';
 import { TransformContext } from '@/services/transformers/types';
-import { sanitizerTransformer } from '@/services/transformers/sanitizer';
+import { protectPageBackground, sanitizerTransformer } from '@/services/transformers/sanitizer';
 import { transformContent } from '@/services/transformService';
 import { lockScreenOrientation } from '@/utils/bridge';
 import { useTextTranslation } from '../hooks/useTextTranslation';
@@ -204,6 +204,7 @@ const FoliateViewer: React.FC<{
     const detail = (event as CustomEvent).detail;
     console.log('doc index loaded:', detail.index);
     if (detail.doc) {
+      protectPageBackground(detail.doc);
       const renderer = viewRef.current?.renderer;
       const writingDir = renderer?.setStyles && getDirection(detail.doc);
       const viewSettings = getViewSettings(bookKey)!;
@@ -575,7 +576,10 @@ const FoliateViewer: React.FC<{
 
       const lastLocation = config.location;
       if (lastLocation) {
-        await view.init({ lastLocation });
+        await view.init({
+          lastLocation:
+            bookData?.book?.format === 'EPUB' ? getEpubResumeLocation(lastLocation) : lastLocation,
+        });
       } else {
         await view.goToFraction(0);
       }

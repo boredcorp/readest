@@ -171,7 +171,7 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
       />
       <div
         className={clsx(
-          'bg-base-100 absolute left-0 right-0 top-0 z-10',
+          'reader-inset bg-base-100 absolute left-0 right-0 top-0 z-10',
           appService?.hasRoundedWindow && 'rounded-window-top-right',
           isHeaderVisible ? 'visible' : 'hidden',
         )}
@@ -200,6 +200,8 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
         }}
         onFocus={() => !appService?.isMobile && setHoveredBookKey(bookKey)}
         onMouseLeave={(e) => {
+          // Below the desktop breakpoint the footer has no independent hover trigger.
+          if (window.innerWidth < 640 && e.currentTarget.closest('[data-storybored]')) return;
           if (!appService?.isMobile && isMouseOutsideHeader(e.clientX, e.clientY)) {
             setHoveredBookKey('');
           }
@@ -217,10 +219,16 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
             )}
             <button
               title={_('Go to Library')}
-              className='btn btn-ghost hidden h-8 min-h-8 w-8 p-0 sm:flex'
+              aria-label={_('Go to Library')}
+              className='reader-library btn btn-ghost hidden h-8 min-h-8 w-8 p-0 sm:flex'
               onClick={onGoToLibrary}
             >
               <VscLibrary size={iconSize18} className='fill-base-content' />
+              {headerWidth >= 960 && (
+                <span className='reader-library-label hidden' aria-hidden='true'>
+                  {_('Library')}
+                </span>
+              )}
             </button>
             <BookmarkToggler bookKey={bookKey} />
             <TranslationToggler bookKey={bookKey} />

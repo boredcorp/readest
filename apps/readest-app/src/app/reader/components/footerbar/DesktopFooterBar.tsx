@@ -70,7 +70,7 @@ const DesktopFooterBar: React.FC<FooterBarChildProps> = ({
   return (
     <div
       className={clsx(
-        'hidden h-8 w-full items-center gap-x-4 overflow-x-auto px-4',
+        'reader-desktop-controls hidden h-8 w-full items-center gap-x-4 overflow-x-auto px-4',
         !forceMobileLayout && 'sm:flex',
       )}
       style={{
@@ -126,6 +126,7 @@ const DesktopFooterBar: React.FC<FooterBarChildProps> = ({
         max={100}
         aria-label={_('Jump to Location')}
         value={progressValue}
+        style={{ '--progress': `${progressValue}%` } as React.CSSProperties}
         onChange={(e) => handleProgressChange(parseInt(e.target.value, 10))}
       />
       <Button

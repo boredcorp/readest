@@ -1,0 +1,77 @@
+/* These fonts and roles belong to the StoryBored shell, never to the publication. */
+@font-face {
+  font-family: 'Atlas Lora';
+  src: url('/fonts/storybored/Lora-Variable.ttf') format('truetype');
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Atlas Lora';
+  src: url('/fonts/storybored/Lora-Variable-Italic.ttf') format('truetype');
+  font-style: italic;
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Atlas Manrope';
+  src: url('/fonts/storybored/Manrope-Variable.ttf') format('truetype');
+  font-weight: 200 800;
+  font-display: swap;
+}
+
+html[data-storybored] {
+  --sb-paper: #fff9ef;
+  --sb-surface: #fffdf8;
+  --sb-ink: #161f40;
+  --sb-muted: #535970;
+  --sb-violet: #5034aa;
+  --sb-action: #5137ab;
+  --sb-on-action: #fff;
+  --sb-gold: #ae7127;
+  --sb-rule: #e4d3bb;
+  --sb-highlight: #ffe4a8;
+  --sb-shadow: 0 12px 32px rgb(65 47 91 / 12%), 0 2px 6px rgb(85 51 24 / 8%);
+  --sb-display: 'Atlas Lora', Georgia, serif;
+  --sb-ui: 'Atlas Manrope', Inter, system-ui, sans-serif;
+  --sb-gutter: max(4.5vw, (100vw - 1510px) / 2);
+  --sb-grain: url('/images/storybored/atlas/paper-texture.webp');
+}
+
+html[data-storybored][data-theme$='-dark'] {
+  --sb-paper: #15192f;
+  --sb-surface: #212743;
+  --sb-ink: #fff6e6;
+  --sb-muted: #c2c4dc;
+  --sb-violet: #c7b5ff;
+  --sb-action: #7051cd;
+  --sb-on-action: #fff;
+  --sb-gold: #edbe78;
+  --sb-rule: #474663;
+  --sb-highlight: #62462b;
+  --sb-shadow: 0 16px 35px rgb(5 6 29 / 36%), 0 3px 8px rgb(5 6 29 / 18%);
+}
+
+/* Respect the palette the reader selected, including user-defined themes. */
+html[data-storybored][data-theme]:not([data-theme^='default-']),
+html[data-storybored][data-eink='true'] {
+  --sb-paper: oklch(var(--b1));
+  --sb-surface: oklch(var(--b2));
+  --sb-ink: oklch(var(--bc));
+  --sb-muted: color-mix(in srgb, var(--sb-ink) 80%, var(--sb-paper));
+  --sb-violet: color-mix(in srgb, oklch(var(--p)) 45%, var(--sb-ink));
+  --sb-action: oklch(var(--p));
+  --sb-on-action: oklch(var(--pc));
+  --sb-rule: color-mix(in srgb, var(--sb-ink) 24%, var(--sb-paper));
+  --sb-highlight: color-mix(in srgb, var(--sb-gold) 23%, var(--sb-paper));
+  --sb-shadow: none;
+  --sb-grain: none;
+}
+html[data-storybored][data-eink='true'] {
+  --sb-action: var(--sb-ink);
+  --sb-on-action: var(--sb-paper);
+  --sb-gold: var(--sb-ink);
+  --sb-violet: var(--sb-ink);
+  --sb-rule: var(--sb-ink);
+}

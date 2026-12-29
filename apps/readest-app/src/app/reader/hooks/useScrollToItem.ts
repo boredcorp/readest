@@ -38,10 +38,6 @@ const useScrollToItem = (
 
       element.scrollIntoView({ behavior, block: 'center' });
     }
-
-    if (isCurrent) {
-      element.setAttribute('aria-current', 'page');
-    }
   }, [shouldScroll, isCurrent]);
 
   return { isCurrent, viewRef };

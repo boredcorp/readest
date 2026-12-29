@@ -1,5 +1,4 @@
-const BEFORE_CONTEXT_LIMIT = 2400;
-const AFTER_CONTEXT_LIMIT = 800;
+import { precedingContextLimit } from '../../../../../../packages/types/dist/scene-generation.js';
 
 const BLOCK_ELEMENTS = new Set([
   'address',
@@ -24,6 +23,7 @@ const BLOCK_ELEMENTS = new Set([
   'main',
   'ol',
   'p',
+  'pre',
   'section',
   'table',
   'tbody',
@@ -95,12 +95,6 @@ function serializeFragment(fragment: DocumentFragment): string {
       return;
     }
 
-    if (tagName === 'pre') {
-      output += element.textContent ?? '';
-      output += '\n\n';
-      return;
-    }
-
     element.childNodes.forEach(visit);
 
     if (BLOCK_ELEMENTS.has(tagName)) {
@@ -117,41 +111,37 @@ function serializeFragment(fragment: DocumentFragment): string {
     .trim();
 }
 
-function fallbackSentenceBoundaries(text: string): { starts: number[]; ends: number[] } {
+function fallbackSentenceStarts(text: string): number[] {
   const starts = [0];
-  const ends: number[] = [];
 
   for (let index = 0; index < text.length; index += 1) {
     if (!SENTENCE_TERMINATORS.has(text[index]!)) continue;
 
     let end = index + 1;
     while (end < text.length && SENTENCE_CLOSERS.has(text[end]!)) end += 1;
-    ends.push(end);
 
     let next = end;
     while (next < text.length && /\s/u.test(text[next]!)) next += 1;
     if (next < text.length) starts.push(next);
   }
 
-  return { starts, ends };
+  return starts;
 }
 
-function sentenceBoundaries(text: string, locale?: string): { starts: number[]; ends: number[] } {
-  if (typeof Intl.Segmenter !== 'function') return fallbackSentenceBoundaries(text);
+function sentenceStarts(text: string, locale?: string): number[] {
+  if (typeof Intl.Segmenter !== 'function') return fallbackSentenceStarts(text);
 
   try {
     const segments = new Intl.Segmenter(locale ?? 'en', { granularity: 'sentence' }).segment(text);
     const starts: number[] = [];
-    const ends: number[] = [];
 
     for (const segment of segments) {
       starts.push(segment.index);
-      ends.push(segment.index + segment.segment.trimEnd().length);
     }
 
-    return { starts, ends };
+    return starts;
   } catch {
-    return fallbackSentenceBoundaries(text);
+    return fallbackSentenceStarts(text);
   }
 }
 
@@ -169,19 +159,6 @@ function paragraphStarts(text: string): number[] {
   return starts;
 }
 
-function paragraphEnds(text: string): number[] {
-  const ends: number[] = [];
-  let index = text.indexOf('\n\n');
-
-  while (index !== -1) {
-    ends.push(index);
-    index = text.indexOf('\n\n', index + 2);
-  }
-
-  ends.push(text.length);
-  return ends;
-}
-
 function wordStartAtOrAfter(text: string, minimum: number): number {
   for (let index = minimum; index < text.length; index += 1) {
     if (/\s/u.test(text[index]!)) {
@@ -191,23 +168,16 @@ function wordStartAtOrAfter(text: string, minimum: number): number {
     }
   }
 
-  return minimum;
-}
-
-function wordEndAtOrBefore(text: string, maximum: number): number {
-  for (let index = maximum; index > 0; index -= 1) {
-    if (/\s/u.test(text[index - 1]!)) return index - 1;
-  }
-
-  return maximum;
+  // The hard limit is measured in UTF-16 code units.
+  return /[\uDC00-\uDFFF]/.test(text[minimum]!) ? minimum + 1 : minimum;
 }
 
 function boundedBeforeContext(text: string, locale?: string): string {
-  if (text.length <= BEFORE_CONTEXT_LIMIT) return text;
+  if (text.length <= precedingContextLimit) return text;
 
-  const minimum = text.length - BEFORE_CONTEXT_LIMIT;
-  const boundaries = sentenceBoundaries(text, locale);
-  const candidates = [...paragraphStarts(text), ...boundaries.starts]
+  const minimum = text.length - precedingContextLimit;
+  const boundaries = sentenceStarts(text, locale);
+  const candidates = [...paragraphStarts(text), ...boundaries]
     .filter((start) => start >= minimum && start < text.length)
     .sort((left, right) => left - right);
   const start = candidates[0] ?? wordStartAtOrAfter(text, minimum);
@@ -215,19 +185,8 @@ function boundedBeforeContext(text: string, locale?: string): string {
   return text.slice(start).trim();
 }
 
-function boundedAfterContext(text: string, locale?: string): string {
-  if (text.length <= AFTER_CONTEXT_LIMIT) return text;
-
-  const boundaries = sentenceBoundaries(text, locale);
-  const candidates = [...paragraphEnds(text), ...boundaries.ends]
-    .filter((end) => end > 0 && end <= AFTER_CONTEXT_LIMIT)
-    .sort((left, right) => right - left);
-  const end = candidates[0] ?? wordEndAtOrBefore(text, AFTER_CONTEXT_LIMIT);
-
-  return text.slice(0, end).trim();
-}
-
-function createContextRanges(selectionRange: Range): { before: Range; after: Range } | undefined {
+export function getSelectionContext(selectionRange: Range, locale?: string): string | undefined {
+  if (selectionRange.collapsed) return undefined;
   const startDocument = ownerDocument(selectionRange.startContainer);
   const endDocument = ownerDocument(selectionRange.endContainer);
 
@@ -247,26 +206,8 @@ function createContextRanges(selectionRange: Range): { before: Range; after: Ran
     before.selectNodeContents(root);
     before.setEnd(selectionRange.startContainer, selectionRange.startOffset);
 
-    const after = startDocument.createRange();
-    after.selectNodeContents(root);
-    after.setStart(selectionRange.endContainer, selectionRange.endOffset);
-
-    return { before, after };
+    return boundedBeforeContext(serializeFragment(before.cloneContents()), locale) || undefined;
   } catch {
     return undefined;
   }
-}
-
-export function getSelectionContext(selectionRange: Range, locale?: string): string | undefined {
-  const ranges = createContextRanges(selectionRange);
-  if (!ranges) return undefined;
-
-  const before = boundedBeforeContext(serializeFragment(ranges.before.cloneContents()), locale);
-  const after = boundedAfterContext(serializeFragment(ranges.after.cloneContents()), locale);
-  const sections = [
-    before ? `Context before the selected passage:\n${before}` : undefined,
-    after ? `Context after the selected passage:\n${after}` : undefined,
-  ].filter((section): section is string => Boolean(section));
-
-  return sections.length > 0 ? sections.join('\n\n') : undefined;
 }

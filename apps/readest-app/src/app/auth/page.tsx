@@ -19,8 +19,11 @@ import { start, cancel, onUrl, onInvalidUrl } from '@fabianlars/tauri-plugin-oau
 import { invoke } from '@tauri-apps/api/core';
 import { handleAuthCallback } from '@/helpers/auth';
 import { getUserProfilePlan } from '@/utils/access';
+import { StoryBoredWordmark } from '@/integrations/storybored/StoryBoredLogo';
 import MagicLinkSignIn from './MagicLinkSignIn';
+import { setSceneDemo, useSceneDemo } from '@/integrations/storybored/scene-demo';
 import WindowButtons from '@/components/WindowButtons';
+import styles from './sign-in.module.css';
 
 interface SingleInstancePayload {
   args: string[];
@@ -34,9 +37,10 @@ const USE_APPLE_SIGN_IN = process.env['NEXT_PUBLIC_USE_APPLE_SIGN_IN'] === 'true
 export default function AuthPage() {
   const _ = useTranslation();
   const router = useRouter();
-  const { login } = useAuth();
+  const { login, user } = useAuth();
+  const demo = useSceneDemo();
   const { envConfig, appService } = useEnv();
-  const { safeAreaInsets, isRoundedWindow } = useThemeStore();
+  const { safeAreaInsets, isRoundedWindow, isDarkMode } = useThemeStore();
   const { isTrafficLightVisible } = useTrafficLightStore();
   const { settings, setSettings, saveSettings } = useSettingsStore();
   const [port, setPort] = useState<number | null>(null);
@@ -252,15 +256,40 @@ export default function AuthPage() {
       </div>
     </div>
   ) : (
-    <div style={{ maxWidth: '420px', margin: 'auto', padding: '2rem', paddingTop: '4rem' }}>
+    <main className={clsx(styles['screen'], 'm-auto max-w-[420px] p-8 pt-16')}>
       <button
         aria-label={_('Go Back')}
         onClick={handleGoBack}
-        className='btn btn-ghost fixed left-6 top-6 h-8 min-h-8 w-8 p-0'
+        className={clsx(styles['back'], 'btn btn-ghost fixed left-6 top-6 h-8 min-h-8 w-8 p-0')}
       >
         <IoArrowBack className='text-base-content' />
+        <span className={clsx(styles['backLabel'], 'hidden')}>{_('Go Back')}</span>
       </button>
-      <MagicLinkSignIn redirectTo={getWebRedirectTo()} />
-    </div>
+      <div className={styles['panel']}>
+        <div className={clsx(styles['brand'], 'hidden')}>
+          <StoryBoredWordmark variant={isDarkMode ? 'inverted' : 'dark'} width={174} height={56} />
+          <span>{_('Reader')}</span>
+        </div>
+        {demo !== 'unavailable' && !user ? (
+          <>
+            <h1>{_('Try a scene')}</h1>
+            <p>{_('Open a book and select a passage, or try a sample from The Night Atlas.')}</p>
+            <p>{_('This local demo uses sample art. No email or Ink needed.')}</p>
+            <button
+              type='button'
+              className='mt-6 w-full'
+              onClick={() => {
+                setSceneDemo(true);
+                router.replace('/library');
+              }}
+            >
+              {demo === 'active' ? _('Return to library') : _('Start scene demo')}
+            </button>
+          </>
+        ) : (
+          <MagicLinkSignIn redirectTo={getWebRedirectTo()} />
+        )}
+      </div>
+    </main>
   );
 }

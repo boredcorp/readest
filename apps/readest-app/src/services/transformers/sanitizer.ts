@@ -7,6 +7,31 @@ const DOCTYPE_XHTML11 = `<!DOCTYPE html PUBLIC
 "-//W3C//DTD XHTML 1.1//EN"
 "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">`;
 
+// Foliate resolves packaged resources to blob URLs before rendering. Keep
+// inline styles, embedded media and local Reader fonts, but never contact a
+// third party just because a chapter was opened or preloaded.
+const webChapterPolicy = [
+  "default-src 'none'",
+  "script-src 'none'",
+  'img-src blob: data:',
+  'media-src blob: data:',
+  "style-src 'unsafe-inline' blob: data:",
+  "font-src 'self' blob: data:",
+].join('; ');
+
+// Foliate copies the page background into the surrounding Reader document,
+// outside the chapter's policy. Check the computed URLs before it does so.
+export function protectPageBackground(doc: Document) {
+  if (isTauriAppPlatform() || !doc.defaultView) return;
+  for (const element of [doc.documentElement, doc.body]) {
+    if (!element) continue;
+    const image = doc.defaultView.getComputedStyle(element).backgroundImage;
+    if (/url\((?!["']?(?:blob:|data:))|image-set\(/i.test(image)) {
+      element.style.setProperty('background-image', 'none', 'important');
+    }
+  }
+}
+
 export const sanitizerTransformer: Transformer = {
   name: 'sanitizer',
 
@@ -54,8 +79,9 @@ export const sanitizerTransformer: Transformer = {
         sanitized.querySelector('head') ?? ownerDocument.createElementNS(xhtmlNamespace, 'head');
       if (!head.parentElement) sanitized.prepend(head);
       const policy = ownerDocument.createElementNS(xhtmlNamespace, 'meta');
+      policy.setAttribute('data-readest-local-media', '');
       policy.setAttribute('http-equiv', 'Content-Security-Policy');
-      policy.setAttribute('content', "script-src 'none'");
+      policy.setAttribute('content', webChapterPolicy);
       head.prepend(policy);
     }
 

@@ -26,6 +26,7 @@ import { Toast } from '@/components/Toast';
 import { getLocale } from '@/utils/misc';
 import { initDayjs } from '@/utils/time';
 import ReaderContent from './ReaderContent';
+import './reader-chrome.css';
 
 /*
 Z-Index Layering Guide:

@@ -59,6 +59,7 @@ export class StoryBoredReaderClient {
       bookId: input.bookId,
       selectedText: input.selectedText,
       surroundingContext: input.surroundingContext,
+      contextPolicy: input.contextPolicy,
       chapter: input.chapter,
       location: input.location,
       stylePreset: input.stylePreset,

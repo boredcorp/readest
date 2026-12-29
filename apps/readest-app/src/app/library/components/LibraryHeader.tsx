@@ -8,6 +8,7 @@ import { PiDotsThreeCircle } from 'react-icons/pi';
 import { MdOutlineMenu, MdStorefront } from 'react-icons/md';
 import { IoMdCloseCircle } from 'react-icons/io';
 
+import { StoryBoredWordmark } from '@/integrations/storybored/StoryBoredLogo';
 import { useEnv } from '@/context/EnvContext';
 import { useThemeStore } from '@/store/themeStore';
 import { useTranslation } from '@/hooks/useTranslation';
@@ -23,6 +24,7 @@ import ImportMenu from './ImportMenu';
 import ViewMenu from './ViewMenu';
 
 interface LibraryHeaderProps {
+  storyBored?: boolean;
   isSelectMode: boolean;
   isSelectAll: boolean;
   onImportBooksFromFiles: () => void;
@@ -34,6 +36,7 @@ interface LibraryHeaderProps {
 }
 
 const LibraryHeader: React.FC<LibraryHeaderProps> = ({
+  storyBored = false,
   isSelectMode,
   isSelectAll,
   onImportBooksFromFiles,
@@ -47,7 +50,7 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
   const router = useRouter();
   const searchParams = useSearchParams();
   const { appService } = useEnv();
-  const { systemUIVisible, statusBarHeight } = useThemeStore();
+  const { systemUIVisible, statusBarHeight, isDarkMode } = useThemeStore();
   const { currentBookshelf } = useLibraryStore();
   const { isTrafficLightVisible } = useTrafficLight();
   const [searchQuery, setSearchQuery] = useState(searchParams?.get('q') ?? '');
@@ -80,6 +83,19 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
     debouncedUpdateQueryParam(newQuery);
   };
 
+  const clearSearch = searchQuery && (
+    <button
+      type='button'
+      onClick={() => {
+        setSearchQuery('');
+        debouncedUpdateQueryParam('');
+      }}
+      className='sb-clear-search text-base-content/40 hover:text-base-content/60 pe-1'
+      aria-label={_('Clear Search')}
+    >
+      <IoMdCloseCircle className='h-4 w-4' />
+    </button>
+  );
   const windowButtonVisible = appService?.hasWindowBar && !isTrafficLightVisible;
   const currentBooksCount = currentBookshelf.reduce(
     (acc, item) => acc + ('books' in item ? item.books.length : 1),
@@ -106,21 +122,35 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
             : '0px',
       }}
     >
-      <div className='flex w-full items-center justify-between space-x-6 sm:space-x-12'>
-        <div className='exclude-title-bar-mousedown relative flex w-full items-center pl-4'>
+      <div
+        className={clsx(
+          'flex w-full items-center justify-between',
+          storyBored ? 'sb-library-tools' : 'space-x-6 sm:space-x-12',
+        )}
+      >
+        {storyBored && (
+          <div className='sb-library-brand'>
+            <StoryBoredWordmark variant={isDarkMode ? 'inverted' : 'dark'} />
+            <span>{_('Reader')}</span>
+          </div>
+        )}
+        <div className='sb-library-search exclude-title-bar-mousedown relative flex w-full items-center pl-4'>
           <div className='relative flex h-9 w-full items-center sm:h-7'>
             <span className='text-base-content/50 absolute ps-3'>
               <FaSearch className='h-4 w-4' />
             </span>
             <input
               type='text'
+              aria-label={_('Search Books')}
               value={searchQuery}
               placeholder={
-                currentBooksCount > 1
-                  ? _('Search in {{count}} Book(s)...', {
-                      count: currentBooksCount,
-                    })
-                  : _('Search Books...')
+                storyBored && isMobile
+                  ? _('Search')
+                  : currentBooksCount > 1
+                    ? _('Search in {{count}} Book(s)...', {
+                        count: currentBooksCount,
+                      })
+                    : _('Search Books...')
               }
               onChange={handleSearchChange}
               spellCheck='false'
@@ -129,32 +159,32 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
                 'bg-base-300/45 border-0',
                 'font-sans text-sm font-light',
                 'placeholder:text-base-content/50 truncate',
-                'focus:outline-none focus:ring-0',
+                'focus-visible:outline-primary focus-visible:outline-2 focus-visible:outline-offset-2',
               )}
             />
+            {storyBored && clearSearch}
           </div>
-          <div className='text-base-content/50 absolute right-4 flex items-center space-x-2 sm:space-x-4'>
-            {searchQuery && (
-              <button
-                type='button'
-                onClick={() => {
-                  setSearchQuery('');
-                  debouncedUpdateQueryParam('');
-                }}
-                className='text-base-content/40 hover:text-base-content/60 pe-1'
-                aria-label={_('Clear Search')}
-              >
-                <IoMdCloseCircle className='h-4 w-4' />
-              </button>
+          <div
+            className={clsx(
+              'text-base-content/50 absolute right-4 flex items-center',
+              storyBored ? 'sb-library-actions' : 'space-x-2 sm:space-x-4',
             )}
+          >
+            {!storyBored && clearSearch}
             <span className='bg-base-content/50 mx-2 h-4 w-[0.5px]'></span>
             <Dropdown
               label={_('Import Books')}
               className={clsx(
-                'exclude-title-bar-mousedown dropdown-bottom dropdown-center cursor-pointer',
+                'exclude-title-bar-mousedown dropdown-bottom cursor-pointer',
+                storyBored ? 'dropdown-end' : 'dropdown-center',
               )}
               buttonClassName='p-0 h-6 min-h-6 w-6 flex touch-target items-center justify-center !bg-transparent'
-              toggleButton={<PiPlus role='none' className='m-0.5 h-5 w-5' />}
+              toggleButton={
+                <>
+                  <PiPlus role='none' className='m-0.5 h-5 w-5' />
+                  {storyBored && <span className='sb-action-label'>{_('Import Books')}</span>}
+                </>
+              }
             >
               <ImportMenu
                 onImportBooksFromFiles={onImportBooksFromFiles}
@@ -168,7 +198,8 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
                 title={_('Open Marketplace')}
                 className='h-6'
               >
-                <MdStorefront role='button' className='text-base-content/60 h-6 w-6' />
+                <MdStorefront aria-hidden='true' className='text-base-content/60 h-6 w-6' />
+                {storyBored && <span className='sb-action-label'>{_('Marketplace')}</span>}
               </button>
             )}
             {isMobile ? null : (
@@ -180,9 +211,9 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
                   className='h-6'
                 >
                   {isSelectMode ? (
-                    <PiSelectionAllFill role='button' className='text-base-content/60 h-6 w-6' />
+                    <PiSelectionAllFill role='none' className='text-base-content/60 h-6 w-6' />
                   ) : (
-                    <PiSelectionAll role='button' className='text-base-content/60 h-6 w-6' />
+                    <PiSelectionAll role='none' className='text-base-content/60 h-6 w-6' />
                   )}
                 </button>
               </>

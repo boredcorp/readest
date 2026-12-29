@@ -9,7 +9,7 @@ interface ReadingProgressProps {
   book: Book;
 }
 
-const getProgressPercentage = (book: Book) => {
+export const getProgressPercentage = (book: Book) => {
   if (!book.progress || !book.progress[1]) {
     return null;
   }

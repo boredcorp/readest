@@ -39,7 +39,7 @@ export const NavigationBar: React.FC<NavigationBarProps> = ({
   return (
     <div
       className={clsx(
-        'bg-base-200 z-30 mt-auto flex w-full justify-between px-8 py-4',
+        'reader-mobile-controls bg-base-200 z-30 mt-auto flex w-full justify-between px-8 py-4',
         !forceMobileLayout && 'sm:hidden',
       )}
       style={{

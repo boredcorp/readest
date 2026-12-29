@@ -1,0 +1,224 @@
+/* The Web Reader sets the marker. Without it the original utility classes apply. */
+html[data-storybored] .screen {
+  --side: max(8vw, (100vw - 74rem) / 2);
+  --wash: color-mix(in srgb, var(--sb-paper) 92%, transparent);
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: none;
+  min-height: 100dvh;
+  padding: calc(20px + env(safe-area-inset-top)) max(var(--side), env(safe-area-inset-right))
+    calc(20px + env(safe-area-inset-bottom)) max(var(--side), env(safe-area-inset-left));
+  color: var(--sb-ink);
+  font-family: var(--sb-ui);
+  background:
+    linear-gradient(var(--wash), var(--wash)),
+    var(--sb-grain) center / 780px var(--sb-paper);
+}
+
+html[data-storybored] .screen::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: url('/images/storybored/atlas/hero-dreamscape.webp') 82% 32% / cover;
+  mask-image: linear-gradient(to right, transparent 26%, #0001 47%, #000 68%);
+  pointer-events: none;
+}
+
+html[data-storybored]:global(.ui-rtl) .screen {
+  direction: rtl;
+}
+
+html[data-storybored]:global(.ui-rtl) .screen::before,
+html[data-storybored]:global(.ui-rtl) .back svg {
+  transform: scaleX(-1);
+}
+
+html[data-storybored] .back {
+  position: static;
+  min-height: 44px;
+  width: auto;
+  padding-inline: 12px;
+  gap: 8px;
+  margin-inline-start: -12px;
+  background: transparent;
+  border-radius: 12px;
+  color: var(--sb-violet);
+  font-weight: 650;
+}
+
+html[data-storybored] .back svg {
+  color: inherit;
+}
+
+html[data-storybored] .backLabel {
+  display: inline;
+}
+
+html[data-storybored] .panel {
+  margin-block: auto;
+  width: min(45%, 26rem);
+  padding-block: 36px;
+  overflow-wrap: anywhere;
+}
+
+html[data-storybored] .brand {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-bottom: clamp(30px, 6vh, 60px);
+  font-size: 0.86rem;
+  font-weight: 650;
+  color: var(--sb-muted);
+}
+
+html[data-storybored] .brand span {
+  border-inline-start: 1px solid var(--sb-gold);
+  padding-inline-start: 16px;
+}
+
+html[data-storybored] .panel h1 {
+  font: 600 clamp(2.4rem, 4vw, 3.6rem) / 1.14 var(--sb-display);
+  letter-spacing: -0.035em;
+  color: var(--sb-ink);
+  text-align: start;
+}
+
+html[data-storybored] .panel h1 ~ p {
+  margin-top: 16px;
+  color: var(--sb-muted);
+  font-size: 1rem;
+  line-height: 1.6;
+  text-align: start;
+}
+
+html[data-storybored] .panel p + p {
+  margin-top: 4px;
+  font-size: 0.9rem;
+}
+
+html[data-storybored] .panel label {
+  display: grid;
+  color: var(--sb-ink);
+  font-weight: 650;
+}
+
+html[data-storybored] .panel input,
+html[data-storybored] .panel button {
+  min-height: 52px;
+  border-radius: 12px;
+  font-size: 1rem;
+}
+
+html[data-storybored] .panel input {
+  direction: ltr;
+  color: var(--sb-ink);
+  background: var(--sb-surface);
+  border: 1px solid color-mix(in srgb, var(--sb-ink) 44%, var(--sb-rule));
+  font-weight: 450;
+}
+
+html[data-storybored] .panel input::placeholder {
+  color: var(--sb-muted);
+}
+
+html[data-storybored] .panel button {
+  padding: 12px 16px;
+  height: auto;
+  line-height: 1.45;
+  background: var(--sb-action);
+  border: 1px solid transparent;
+  color: var(--sb-on-action);
+  font-weight: 750;
+}
+
+html[data-storybored] .panel :disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+html[data-storybored] .screen :is(button:focus-visible, input:focus) {
+  outline: 3px solid var(--sb-violet);
+  outline-offset: 4px;
+}
+
+html[data-storybored] .panel [aria-live] {
+  text-align: start;
+  line-height: 1.55;
+}
+
+html[data-storybored] .panel [role='status'] {
+  color: color-mix(in srgb, oklch(var(--su)) 40%, var(--sb-ink));
+}
+
+html[data-storybored] .panel [role='alert'] {
+  color: color-mix(in srgb, oklch(var(--er)) 50%, var(--sb-ink));
+}
+
+@media (hover: hover) {
+  html[data-storybored] .back:hover {
+    background: var(--sb-highlight);
+    color: var(--sb-ink);
+  }
+
+  html[data-storybored] .panel button:hover:enabled {
+    background: color-mix(in srgb, var(--sb-action) 90%, black);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html[data-storybored] .screen::before {
+    animation: dawn 1.2s ease-out;
+  }
+
+  @keyframes dawn {
+    from {
+      opacity: 0.5;
+      background-position: 79% 32%;
+    }
+  }
+}
+
+@media (max-width: 760px) {
+  html[data-storybored] .screen {
+    --side: clamp(20px, 6vw, 36px);
+    --sky: clamp(148px, 25svh, 245px);
+  }
+
+  html[data-storybored] .screen::before {
+    bottom: auto;
+    height: calc(var(--sky) + env(safe-area-inset-top));
+    background-position: 84% 38%;
+    mask-image: linear-gradient(black 55%, transparent);
+  }
+
+  html[data-storybored] .back {
+    background: var(--sb-surface);
+    box-shadow: var(--sb-shadow);
+    margin-inline-start: 0;
+  }
+
+  html[data-storybored] .panel {
+    margin: 0 auto;
+    padding-block: calc(var(--sky) - 70px) 8px;
+    width: min(100%, 26rem);
+  }
+
+  html[data-storybored] .brand {
+    margin-bottom: 20px;
+  }
+}
+
+html[data-storybored][data-eink='true'] .screen::before {
+  display: none;
+}
+
+html[data-storybored][data-eink='true'] .panel {
+  margin-inline: auto;
+  width: min(100%, 26rem);
+  padding-block: 36px;
+}
