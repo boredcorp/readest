@@ -647,7 +647,15 @@ describe('sanitizerTransformer', () => {
       .parseFromString(result, 'application/xhtml+xml')
       .querySelector('head');
     expect(head?.firstElementChild?.getAttribute('http-equiv')).toBe('Content-Security-Policy');
-    expect(head?.firstElementChild?.getAttribute('content')).toBe("script-src 'none'");
+    const directives = head?.firstElementChild?.getAttribute('content')?.split('; ');
+    expect(directives).toEqual([
+      "default-src 'none'",
+      "script-src 'none'",
+      'img-src blob: data:',
+      'media-src blob: data:',
+      "style-src 'unsafe-inline' blob: data:",
+      "font-src 'self' blob: data:",
+    ]);
     expect(result).toContain('<p>Hello</p>');
   });
 

@@ -94,6 +94,9 @@ const getAdditionalCJKFontFaces = () => `
 `;
 
 export const mountAdditionalFonts = async (document: Document, isCJK = false) => {
+  // Web chapters only allow packaged resources. Keep the Reader's local
+  // and custom fonts without injecting blocked third-party stylesheets.
+  if (document.head.querySelector('meta[data-readest-local-media]')) return;
   const mountCJKFonts = isCJK || isCJKEnv();
 
   // Mount font stylesheets and @font-face rules

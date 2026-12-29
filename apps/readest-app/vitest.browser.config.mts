@@ -25,6 +25,7 @@ export default defineConfig({
       '@tauri-apps/api/core',
       '@testing-library/react',
       '@zip.js/zip.js',
+      'dompurify',
       'franc-min',
       'iso-639-2',
       'iso-639-3',
