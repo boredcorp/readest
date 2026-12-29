@@ -374,11 +374,32 @@ describe('customTextureStore', () => {
       expect(unmountBackgroundTexture).toHaveBeenCalled();
     });
 
-    test('calls mountBackgroundTexture for predefined texture', async () => {
-      const { mountBackgroundTexture } = await import('@/styles/textures');
+    test.each([
+      'concrete',
+      'paper',
+      'sand',
+      'parchment',
+      'scrapbook',
+      'leaves',
+      'moon',
+      'night-sky',
+    ])('clears a custom image when switching to retired texture %s', async (id) => {
+      const { createCustomTexture, mountBackgroundTexture, unmountBackgroundTexture } =
+        await import('@/styles/textures');
+      const custom = {
+        ...createCustomTexture('/textures/paper.png'),
+        loaded: true,
+        blobUrl: 'blob:custom',
+      };
+      useCustomTextureStore.setState({ textures: [custom] });
       const envConfig = createMockEnvConfig();
-      await useCustomTextureStore.getState().applyTexture(envConfig, 'concrete');
-      expect(mountBackgroundTexture).toHaveBeenCalled();
+      vi.clearAllMocks();
+      await useCustomTextureStore.getState().applyTexture(envConfig, custom.id);
+      expect(mountBackgroundTexture).toHaveBeenCalledWith(document, custom);
+      await useCustomTextureStore.getState().applyTexture(envConfig, id);
+      expect(mountBackgroundTexture).toHaveBeenCalledOnce();
+      expect(unmountBackgroundTexture).toHaveBeenCalledWith(document);
+      expect(useCustomTextureStore.getState().textures).toEqual([custom]);
     });
   });
 });

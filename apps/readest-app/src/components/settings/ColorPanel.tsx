@@ -19,7 +19,6 @@ import { manageSyntaxHighlighting } from '@/utils/highlightjs';
 import { SettingsPanelPanelProp } from './SettingsDialog';
 import { useFileSelector } from '@/hooks/useFileSelector';
 import { PREDEFINED_TEXTURES } from '@/styles/textures';
-import { useAtmosphereStore } from '@/store/atmosphereStore';
 import { DefaultHighlightColor, HighlightColor, UserHighlightColor } from '@/types/book';
 import { HIGHLIGHT_COLOR_HEX } from '@/services/constants';
 import ThemeEditor from './color/ThemeEditor';
@@ -78,7 +77,6 @@ const ColorPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset
   } = useCustomTextureStore();
   const resetToDefaults = useResetViewSettings();
   const { selectFiles } = useFileSelector(appService, _);
-  const { activate: activateAtmosphere, deactivate: deactivateAtmosphere } = useAtmosphereStore();
 
   const handleReset = () => {
     resetToDefaults({
@@ -99,17 +97,6 @@ const ColorPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset
     setCustomHighlightColors(HIGHLIGHT_COLOR_HEX);
     setUserHighlightColors([]);
     setDefaultHighlightLabels({});
-    deactivateAtmosphere();
-  };
-
-  const handleTextureSelect = (id: string) => {
-    setSelectedTextureId(id);
-    const isAnimated = PREDEFINED_TEXTURES.some((t) => t.id === id && t.animated);
-    if (isAnimated) {
-      activateAtmosphere();
-    } else {
-      deactivateAtmosphere();
-    }
   };
 
   useEffect(() => {
@@ -355,7 +342,7 @@ const ColorPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset
             selectedTextureId={selectedTextureId}
             backgroundOpacity={backgroundOpacity}
             backgroundSize={backgroundSize}
-            onTextureSelect={handleTextureSelect}
+            onTextureSelect={setSelectedTextureId}
             onOpacityChange={setBackgroundOpacity}
             onSizeChange={setBackgroundSize}
             onImportImage={handleImportImage}
