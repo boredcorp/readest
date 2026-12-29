@@ -1,5 +1,21 @@
 import * as CFI from 'foliate-js/epubcfi.js';
 
+// A two-page spread can end at the section boundary. Foliate serializes
+// that endpoint as an empty path, which resolves before the start of the
+// range and sends the reader back to the top of the chapter on reload.
+export function getEpubResumeLocation(location: string): string {
+  if (!location.startsWith('epubcfi(') || !location.endsWith(',)')) return location;
+  try {
+    const parts = CFI.parse(location);
+    if (parts.start?.[0]?.length && parts.end?.[0]?.length === 0) {
+      return CFI.collapse(location);
+    }
+  } catch {
+    // Let the viewer handle invalid locations as usual.
+  }
+  return location;
+}
+
 const unwrapCfi = (cfi: string): string => {
   const match = cfi.match(/^epubcfi\((.+)\)$/);
   return match ? match[1]! : cfi;

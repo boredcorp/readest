@@ -35,7 +35,7 @@ import {
 import { mountAdditionalFonts, mountCustomFont } from '@/styles/fonts';
 import { layoutWarichu, relayoutWarichu } from '@/utils/warichu';
 import { getBookDirFromLanguage, getBookDirFromWritingMode } from '@/utils/book';
-import { getIndexFromCfi } from '@/utils/cfi';
+import { getEpubResumeLocation, getIndexFromCfi } from '@/utils/cfi';
 import { useUICSS } from '@/hooks/useUICSS';
 import {
   handleKeydown,
@@ -575,7 +575,10 @@ const FoliateViewer: React.FC<{
 
       const lastLocation = config.location;
       if (lastLocation) {
-        await view.init({ lastLocation });
+        await view.init({
+          lastLocation:
+            bookData?.book?.format === 'EPUB' ? getEpubResumeLocation(lastLocation) : lastLocation,
+        });
       } else {
         await view.goToFraction(0);
       }

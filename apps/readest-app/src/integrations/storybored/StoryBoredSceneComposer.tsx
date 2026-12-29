@@ -9,6 +9,8 @@ interface SceneComposerProps {
   passage: StoryBoredPassage | null;
   generation: StoryBoredSceneGeneration | null;
   stylePreset: StoryBoredStylePreset;
+  prompt: string;
+  onPromptChange: (prompt: string) => void;
   onStyleChange: (style: StoryBoredStylePreset) => void;
   submitting: boolean;
   demo?: boolean;
@@ -20,12 +22,15 @@ export default function StoryBoredSceneComposer({
   generation,
   stylePreset,
   onStyleChange,
+  prompt,
+  onPromptChange,
   submitting,
   disclosureId,
   demo,
 }: SceneComposerProps) {
   const _ = useTranslation();
   const styleId = useId();
+  const promptId = useId();
   const styles: Record<StoryBoredStylePreset, string> = {
     'cinematic-literary': _('Cinematic literary'),
     'watercolor-illustration': _('Watercolor illustration'),
@@ -74,13 +79,32 @@ export default function StoryBoredSceneComposer({
               </option>
             ))}
           </select>
+          {!demo && (
+            <>
+              <label htmlFor={promptId} className='mb-2 mt-3 block text-sm font-medium'>
+                {_('Illustration prompt (optional)')}
+              </label>
+              <textarea
+                id={promptId}
+                className='textarea textarea-bordered min-h-20 w-full text-sm'
+                value={prompt}
+                dir='auto'
+                maxLength={4000}
+                disabled={submitting}
+                placeholder={_(
+                  'Describe what to emphasize, such as the light or a detail in the scene.',
+                )}
+                onChange={(event) => onPromptChange(event.target.value)}
+              />
+            </>
+          )}
           <p id={disclosureId} className='text-base-content/80 mt-3 text-sm leading-relaxed'>
             {demo
               ? _(
                   'Your selection stays in this tab. The demo shows sample artwork from The Night Atlas for each style.',
                 )
               : _(
-                  'StoryBored uses your selection and may send nearby text, chapter and location details to create the scene.',
+                  'To illustrate this passage, StoryBored shares your selection, up to 2,400 characters of earlier text in this section, chapter and location details, style and any prompt with its AI providers. Later text is excluded.',
                 )}
           </p>
         </div>

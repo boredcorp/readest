@@ -2,6 +2,7 @@ import type { Book, BookProgress } from '@/types/book';
 import type { BookDoc } from '@/libs/document';
 import { findTocItemBS } from '@/services/nav';
 import type { TextSelection } from '@/utils/sel';
+import { precedingContextPolicy } from '../../../../../../packages/types/dist/scene-generation.js';
 import { getSelectionContext } from './passage-context';
 import type { StoryBoredPassage } from './types';
 
@@ -47,12 +48,21 @@ export function createStoryBoredPassage({
     selectedText: selection.text.trim(),
     stylePreset: 'cinematic-literary',
   };
-  const surroundingContext = getSelectionContext(selection.range, book?.primaryLanguage);
+  // A saved annotation can point at a different sentence after an edition changes.
+  const range = selection.range;
+  const matches =
+    !selection.annotated ||
+    range?.toString().trim().replace(/\s+/g, ' ') === passage.selectedText.replace(/\s+/g, ' ');
+  const surroundingContext =
+    range && matches ? getSelectionContext(range, book?.primaryLanguage) : undefined;
   const chapter = getChapter(bookDoc, selection);
   const location = getLocation(selection, progress);
 
   if (book?.title) passage.bookTitle = book.title;
-  if (surroundingContext) passage.surroundingContext = surroundingContext;
+  if (surroundingContext) {
+    passage.surroundingContext = surroundingContext;
+    passage.contextPolicy = precedingContextPolicy;
+  }
   if (chapter) passage.chapter = chapter;
   if (location) passage.location = location;
 

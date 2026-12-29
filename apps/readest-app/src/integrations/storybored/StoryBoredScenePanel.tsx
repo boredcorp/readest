@@ -198,6 +198,7 @@ export const ScenePanelContent: React.FC<
   // A symbol distinguishes local work from account changes without creating a credential.
   const sessionKey = demo ? LOCAL_SAMPLE : connection.sessionKey;
   const userId = demo ? 'local-demo' : connection.userId;
+  const [prompt, setPrompt] = useState('');
   const [stylePreset, setStylePreset] = useState<StoryBoredStylePreset>('cinematic-literary');
   const [generation, setGeneration] = useState<StoryBoredSceneGeneration | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -351,7 +352,12 @@ export const ScenePanelContent: React.FC<
       ? generation
       : null;
   const isActive = visibleGeneration ? ACTIVE_STATUSES.has(visibleGeneration.status) : false;
-  const canRetry = visibleGeneration ? RETRYABLE_STATUSES.has(visibleGeneration.status) : false;
+  const needsSelection = Boolean(
+    visibleGeneration?.requiresReselection || visibleGeneration?.contentPurgedAt,
+  );
+  const canRetry = visibleGeneration
+    ? !needsSelection && RETRYABLE_STATUSES.has(visibleGeneration.status)
+    : false;
   const imageUrl = visibleGeneration?.image?.url;
   const isVisibleImageExpired = Boolean(
     visibleGeneration && isStoryBoredSceneImageExpired(visibleGeneration),
@@ -707,6 +713,10 @@ export const ScenePanelContent: React.FC<
   }, [generationId, passageKey]);
 
   useEffect(() => {
+    setPrompt('');
+  }, [generationId, isOpen, passageKey, userId]);
+
+  useEffect(() => {
     if (generationId) return;
     rejectedGenerationIdRef.current = null;
     generationOwnerRef.current = null;
@@ -924,15 +934,16 @@ export const ScenePanelContent: React.FC<
   useEffect(() => {
     if (!isOpen) return;
     const opener = document.activeElement;
+    // The selection and history buttons unmount when the panel opens.
+    const toolbar = headingRef.current?.closest<HTMLElement>('[role="toolbar"]');
     headingRef.current?.focus({ preventScroll: true });
     return () => {
-      if (
-        opener instanceof HTMLElement &&
-        opener.isConnected &&
-        document.activeElement === document.body
-      ) {
-        opener.focus({ preventScroll: true });
-      }
+      if (document.activeElement !== document.body) return;
+      const target =
+        opener instanceof HTMLElement && opener !== document.body && opener.isConnected
+          ? opener
+          : toolbar;
+      target?.focus({ preventScroll: true });
     };
   }, [isOpen]);
 
@@ -953,7 +964,10 @@ export const ScenePanelContent: React.FC<
     setFeedbackDraft(DEFAULT_FEEDBACK_DRAFT);
 
     try {
-      const nextGeneration = await client.createSceneGeneration({ ...passage, stylePreset });
+      const request = { ...passage, stylePreset };
+      if (!demo && prompt.trim()) request.userPromptOverride = prompt.trim();
+      else delete request.userPromptOverride;
+      const nextGeneration = await client.createSceneGeneration(request);
       if (
         !isCurrentAuthSessionEpoch(requestAuthSessionEpoch, requestUserId) ||
         readerIntentEpochRef.current.version !== requestReaderIntentEpoch ||
@@ -1058,6 +1072,7 @@ export const ScenePanelContent: React.FC<
 
   const handleRetry = async () => {
     if (
+      !canRetry ||
       !isReady ||
       !generation ||
       !sessionKey ||
@@ -1404,8 +1419,9 @@ export const ScenePanelContent: React.FC<
     <aside
       aria-label={_('StoryBored scene panel')}
       onKeyDown={(event) => {
+        // Preserve native control behavior without firing the book's window shortcuts.
+        event.stopPropagation();
         if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) {
-          event.stopPropagation();
           onClose();
         }
       }}
@@ -1456,6 +1472,8 @@ export const ScenePanelContent: React.FC<
           generation={visibleGeneration}
           stylePreset={stylePreset}
           onStyleChange={setStylePreset}
+          prompt={prompt}
+          onPromptChange={setPrompt}
           submitting={isSubmitting}
           demo={demo}
           disclosureId={disclosureId}
@@ -1466,6 +1484,11 @@ export const ScenePanelContent: React.FC<
           aria-label={_('Scene')}
           className={clsx('px-5', (visibleGeneration || error) && 'py-4')}
         >
+          {needsSelection && (
+            <p className='mb-3 text-sm' role='status'>
+              {_('To make another illustration, select this passage again in the book.')}
+            </p>
+          )}
           {visibleGeneration && (
             <figure className={atlas['illustration']} aria-label={_('Illustration')}>
               <figcaption className='hidden'>
@@ -1495,7 +1518,7 @@ export const ScenePanelContent: React.FC<
                       ? _('Scene image expired')
                       : isVisibleImageUnavailable
                         ? _('Scene image unavailable')
-                        : visibleGeneration.failureReason ||
+                        : (!needsSelection && visibleGeneration.failureReason) ||
                           (isActive
                             ? _('Keep reading. You can reopen this scene from the book.')
                             : _(getStatusLabel(visibleGeneration.status)))}

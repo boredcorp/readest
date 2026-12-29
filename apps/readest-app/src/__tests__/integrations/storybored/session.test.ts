@@ -44,7 +44,8 @@ describe('StoryBored scene panel session', () => {
       generationStatus: 'generating',
       passage,
     });
-    const persistedSession = localStorage.getItem('storybored.scene-panel-session.v2') ?? '';
+    const persistedSession = localStorage.getItem('storybored.scene-panel-session.v3') ?? '';
+    expect(persistedSession).toContain('generation-1');
     expect(persistedSession).not.toContain('urlExpiresAt');
     expect(persistedSession).not.toContain('X-Amz-');
   });
@@ -125,6 +126,41 @@ describe('StoryBored scene panel session', () => {
 
     expect(readStoryBoredSceneSession({ ownerUserId: 'account-a', bookId: 'book-1' })).toBeNull();
     expect(localStorage.getItem('storybored.scene-panel-session.v1')).toBeNull();
+  });
+
+  it('discards pre-policy cached text without deleting saved scenes', () => {
+    const key = 'storybored.scene-panel-session.v2';
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        version: 2,
+        ownerUserId: 'account-a',
+        bookId: 'book-1',
+        generationId: 'scene',
+        generationStatus: 'completed',
+        updatedAt: Date.now(),
+        passage: { ...passage, surroundingContext: 'Context after the selected passage:\nLATER3.' },
+      }),
+    );
+    expect(readStoryBoredSceneSession({ ownerUserId: 'account-a' })).toBeNull();
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+
+  it('does not trust an unverified passage just because the cache key changed', () => {
+    const key = 'storybored.scene-panel-session.v3';
+    const invalid = {
+      ownerUserId: 'account-a',
+      bookId: 'book-1',
+      generationId: 'test',
+      generationStatus: 'queued' as const,
+      passage: { ...passage, surroundingContext: 'LATER3.' },
+      updatedAt: Date.now(),
+    };
+    writeStoryBoredSceneSession(invalid);
+    expect(localStorage.getItem(key)).toBeNull();
+    localStorage.setItem(key, JSON.stringify({ ...invalid, version: 3 }));
+    expect(readStoryBoredSceneSession({ ownerUserId: 'account-a' })).toBeNull();
+    expect(localStorage.getItem(key)).toBeNull();
   });
 
   it('clears only the matching generation session', () => {

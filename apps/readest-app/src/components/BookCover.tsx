@@ -31,6 +31,7 @@ const BookCover: React.FC<BookCoverProps> = memo<BookCoverProps>(
     const [imageLoaded, setImageLoaded] = useState(false);
     const [imageError, setImageError] = useState(false);
 
+    const coverSrc = book.metadata?.coverImageUrl?.trim() || book.coverImageUrl?.trim();
     const shouldShowSpine = showSpine && imageLoaded && !imageError;
 
     const toggleImageVisibility = (showImage: boolean) => {
@@ -60,18 +61,18 @@ const BookCover: React.FC<BookCoverProps> = memo<BookCoverProps>(
     };
 
     useEffect(() => {
-      toggleImageVisibility(true);
-    }, [book.metadata?.coverImageUrl, book.coverImageUrl]);
+      toggleImageVisibility(Boolean(coverSrc));
+    }, [coverSrc]);
 
     return (
       <div
         ref={coverRef}
         className={clsx('book-cover-container relative flex h-full w-full', className)}
       >
-        {coverFit === 'crop' ? (
+        {!coverSrc ? null : coverFit === 'crop' ? (
           <>
             <Image
-              src={book.metadata?.coverImageUrl || book.coverImageUrl!}
+              src={coverSrc}
               alt={book.title}
               fill={true}
               loading='lazy'
@@ -92,7 +93,7 @@ const BookCover: React.FC<BookCoverProps> = memo<BookCoverProps>(
               )}
             >
               <Image
-                src={book.metadata?.coverImageUrl || book.coverImageUrl!}
+                src={coverSrc}
                 alt={book.title}
                 width={0}
                 height={0}
@@ -114,7 +115,8 @@ const BookCover: React.FC<BookCoverProps> = memo<BookCoverProps>(
 
         <div
           className={clsx(
-            'fallback-cover invisible absolute inset-0 p-2',
+            'fallback-cover absolute inset-0 p-2',
+            coverSrc && 'invisible',
             'text-neutral-content text-center font-serif font-medium',
             isPreview ? 'bg-base-200/50' : 'bg-base-100',
             imageClassName,

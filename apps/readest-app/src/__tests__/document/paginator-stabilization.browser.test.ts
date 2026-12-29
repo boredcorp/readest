@@ -253,6 +253,44 @@ describe('Paginator stabilization (browser)', () => {
   });
 
   describe('Stabilization suppresses scroll-to-anchor', () => {
+    it('keeps the third column anchored while a slow chapter fills the spread', async () => {
+      paginator = createPaginator();
+      paginator.setAttribute('max-column-count', '2');
+      paginator.setAttribute('max-inline-size', '500px');
+      const first =
+        '<p>One</p><p style="break-before:column">Two</p>' +
+        '<p style="break-before:column" id="target">Three</p>';
+      const adjacent = Promise.withResolvers<void>();
+      const sections = [first, '<p>Four</p>'].map((html, index) => ({
+        ...book.sections[index]!,
+        linear: 'yes',
+        load: async () => {
+          if (index) await adjacent.promise;
+          return 'about:blank';
+        },
+        loadContent: () => `<!doctype html><html><body><section>${html}</section></body></html>`,
+      }));
+      await paginator.open({ ...book, sections });
+      await paginator.goTo({ index: 0 });
+      try {
+        expect(paginator.columnCount).toBe(2);
+        await expect.poll(() => paginator.viewSize).toBe(paginator.size * 1.5);
+        const doc = paginator.getContents()[0]!.doc;
+        const range = doc.createRange();
+        range.selectNodeContents(doc.getElementById('target')!);
+        await paginator.scrollToAnchor!(range);
+        expect(paginator.containerPosition).toBeCloseTo(paginator.size / 2);
+        // Keep the last column clamped for longer than the 250ms scroll debounce.
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      } finally {
+        adjacent.resolve();
+      }
+      await waitForViews(paginator, 2);
+      await waitForFillComplete(paginator);
+      expect(paginator.getContents()).toHaveLength(2);
+      expect(paginator.containerPosition).toBeCloseTo(paginator.size);
+    });
+
     it('should not emit extra relocate events during initial fill', async () => {
       paginator = createPaginator();
       paginator.open(book);

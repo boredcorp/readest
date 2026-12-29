@@ -366,8 +366,12 @@
   height: 100%;
   color: var(--sb-muted);
 }
-[data-sb-library] .bookshelf-items.grid {
+/* Virtuoso computes columns from the viewport, so keep the gutter outside it. */
+[data-sb-library] .bookshelf:has(.bookshelf-items.grid) {
   padding-inline: calc(var(--sb-library-gutter) - 16px);
+}
+[data-sb-library] .bookshelf-items.grid {
+  padding-inline: 0;
   grid-template-columns: repeat(auto-fill, minmax(clamp(166px, 12.5vw, 202px), 1fr));
 }
 [data-sb-library] .bookshelf-items.flex {
@@ -670,8 +674,10 @@
   }
 }
 @media (max-width: 639px) {
-  [data-sb-library] .bookshelf-items.grid {
+  [data-sb-library] .bookshelf:has(.bookshelf-items.grid) {
     padding-inline: var(--sb-library-gutter);
+  }
+  [data-sb-library] .bookshelf-items.grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   [data-sb-library] .library-grid-item h4:first-child {

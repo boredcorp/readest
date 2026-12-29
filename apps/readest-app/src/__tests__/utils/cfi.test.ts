@@ -1,5 +1,37 @@
 import { describe, it, expect } from 'vitest';
-import { isCfiInLocation, findNearestCfi } from '@/utils/cfi';
+import * as CFI from 'foliate-js/epubcfi.js';
+import { isCfiInLocation, findNearestCfi, getEpubResumeLocation } from '@/utils/cfi';
+
+describe('getEpubResumeLocation', () => {
+  it('resumes at the visible paragraph when the spread ends on an inert skip link', () => {
+    const doc = document.implementation.createHTMLDocument();
+    doc.body.innerHTML =
+      '<section><p>First</p><p>Last</p></section><a cfi-inert="">Next chapter</a>';
+    const paragraph = doc.querySelectorAll('p')[1]!;
+    const visible = doc.createRange();
+    visible.setStart(paragraph, 0);
+    visible.setEnd(doc.querySelector('a')!, 0);
+    const saved = CFI.fromRange(visible);
+    const restored = CFI.toRange(doc, CFI.parse(getEpubResumeLocation(saved)));
+    expect(restored?.startContainer).toBe(paragraph);
+  });
+
+  it.each([
+    ['epubcfi(/6/2!/4,/2/44,)', 'epubcfi(/6/2!/4/2/44)'],
+    ['epubcfi(/6/6!/4,/2/46,)', 'epubcfi(/6/6!/4/2/46)'],
+  ])('restores the first visible paragraph of a split spread at %s', (saved, anchor) => {
+    expect(getEpubResumeLocation(saved)).toBe(anchor);
+  });
+
+  it.each([
+    'epubcfi(/6/2!/4/2/44)',
+    'epubcfi(/6/6!/4/4/54,/1:4,/1:15)',
+    'epubcfi(/6/2!/4,,)',
+    'chapter.xhtml#section',
+  ])('passes other viewer targets through unchanged at %s', (saved) => {
+    expect(getEpubResumeLocation(saved)).toBe(saved);
+  });
+});
 
 describe('isCfiInLocation', () => {
   it('should return true when cfi path starts with location path', () => {

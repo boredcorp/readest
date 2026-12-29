@@ -1,7 +1,13 @@
+import { createSceneGenerationRequestSchema } from '../../../../../../packages/types/dist/scene-generation.js';
 import type { StoryBoredPassage, StoryBoredSceneStatus } from './types';
 
-const STORAGE_KEY = 'storybored.scene-panel-session.v2';
-const LEGACY_STORAGE_KEY = 'storybored.scene-panel-session.v1';
+const STORAGE_KEY = 'storybored.scene-panel-session.v3';
+
+function discardLegacySessions(storage: Storage): void {
+  storage.removeItem('storybored.scene-panel-session.v1');
+  storage.removeItem('storybored.scene-panel-session.v2');
+}
+
 const SESSION_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const ACTIVE_STATUSES = new Set<StoryBoredSceneStatus>(['queued', 'prompting', 'generating']);
 const RESTORABLE_STATUSES = new Set<StoryBoredSceneStatus>([
@@ -12,7 +18,7 @@ const RESTORABLE_STATUSES = new Set<StoryBoredSceneStatus>([
 ]);
 
 export interface StoryBoredSceneSession {
-  version: 2;
+  version: 3;
   ownerUserId: string;
   bookId: string;
   generationId: string;
@@ -40,7 +46,7 @@ function parseSession(value: unknown): StoryBoredSceneSession | null {
   const passage = value['passage'];
 
   if (
-    value['version'] !== 2 ||
+    value['version'] !== 3 ||
     typeof value['ownerUserId'] !== 'string' ||
     value['ownerUserId'].length === 0 ||
     typeof value['bookId'] !== 'string' ||
@@ -56,13 +62,18 @@ function parseSession(value: unknown): StoryBoredSceneSession | null {
     return null;
   }
 
+  const parsed = createSceneGenerationRequestSchema.safeParse(passage);
+  if (!parsed.success) return null;
   return {
-    version: 2,
+    version: 3,
     ownerUserId: value['ownerUserId'],
     bookId: value['bookId'],
     generationId: value['generationId'],
     generationStatus: value['generationStatus'] as StoryBoredSceneStatus,
-    passage: passage as StoryBoredPassage,
+    passage: {
+      ...parsed.data,
+      ...(typeof passage['bookTitle'] === 'string' ? { bookTitle: passage['bookTitle'] } : {}),
+    },
     updatedAt: value['updatedAt'],
   };
 }
@@ -78,8 +89,10 @@ export function writeStoryBoredSceneSession(
   if (!storage) return;
 
   try {
-    storage.removeItem(LEGACY_STORAGE_KEY);
-    storage.setItem(STORAGE_KEY, JSON.stringify({ ...session, version: 2 }));
+    discardLegacySessions(storage);
+    const safeSession = parseSession({ ...session, version: 3 });
+    if (safeSession) storage.setItem(STORAGE_KEY, JSON.stringify(safeSession));
+    else storage.removeItem(STORAGE_KEY);
   } catch {}
 }
 
@@ -91,11 +104,14 @@ export function readStoryBoredSceneSession(input: {
   if (!storage) return null;
 
   try {
-    storage.removeItem(LEGACY_STORAGE_KEY);
+    discardLegacySessions(storage);
     if (!input.ownerUserId) return null;
 
     const session = parseSession(JSON.parse(storage.getItem(STORAGE_KEY) || 'null'));
-    if (!session) return null;
+    if (!session) {
+      storage.removeItem(STORAGE_KEY);
+      return null;
+    }
 
     const isExpired = Date.now() - session.updatedAt > SESSION_MAX_AGE_MS;
     const isWrongOwner = session.ownerUserId !== input.ownerUserId;
@@ -120,7 +136,7 @@ export function clearStoryBoredSceneSession(generationId?: string): void {
   if (!storage) return;
 
   try {
-    storage.removeItem(LEGACY_STORAGE_KEY);
+    discardLegacySessions(storage);
     const session = parseSession(JSON.parse(storage.getItem(STORAGE_KEY) || 'null'));
     if (generationId && session?.generationId !== generationId) return;
     storage.removeItem(STORAGE_KEY);

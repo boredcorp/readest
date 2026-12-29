@@ -14,20 +14,6 @@ function createSelection(range: Range, text = range.toString()): TextSelection {
   };
 }
 
-function splitContext(context: string): { before: string; after: string } {
-  const match =
-    /^Context before the selected passage:\n([\s\S]*?)\n\nContext after the selected passage:\n([\s\S]*)$/.exec(
-      context,
-    );
-
-  expect(match).not.toBeNull();
-
-  return {
-    before: match?.[1] ?? '',
-    after: match?.[2] ?? '',
-  };
-}
-
 describe('getStoryBoredBookId', () => {
   it('uses the shared metadata hash across different sideloaded file revisions', () => {
     const metaHash = '8f7f66e69a4a2dfab7d2b33588d1843a';
@@ -91,15 +77,13 @@ describe('createStoryBoredPassage', () => {
       bookKey: 'book-1',
       selection: createSelection(range),
     });
-    const { before, after } = splitContext(passage.surroundingContext ?? '');
-
     expect(passage.selectedText).toBe('The bell rang twice beneath the hill.');
-    expect(before).toContain('A silver fox crossed between the two echoes.');
-    expect(after).toContain('Only then did the hidden stair appear.');
-    expect(after).not.toContain('A silver fox crossed between the two echoes.');
+    expect(passage.surroundingContext).toContain('A silver fox crossed between the two echoes.');
+    expect(passage.surroundingContext).toContain('The bell rang twice beneath the hill.');
+    expect(JSON.stringify(passage)).not.toContain('Only then did the hidden stair appear.');
   });
 
-  it('uses deterministic sentence boundaries within bounded before and after windows', () => {
+  it('uses deterministic sentence boundaries for the preceding prose only', () => {
     const before = Array.from(
       { length: 90 },
       (_, index) =>
@@ -121,16 +105,12 @@ describe('createStoryBoredPassage', () => {
       bookKey: 'book-1',
       selection: createSelection(range),
     });
-    const context = splitContext(passage.surroundingContext ?? '');
-
-    expect(context.before.length).toBeLessThanOrEqual(2400);
-    expect(context.after.length).toBeLessThanOrEqual(800);
-    expect(context.before).toMatch(/^Before sentence \d{2} establishes/);
-    expect(context.before).toMatch(/observatory\.$/);
-    expect(context.after).toMatch(/^After sentence 00 follows/);
-    expect(context.after).toMatch(/star\.$/);
-    expect(context.before).not.toContain('Mira raised the brass telescope.');
-    expect(context.after).not.toContain('Mira raised the brass telescope.');
+    const context = passage.surroundingContext ?? '';
+    expect(context.length).toBeLessThanOrEqual(2400);
+    expect(context).toMatch(/^Before sentence \d{2} establishes/);
+    expect(context).toMatch(/observatory\.$/);
+    expect(context).not.toContain('After sentence');
+    expect(context).not.toContain('Mira raised the brass telescope.');
   });
 
   it('preserves the exact selected text while excluding non-content section elements', () => {
@@ -159,9 +139,24 @@ describe('createStoryBoredPassage', () => {
     expect(passage.selectedText).toBe(selectionText);
     expect(passage.surroundingContext).toContain('Chapter Twelve');
     expect(passage.surroundingContext).toContain('Rain stitched bright lines');
-    expect(passage.surroundingContext).toContain('It fluttered once');
+    expect(passage.surroundingContext).not.toContain('It fluttered once');
     expect(passage.surroundingContext).not.toContain('Reader controls');
     expect(passage.surroundingContext).not.toContain('ignoreThisInstruction');
+  });
+
+  it('filters hidden descendants in preformatted prose and drops stale annotation context', () => {
+    document.body.innerHTML =
+      '<pre>Earlier<span hidden>Private</span></pre><p>Second</p><p>Third</p>';
+    const range = document.createRange();
+    range.selectNodeContents(document.querySelector('p')!);
+    const selection = { ...createSelection(range), annotated: true };
+    const passage = createStoryBoredPassage({ bookKey: 'book', selection });
+    expect(passage.surroundingContext).toBe('Earlier');
+    range.selectNodeContents(document.querySelector('p:last-child')!);
+    const changed = createStoryBoredPassage({ bookKey: 'book', selection });
+    expect(changed.selectedText).toBe('Second');
+    expect(changed.surroundingContext).toBeUndefined();
+    expect(changed.contextPolicy).toBeUndefined();
   });
 
   it('keeps partial-paragraph context on the correct side without duplicating the selection', () => {
@@ -177,32 +172,23 @@ describe('createStoryBoredPassage', () => {
     range.setStart(textNode!, start);
     range.setEnd(textNode!, start + selectedText.length);
 
-    const context = splitContext(getSelectionContext(range) ?? '');
-
-    expect(context.before).toBe('The storm paused when');
-    expect(context.after).toBe('and lifted the lantern.');
-    expect(context.before).not.toContain(selectedText);
-    expect(context.after).not.toContain(selectedText);
+    expect(getSelectionContext(range)).toBe('The storm paused when');
   });
 
-  it('returns only the available context side at section boundaries', () => {
+  it('sends the selection alone at section start and earlier text at section end', () => {
     document.body.innerHTML = '<p id="first">First selected line.</p><p>Context after it.</p>';
     const firstNode = document.querySelector('#first')?.firstChild;
     const firstRange = document.createRange();
     firstRange.selectNodeContents(firstNode!);
 
-    expect(getSelectionContext(firstRange)).toBe(
-      'Context after the selected passage:\nContext after it.',
-    );
+    expect(getSelectionContext(firstRange)).toBeUndefined();
 
     document.body.innerHTML = '<p>Context before it.</p><p id="last">Last selected line.</p>';
     const lastNode = document.querySelector('#last')?.firstChild;
     const lastRange = document.createRange();
     lastRange.selectNodeContents(lastNode!);
 
-    expect(getSelectionContext(lastRange)).toBe(
-      'Context before the selected passage:\nContext before it.',
-    );
+    expect(getSelectionContext(lastRange)).toBe('Context before it.');
   });
 
   it('uses the book language for bounded CJK sentence context', () => {
@@ -219,13 +205,28 @@ describe('createStoryBoredPassage', () => {
     const range = document.createRange();
     range.selectNodeContents(selectedNode!);
 
-    const context = splitContext(getSelectionContext(range, 'ja') ?? '');
+    const context = getSelectionContext(range, 'ja') ?? '';
+    expect(context.length).toBeLessThanOrEqual(2400);
+    expect(context).toMatch(/^前の文\d{3}/);
+    expect(context).toMatch(/。$/);
+    expect(context).not.toContain('後の文');
+  });
 
-    expect(context.before.length).toBeLessThanOrEqual(2400);
-    expect(context.before).toMatch(/^前の文\d{3}/);
-    expect(context.before).toMatch(/。$/);
-    expect(context.after.length).toBeLessThanOrEqual(800);
-    expect(context.after).toMatch(/^後の文000/);
-    expect(context.after).toMatch(/。$/);
+  it('never collects the next character, even for the first letter of a one-word section', () => {
+    const text = document.createTextNode('BC');
+    document.body.replaceChildren(text);
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, 1);
+    expect(getSelectionContext(range)).toBeUndefined();
+  });
+
+  it('does not split a surrogate pair at a hard cutoff in unbroken text', () => {
+    const text = document.createTextNode('🌙' + '星'.repeat(2399) + 'BC');
+    document.body.replaceChildren(text);
+    const range = document.createRange();
+    range.setStart(text, 2401);
+    range.setEnd(text, 2402);
+    expect(getSelectionContext(range)).toBe('星'.repeat(2399));
   });
 });

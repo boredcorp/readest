@@ -6,7 +6,7 @@ import { Book } from '@/types/book';
 
 vi.mock('next/image', () => ({
   __esModule: true,
-  default: (props: Record<string, unknown>) => {
+  default: ({ fill: _fill, ...props }: Record<string, unknown>) => {
     // biome-ignore lint/a11y/useAltText: test mock; alt comes from spread props
     return <img {...props} />;
   },
@@ -25,6 +25,24 @@ const makeBook = (overrides?: Partial<Book>): Book =>
   }) as Book;
 
 describe('BookCover', () => {
+  it.each(['crop', 'fit'] as const)('uses the title when a %s cover is missing', (coverFit) => {
+    const cover = (coverImageUrl: Book['coverImageUrl']) => (
+      <BookCover book={makeBook({ coverImageUrl })} coverFit={coverFit} />
+    );
+    const { container, rerender } = render(cover(undefined));
+    const fallback = () => container.querySelector('.fallback-cover:not(.invisible)');
+    expect(container.querySelector('img')).toBeNull();
+    expect(fallback()?.textContent).toContain('Test Book');
+
+    rerender(cover('/cover.png'));
+    expect(container.querySelector('img')?.getAttribute('src')).toBe('/cover.png');
+    expect(fallback()).toBeNull();
+
+    rerender(cover(''));
+    expect(container.querySelector('img')).toBeNull();
+    expect(fallback()?.textContent).toContain('Test Author');
+  });
+
   it('passes loading="lazy" to crop-mode Image', () => {
     const { container } = render(<BookCover book={makeBook()} coverFit='crop' />);
     const img = container.querySelector('img.cover-image');

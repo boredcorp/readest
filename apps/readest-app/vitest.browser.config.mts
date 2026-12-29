@@ -30,6 +30,7 @@ export default defineConfig({
       'iso-639-3',
       'js-md5',
       'jwt-decode',
+      'react-virtuoso',
       'uuid',
     ],
     exclude: [

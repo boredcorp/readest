@@ -1,3 +1,4 @@
+import type { Book } from '@/types/book';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const AUTH_REQUIRED_MESSAGE = 'StoryBored authentication is required.';
@@ -31,6 +32,75 @@ describe('StoryBored reader client authentication', () => {
         redirect: 'error',
       }),
     );
+  });
+
+  it('sends only earlier prose after restoring personal and curated scenes', async () => {
+    vi.stubEnv('NEXT_PUBLIC_STORYBORED_API_BASE_URL', 'https://api.storybored.test');
+    const { createStoryBoredReaderClient } = await import('@/integrations/storybored/client');
+    const { createStoryBoredPassage } = await import('@/integrations/storybored/passage');
+    const { readStoryBoredSceneSession, writeStoryBoredSceneSession, clearStoryBoredSceneSession } =
+      await import('@/integrations/storybored/session');
+    const posted: string[] = [];
+    const client = createStoryBoredReaderClient({
+      accessToken: 'test',
+      fetchImpl: async (_url, init) => {
+        const body = String(init?.body);
+        posted.push(body);
+        return Response.json({
+          id: 'scene',
+          status: 'queued',
+          bookId: JSON.parse(body).bookId,
+          prompt: 'fixture',
+          createdAt: new Date().toISOString(),
+        });
+      },
+    });
+    try {
+      for (const book of [
+        { hash: 'personal' },
+        { hash: 'local', marketplace: { sourceKey: 'curated' } },
+      ]) {
+        for (const text of ['FIRST1. PICK2. LATER3.', 'PICK2. LATER3.', 'FIRST1. PICK2.']) {
+          const node = document.createTextNode(text);
+          document.body.replaceChildren(node);
+          const range = document.createRange();
+          const start = text.indexOf('PICK2.');
+          range.setStart(node, start);
+          range.setEnd(node, start + 6);
+          const passage = createStoryBoredPassage({
+            bookKey: 'book',
+            book: book as Book,
+            selection: { key: 's', index: 0, range, text: range.toString(), page: 1 },
+          });
+          const owner = { ownerUserId: 'reader', bookId: passage.bookId };
+          for (const generationStatus of ['queued', 'completed'] as const) {
+            writeStoryBoredSceneSession({
+              ...owner,
+              generationId: 'scene',
+              generationStatus,
+              updatedAt: Date.now(),
+              passage,
+            });
+            expect(localStorage.getItem('storybored.scene-panel-session.v3')).not.toContain(
+              'LATER3.',
+            );
+            expect(readStoryBoredSceneSession({ ...owner, ownerUserId: 'other' })).toBeNull();
+            const restored = readStoryBoredSceneSession(owner);
+            expect(restored?.generationStatus).toBe(generationStatus);
+            await client.createSceneGeneration(restored!.passage);
+            const payload = JSON.parse(posted.at(-1)!);
+            expect(payload.selectedText).toBe('PICK2.');
+            expect(payload.surroundingContext).toBe(start ? 'FIRST1.' : undefined);
+            expect(payload.contextPolicy).toBe(start ? 'preceding-only-v1' : undefined);
+          }
+        }
+      }
+      expect(posted).toHaveLength(12);
+      expect(posted.join('')).not.toContain('LATER3.');
+    } finally {
+      clearStoryBoredSceneSession();
+      document.body.replaceChildren();
+    }
   });
 
   it('rejects every protected operation before networking when no access token exists', async () => {

@@ -3,6 +3,7 @@ import type { User } from '@supabase/supabase-js';
 import { useCallback, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import useShortcuts from '@/hooks/useShortcuts';
 import type {
   StoryBoredOwnedLibraryScenePack,
   StoryBoredPassage,
@@ -130,6 +131,21 @@ function readerClient(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function ReadingView({ advance }: { advance: () => void }) {
+  const [open, setOpen] = useState(false);
+  useShortcuts({ onGoRight: advance, onGoDown: advance });
+  return (
+    <div role='toolbar' tabIndex={-1}>
+      {!open && (
+        <button type='button' onClick={() => setOpen(true)}>
+          Open scene
+        </button>
+      )}
+      <StoryBoredScenePanel isOpen={open} passage={passage} onClose={() => setOpen(false)} />
+    </div>
+  );
+}
+
 describe('StoryBored scene panel auth epoch', () => {
   beforeEach(() => {
     authMocks.current = {
@@ -205,8 +221,41 @@ describe('StoryBored scene panel auth epoch', () => {
     expect(document.activeElement).toBe(book);
   });
 
+  it('keeps style and return keys local to the panel, then restores reading shortcuts', async () => {
+    const advance = vi.fn();
+    const saved = { ...generation('old', 'completed'), selectedTextPreview: 'Earlier that day.' };
+    clientMocks.createClient.mockReturnValue(
+      readerClient({ listBookSceneGenerations: vi.fn().mockResolvedValue([saved]) }),
+    );
+
+    render(<ReadingView advance={advance} />);
+    const opener = screen.getByRole('button', { name: 'Open scene' });
+    opener.focus();
+    fireEvent.click(opener);
+    const savedScene = await screen.findByRole('button', { name: /Open saved scene/ });
+    const style = screen.getByRole('combobox', { name: 'Style' });
+    style.focus();
+    expect(fireEvent.keyDown(style, { key: 'ArrowDown' })).toBe(true);
+    fireEvent.click(savedScene);
+    const back = await screen.findByRole('button', { name: 'Back to book' });
+    back.focus();
+    expect(fireEvent.keyDown(back, { key: ' ' })).toBe(true);
+    fireEvent.click(back);
+
+    expect(advance).not.toHaveBeenCalled();
+    const toolbar = screen.getByRole('toolbar');
+    expect(document.activeElement).toBe(toolbar);
+    fireEvent.keyDown(toolbar, { key: 'ArrowDown' });
+    expect(advance).toHaveBeenCalledTimes(1);
+  });
+
   it('puts the selection before history and explains the cost and context before sending', async () => {
-    const selection = { ...passage, chapter: 'Moonrise', surroundingContext: 'Before and after.' };
+    const selection = {
+      ...passage,
+      chapter: 'Moonrise',
+      contextPolicy: 'preceding-only-v1' as const,
+      surroundingContext: 'Before.',
+    };
     const createSceneGeneration = vi.fn().mockResolvedValue(generation('new', 'queued'));
     clientMocks.createClient.mockReturnValue(readerClient({ createSceneGeneration }));
 
@@ -218,7 +267,10 @@ describe('StoryBored scene panel auth epoch', () => {
     expect(quote.compareDocumentPosition(style) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(style.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const generate = screen.getByRole('button', { name: 'Generate', description: /1 Ink/ });
-    expect(screen.getByText(/nearby text/i)).toBeTruthy();
+    expect(screen.getByText(/2,400 characters of earlier text/i)).toBeTruthy();
+    const prompt = screen.getByRole('textbox', { name: /Illustration prompt/i });
+    expect(prompt.getAttribute('maxlength')).toBe('4000');
+    fireEvent.change(prompt, { target: { value: '  Paint the lantern gold.  ' } });
     expect(createSceneGeneration).not.toHaveBeenCalled();
     fireEvent.change(style, { target: { value: 'soft-storybook' } });
     fireEvent.click(generate);
@@ -227,8 +279,42 @@ describe('StoryBored scene panel auth epoch', () => {
     expect(createSceneGeneration).toHaveBeenCalledExactlyOnceWith({
       ...selection,
       stylePreset: 'soft-storybook',
+      userPromptOverride: 'Paint the lantern gold.',
     });
     expect(screen.queryByText('1 Ink')).toBeNull();
+  });
+
+  it('preserves old scenes but requires reselection before another charge', async () => {
+    const old = { ...generation('old', 'failed'), requiresReselection: true };
+    const retrySceneGeneration = vi.fn();
+    clientMocks.createClient.mockReturnValue(
+      readerClient({
+        getSceneGeneration: vi.fn().mockResolvedValue(old),
+        retrySceneGeneration,
+      }),
+    );
+    render(<StoryBoredScenePanel isOpen passage={passage} generationId='old' onClose={vi.fn()} />);
+    await screen.findByText(/select this passage again/i);
+    expect(screen.getByRole('button', { name: 'Back to book' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.queryByText('1 Ink')).toBeNull();
+    expect(retrySceneGeneration).not.toHaveBeenCalled();
+  });
+
+  it('clears unsent directions when selecting another passage', () => {
+    clientMocks.createClient.mockReturnValue(readerClient({}));
+    const view = render(<StoryBoredScenePanel isOpen passage={passage} onClose={vi.fn()} />);
+    const textbox = () =>
+      screen.getByRole('textbox', { name: /Illustration prompt/i }) as HTMLTextAreaElement;
+    fireEvent.change(textbox(), { target: { value: 'private draft' } });
+    view.rerender(
+      <StoryBoredScenePanel
+        isOpen
+        passage={{ ...passage, selectedText: 'New selection' }}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(textbox().value).toBe('');
   });
 
   it('keeps the original style and discloses the reservation on retry', async () => {
