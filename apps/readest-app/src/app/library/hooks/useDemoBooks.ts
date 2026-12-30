@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { useEnv } from '@/context/EnvContext';
+import { isStoryBoredReaderEnabled } from '@/integrations/storybored/client';
 import { Book } from '@/types/book';
 import { getUserLang } from '@/utils/misc';
 import { isWebAppPlatform } from '@/services/environment';
@@ -23,6 +24,7 @@ export const useDemoBooks = () => {
   const isLoading = useRef(false);
 
   useEffect(() => {
+    if (isWebAppPlatform() && isStoryBoredReaderEnabled()) return;
     if (isLoading.current) return;
     isLoading.current = true;
 
