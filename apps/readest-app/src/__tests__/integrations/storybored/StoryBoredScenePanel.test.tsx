@@ -231,6 +231,8 @@ describe('StoryBored scene panel auth epoch', () => {
     render(<ReadingView advance={advance} />);
     const opener = screen.getByRole('button', { name: 'Open scene' });
     opener.focus();
+    expect(fireEvent.keyDown(opener, { key: ' ' })).toBe(true);
+    expect(advance).not.toHaveBeenCalled();
     fireEvent.click(opener);
     const savedScene = await screen.findByRole('button', { name: /Open saved scene/ });
     const style = screen.getByRole('combobox', { name: 'Style' });
@@ -247,6 +249,8 @@ describe('StoryBored scene panel auth epoch', () => {
     expect(document.activeElement).toBe(toolbar);
     fireEvent.keyDown(toolbar, { key: 'ArrowDown' });
     expect(advance).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(toolbar, { key: ' ' });
+    expect(advance).toHaveBeenCalledTimes(2);
   });
 
   it('puts the selection before history and explains the cost and context before sending', async () => {
