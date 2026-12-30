@@ -4,22 +4,39 @@ import type { CaptureResult } from 'posthog-js';
 const posthogMocks = vi.hoisted(() => ({
   capture: vi.fn(),
   captureException: vi.fn(),
+  init: vi.fn(),
+  register_for_session: vi.fn(),
+  reset: vi.fn(),
+  identify: vi.fn(),
   optIn: vi.fn(),
   optOut: vi.fn(),
 }));
 
-vi.mock('posthog-js', () => ({
-  default: {
+vi.mock('posthog-js', () => {
+  const methods = {
+    ...posthogMocks,
     capture: posthogMocks.capture,
     captureException: posthogMocks.captureException,
     opt_in_capturing: posthogMocks.optIn,
     opt_out_capturing: posthogMocks.optOut,
-  },
-}));
+    shutdown: vi.fn().mockResolvedValue(undefined),
+  };
+  return {
+    default: methods,
+    PostHog: class {
+      constructor() {
+        Object.assign(this, methods);
+      }
+    },
+  };
+});
 
 import {
   captureEvent,
   captureException,
+  captureSentryException,
+  setTelemetryUser,
+  optInTelemetry,
   POSTHOG_PRIVACY_CONFIG,
   REDACTED_SIGNED_URL,
   REDACTED_TELEMETRY_VALUE,
@@ -43,7 +60,9 @@ describe('reader telemetry privacy boundary', () => {
   });
 
   afterEach(() => {
+    setTelemetryUser(null);
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
   });
 
   test('fails closed without configured or fallback PostHog values', () => {
@@ -106,6 +125,9 @@ describe('reader telemetry privacy boundary', () => {
   });
 
   test('sanitizes explicit event properties before PostHog receives them', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    setTelemetryUser('reader');
+    expect(optInTelemetry()).toBe(true);
     captureEvent('scene_preview_opened', {
       sceneGenerationId: 'generation-safe-123',
       selectedText: 'SELECTED_TEXT_MARKER',
@@ -143,6 +165,9 @@ describe('reader telemetry privacy boundary', () => {
   });
 
   test('replaces raw exceptions with a safe error and sanitized metadata', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    setTelemetryUser('reader');
+    expect(optInTelemetry()).toBe(true);
     const rawError = new Error('RAW_ERROR_MARKER with SELECTED_PASSAGE_MARKER');
     rawError.name = 'sk-proj-ERROR_NAME_CREDENTIAL_MARKER';
 
@@ -192,6 +217,20 @@ describe('reader telemetry privacy boundary', () => {
     expect(serialized).not.toContain('RAW_PROVIDER_PAYLOAD_MARKER');
   });
 
+  test('sends nothing before affirmative consent, including direct diagnostic calls', async () => {
+    const request = vi.fn();
+    vi.stubGlobal('fetch', request);
+    vi.stubEnv('NEXT_PUBLIC_SENTRY_DSN', 'https://reader-public-key@errors.example.com/42');
+    vi.stubEnv('NEXT_PUBLIC_SENTRY_ENVIRONMENT', 'production');
+    vi.stubEnv('NEXT_PUBLIC_SENTRY_RELEASE', 'reader-test');
+    captureEvent('reader_event');
+    captureException(new Error('synthetic'));
+    await captureSentryException(new Error('synthetic'));
+    expect(posthogMocks.capture).not.toHaveBeenCalled();
+    expect(posthogMocks.captureException).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+  });
+
   test('honors the local telemetry opt-out before sanitizing or capturing', () => {
     const fetchMock = vi.fn(
       async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(null, { status: 200 }),
@@ -210,6 +249,30 @@ describe('reader telemetry privacy boundary', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  test('gates a Sentry-only configuration and aborts diagnostics on withdrawal', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('NEXT_PUBLIC_POSTHOG_HOST', '');
+    vi.stubEnv('NEXT_PUBLIC_POSTHOG_KEY', '');
+    vi.stubEnv('NEXT_PUBLIC_SENTRY_DSN', 'https://reader-public-key@errors.example.com/42');
+    vi.stubEnv('NEXT_PUBLIC_SENTRY_ENVIRONMENT', 'production');
+    vi.stubEnv('NEXT_PUBLIC_SENTRY_RELEASE', 'reader-test');
+    const send = vi.fn(
+      async (_url: RequestInfo | URL, _options?: RequestInit) =>
+        new Response(null, { status: 200 }),
+    );
+    setTelemetryUser('reader');
+    expect(optInTelemetry()).toBe(true);
+    await captureSentryException(new Error('synthetic'), {}, { fetchImplementation: send });
+    expect(send).toHaveBeenCalledOnce();
+    expect(posthogMocks.init).not.toHaveBeenCalled();
+    const signal = send.mock.calls[0]?.[1]?.signal;
+    expect(signal?.aborted).toBe(false);
+    setTelemetryUser(null);
+    expect(signal?.aborted).toBe(true);
+    await captureSentryException(new Error('synthetic'), {}, { fetchImplementation: send });
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   test('fails closed instead of sending untagged Sentry failures', () => {
     const fetchMock = vi.fn(
       async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(null, { status: 200 }),
@@ -224,6 +287,9 @@ describe('reader telemetry privacy boundary', () => {
   });
 
   test('sends a release-tagged deny-by-default Sentry envelope with no private input', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    setTelemetryUser('reader');
+    expect(optInTelemetry()).toBe(true);
     const fetchMock = vi.fn(
       async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(null, { status: 200 }),
     );

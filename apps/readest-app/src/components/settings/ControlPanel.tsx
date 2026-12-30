@@ -17,6 +17,7 @@ import {
   isAnnotationToolQuickAction,
 } from '@/app/reader/components/annotator/AnnotationTools';
 import NumberInput from './NumberInput';
+import TelemetrySetting from './TelemetrySetting';
 import Select from '../Select';
 
 const ControlPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }) => {
@@ -460,6 +461,8 @@ const ControlPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRes
           </div>
         </div>
       )}
+
+      {!isTauriAppPlatform() && <TelemetrySetting />}
 
       {isTauriAppPlatform() && (
         <div className='w-full' data-setting-id='settings.control.allowJavascript'>
