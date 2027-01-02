@@ -16,7 +16,7 @@ import {
   beginAuthSessionResolution,
   publishAuthSessionToken,
 } from '@/utils/auth-session-readiness';
-import posthog from 'posthog-js';
+import { setTelemetryUser } from '@/utils/telemetry';
 import { publishCloudSession } from '@/services/cloudOwnerSession';
 
 interface AuthContextType {
@@ -40,6 +40,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const isLoggingOutRef = useRef(false);
 
   const clearLocalSession = useCallback(() => {
+    setTelemetryUser(null);
     publishCloudSession(null);
     publishAuthSessionToken(null);
     localStorage.removeItem('token');
@@ -56,12 +57,12 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       if (session) {
         console.log('Syncing session');
         const { access_token, refresh_token, user } = session;
+        setTelemetryUser(user.id);
         publishCloudSession({ subject: user.id, token: access_token });
         localStorage.setItem('token', access_token);
         localStorage.setItem('refresh_token', refresh_token);
         localStorage.setItem('user', JSON.stringify(user));
         publishAuthSessionToken(access_token);
-        posthog.identify(user.id);
         setToken(access_token);
         setUser(user);
       } else {
@@ -95,6 +96,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   // context value — without this, login/logout/refresh would be recreated on
   // every render and the memo would always invalidate.
   const login = useCallback((newToken: string, newUser: User) => {
+    setTelemetryUser(newUser.id);
     publishCloudSession({ subject: newUser.id, token: newToken });
     console.log('Logging in');
     setToken(newToken);

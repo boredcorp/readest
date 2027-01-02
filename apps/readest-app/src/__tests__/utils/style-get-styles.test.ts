@@ -503,12 +503,22 @@ describe('getColorStyles branches (via getStyles)', () => {
     expect(css).not.toMatch(/^\s*img\s*\{[^}]*mix-blend-mode: multiply/m);
   });
 
-  it('sets bg-texture-id CSS variable', () => {
-    const vs = makeViewSettings({ backgroundTextureId: 'paper' });
+  it('keeps the bg-texture-id CSS variable for a custom image', () => {
+    const vs = makeViewSettings({ backgroundTextureId: 'ab3ced1' });
     const theme = makeThemeCode();
     const css = getStyles(vs, theme);
-    expect(css).toContain('--bg-texture-id: paper');
+    expect(css).toContain('--bg-texture-id: ab3ced1');
   });
+
+  it.each(['concrete', 'paper', 'sand', 'parchment', 'scrapbook', 'leaves', 'moon', 'night-sky'])(
+    'renders retired texture %s with the same color overrides as None',
+    (backgroundTextureId) => {
+      const vs = makeViewSettings({ backgroundTextureId, overrideColor: true });
+      const theme = makeThemeCode();
+      expect(getStyles(vs, theme)).toBe(getStyles({ ...vs, backgroundTextureId: 'none' }, theme));
+      expect(vs.backgroundTextureId).toBe(backgroundTextureId);
+    },
+  );
 
   it('sets bg-texture-id to none', () => {
     const vs = makeViewSettings({ backgroundTextureId: 'none' });

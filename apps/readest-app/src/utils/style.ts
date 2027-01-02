@@ -14,6 +14,7 @@ import {
   generateLightPalette,
   generateDarkPalette,
 } from '@/styles/themes';
+import { displayTextureId } from '@/styles/textures';
 import { getOSPlatform } from './misc';
 
 const getFontStyles = (
@@ -665,7 +666,7 @@ export const getStyles = (viewSettings: ViewSettings, themeCode?: ThemeCode) => 
     viewSettings.overrideColor!,
     viewSettings.invertImgColorInDark!,
     themeCode,
-    viewSettings.backgroundTextureId,
+    displayTextureId(viewSettings.backgroundTextureId),
     viewSettings.isEink,
   );
   const translationStyles = getTranslationStyles(viewSettings.showTranslateSource!);

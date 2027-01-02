@@ -1,6 +1,9 @@
-import posthog, { type CaptureResult } from 'posthog-js';
+import { PostHog, type CaptureResult } from 'posthog-js';
+import { getAppVersion } from './version';
 
 export const TELEMETRY_OPT_OUT_KEY = 'readest-telemetry-opt-out';
+const CONSENT_KEY = 'readest-telemetry-consent.v1';
+const CONSENT_CHANGED = 'readest-telemetry-change';
 export const REDACTED_TELEMETRY_VALUE = '[REDACTED]';
 export const REDACTED_SIGNED_URL = '[REDACTED_SIGNED_URL]';
 
@@ -276,29 +279,184 @@ export function resolveSentryConfig(
 
 export const isTelemetryConfigured = () => resolvePostHogConfig() !== null;
 
-export const hasOptedOutTelemetry = () => {
-  if (typeof window === 'undefined') return true;
+let owner: string | null | undefined;
+let consent: { requests: AbortController; client?: PostHog } | undefined;
+let blocked = false;
+let sdkFailed = false;
 
+// Neither the old default nor an old opt-out value of "false" grants consent.
+export function hasTelemetryConsent(): boolean {
+  if (!owner || blocked || sdkFailed || typeof window === 'undefined') return false;
   try {
-    return localStorage.getItem(TELEMETRY_OPT_OUT_KEY) === 'true';
+    return (
+      localStorage.getItem(CONSENT_KEY) === owner &&
+      localStorage.getItem(TELEMETRY_OPT_OUT_KEY) !== 'true'
+    );
   } catch {
-    return true;
+    return false;
   }
-};
+}
+
+export const hasOptedOutTelemetry = () => !hasTelemetryConsent();
+
+export function subscribeTelemetry(listener: () => void) {
+  window.addEventListener(CONSENT_CHANGED, listener);
+  return () => window.removeEventListener(CONSENT_CHANGED, listener);
+}
+
+// Older builds used PostHog's default persistent storage. Expire only this project's
+// identity, without loading the SDK or touching another project's preferences.
+export function clearLegacyAnalytics() {
+  const key = resolvePostHogConfig()?.key;
+  if (!key || !/^[a-zA-Z0-9_+/-]+=*$/.test(key)) return;
+  const prefix = 'ph_' + key.replace(/\+/g, 'PL').replace(/\//g, 'SL').replace(/=/g, 'EQ');
+  const name = prefix + '_posthog';
+  try {
+    for (const suffix of ['', '__flags', '__surveys']) localStorage.removeItem(name + suffix);
+    for (const suffix of [
+      '_posthog',
+      '_window_id',
+      '_primary_window_exists',
+      '_session_registered_properties',
+    ]) {
+      sessionStorage.removeItem(prefix + suffix);
+    }
+    for (const cookie of [name, name + '_cpm']) {
+      const expired = cookie + '=; Path=/; Max-Age=0';
+      document.cookie = expired;
+      if (location.hostname === 'reader.storybored.ai')
+        document.cookie = expired + '; Domain=storybored.ai';
+    }
+  } catch {
+    // Denied storage must not prevent reading.
+  }
+}
+
+function stopAnalytics() {
+  const previous = consent;
+  consent = undefined;
+  // The SDK retries failed requests even after opt-out. Revoke their transport
+  // before shutdown and never share it with a new account or a later grant.
+  previous?.requests.abort();
+  const client = previous?.client;
+  if (!client) return;
+  // reset also clears the SDK preference, so opt out last. Never interrupt sign-out.
+  try {
+    client.reset(true);
+  } catch {
+    sdkFailed = true;
+  }
+  try {
+    client.opt_out_capturing();
+  } catch {
+    sdkFailed = true;
+  }
+  try {
+    void client.shutdown().catch(() => {
+      sdkFailed = true;
+    });
+  } catch {
+    sdkFailed = true;
+  }
+}
+
+export function refreshTelemetry() {
+  if (typeof window === 'undefined') return;
+  const config = resolvePostHogConfig();
+  if (
+    !owner ||
+    !hasTelemetryConsent() ||
+    (!config && !resolveSentryConfig()) ||
+    process.env.NODE_ENV !== 'production' ||
+    typeof fetch !== 'function' ||
+    typeof AbortController === 'undefined'
+  ) {
+    stopAnalytics();
+  } else if (!consent) {
+    try {
+      const requests = new AbortController();
+      consent = { requests };
+      if (config) {
+        const client = new PostHog();
+        consent.client = client;
+        const fetchOptions: RequestInit = {
+          cache: 'no-store',
+          signal: requests.signal,
+          keepalive: false,
+        };
+        client.init(config.key, {
+          api_host: config.host,
+          api_transport: 'fetch',
+          disable_beacon: true,
+          fetch_options: fetchOptions,
+          persistence: 'memory',
+          reuseAnonymousId: true,
+          disable_persistence: true,
+          opt_out_capturing_by_default: true,
+          advanced_disable_flags: true,
+          disable_external_dependency_loading: true,
+          request_batching: false,
+          ...POSTHOG_PRIVACY_CONFIG,
+          before_send: (event) =>
+            !requests.signal.aborted && hasTelemetryConsent()
+              ? sanitizePostHogCapture(event)
+              : null,
+        });
+        client.opt_in_capturing({ captureEventName: false });
+        client.register_for_session({ $app_version: getAppVersion() });
+        client.identify(owner);
+      }
+    } catch {
+      sdkFailed = true;
+      stopAnalytics();
+    }
+  }
+  window.dispatchEvent(new Event(CONSENT_CHANGED));
+}
+
+export function setTelemetryUser(userId: string | null) {
+  if (owner !== userId) {
+    stopAnalytics();
+    try {
+      const previous = localStorage.getItem(CONSENT_KEY);
+      if (previous && previous !== userId && (owner === undefined || previous === owner)) {
+        localStorage.removeItem(CONSENT_KEY);
+      }
+    } catch {
+      blocked = true;
+    }
+    owner = userId;
+  }
+  refreshTelemetry();
+}
+
+export function handleTelemetryStorage(event: StorageEvent) {
+  if (!event.key || event.key === CONSENT_KEY || event.key === TELEMETRY_OPT_OUT_KEY) {
+    refreshTelemetry();
+  }
+}
 
 export const captureEvent = (event: string, properties?: Record<string, unknown>) => {
-  if (isTelemetryConfigured() && !hasOptedOutTelemetry()) {
-    posthog.capture(sanitizeTelemetryString(event), sanitizeTelemetryValue(properties));
+  if (consent?.client && hasTelemetryConsent()) {
+    try {
+      consent.client.capture(sanitizeTelemetryString(event), sanitizeTelemetryValue(properties));
+    } catch {
+      stopAnalytics();
+    }
   }
 };
 
 export const captureException = (error: unknown, properties?: Record<string, unknown>) => {
   if (hasOptedOutTelemetry()) return;
 
-  if (isTelemetryConfigured()) {
+  if (consent?.client) {
     const safeError = new Error(SAFE_ERROR_MESSAGE);
     safeError.name = sanitizeErrorName(error);
-    posthog.captureException(safeError, sanitizeTelemetryValue(properties));
+    try {
+      consent.client.captureException(safeError, sanitizeTelemetryValue(properties));
+    } catch {
+      stopAnalytics();
+    }
   }
 
   void captureSentryException(error, properties);
@@ -312,6 +470,7 @@ export async function captureSentryException(
     readonly sentryEnvironment?: SentryEnvironment;
   } = {},
 ): Promise<void> {
+  if (!consent || !hasTelemetryConsent()) return;
   const config = resolveSentryConfig(options.sentryEnvironment);
   if (!config) return;
 
@@ -349,6 +508,7 @@ export async function captureSentryException(
       headers: { 'Content-Type': 'application/x-sentry-envelope' },
       body: envelope,
       keepalive: true,
+      signal: consent.requests.signal,
     });
   } catch {
     // Telemetry must never surface or log the original application failure.
@@ -556,14 +716,37 @@ function hasSignedUrlParameter(url: URL): boolean {
   return false;
 }
 
-export const optInTelemetry = () => {
-  localStorage.setItem(TELEMETRY_OPT_OUT_KEY, 'false');
-  if (isTelemetryConfigured()) posthog.opt_in_capturing();
-};
-export const optOutTelemetry = () => {
-  localStorage.setItem(TELEMETRY_OPT_OUT_KEY, 'true');
-  if (isTelemetryConfigured()) posthog.opt_out_capturing();
-};
+export function optInTelemetry(): boolean {
+  if (!owner || sdkFailed || (!isTelemetryConfigured() && !resolveSentryConfig())) return false;
+  try {
+    localStorage.removeItem(TELEMETRY_OPT_OUT_KEY);
+    localStorage.setItem(CONSENT_KEY, owner);
+    blocked = false;
+  } catch {
+    blocked = true;
+  }
+  refreshTelemetry();
+  return hasTelemetryConsent();
+}
+
+export function optOutTelemetry(): boolean {
+  blocked = true;
+  stopAnalytics();
+  let saved = false;
+  try {
+    localStorage.removeItem(CONSENT_KEY);
+  } catch {
+    // Try the independent deny marker even if deleting the old grant failed.
+  }
+  try {
+    localStorage.setItem(TELEMETRY_OPT_OUT_KEY, 'true');
+    saved = true;
+  } catch {
+    // Keep this tab off even if the preference cannot be saved.
+  }
+  refreshTelemetry();
+  return saved;
+}
 
 function readPostHogEnvironment(): PostHogEnvironment {
   return {

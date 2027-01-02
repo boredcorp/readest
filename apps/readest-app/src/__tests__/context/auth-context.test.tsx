@@ -14,6 +14,8 @@ const authMocks = vi.hoisted(() => ({
   listeners: [] as AuthStateListener[],
   refreshSession: vi.fn(),
   signOut: vi.fn(),
+  identify: vi.fn(),
+  reset: vi.fn(),
 }));
 
 vi.mock('@/utils/supabase', () => ({
@@ -32,10 +34,20 @@ vi.mock('@/utils/supabase', () => ({
 }));
 
 vi.mock('posthog-js', () => ({
-  default: { identify: vi.fn() },
+  default: { identify: authMocks.identify },
+  PostHog: class {
+    init = vi.fn();
+    opt_in_capturing = vi.fn();
+    opt_out_capturing = vi.fn();
+    register_for_session = vi.fn();
+    shutdown = vi.fn().mockResolvedValue(undefined);
+    identify = authMocks.identify;
+    reset = authMocks.reset;
+  },
 }));
 
 import { AuthProvider, useAuth } from '@/context/AuthContext';
+import { optInTelemetry, setTelemetryUser } from '@/utils/telemetry';
 
 const testUser = {
   id: 'reader-1',
@@ -87,6 +99,8 @@ function renderAuthProbe() {
 describe('AuthContext memoization', () => {
   beforeEach(() => {
     authMocks.listeners.length = 0;
+    authMocks.identify.mockClear();
+    authMocks.reset.mockClear();
     authMocks.refreshSession.mockReset().mockResolvedValue({
       data: { session: null },
       error: null,
@@ -99,6 +113,8 @@ describe('AuthContext memoization', () => {
 
   afterEach(() => {
     cleanup();
+    setTelemetryUser(null);
+    vi.unstubAllEnvs();
   });
 
   test('returns the same context value reference when parent re-renders without state change', () => {
@@ -169,6 +185,42 @@ describe('AuthContext memoization', () => {
     expect(last.login).toBe(prev.login);
     expect(last.logout).toBe(prev.logout);
     expect(last.refresh).toBe(prev.refresh);
+  });
+
+  test('session sync does not identify a reader who has not consented', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('NEXT_PUBLIC_POSTHOG_HOST', 'https://telemetry.example.com');
+    vi.stubEnv('NEXT_PUBLIC_POSTHOG_KEY', 'phc_test_project');
+    const { getCurrent } = renderAuthProbe();
+    act(() => authMocks.listeners[0]?.('SIGNED_IN', testSession('one', 'two')));
+    expect(getCurrent().user?.id).toBe(testUser.id);
+    expect(authMocks.identify).not.toHaveBeenCalled();
+  });
+
+  test('direct login waits for consent and logout resets identity before remote completion', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('NEXT_PUBLIC_POSTHOG_HOST', 'https://telemetry.example.com');
+    vi.stubEnv('NEXT_PUBLIC_POSTHOG_KEY', 'phc_test_project');
+    const remote = deferred<void>();
+    authMocks.signOut.mockReturnValueOnce(remote.promise);
+    const { getCurrent } = renderAuthProbe();
+    act(() => getCurrent().login('synthetic', testUser));
+    expect(authMocks.identify).not.toHaveBeenCalled();
+    expect(optInTelemetry()).toBe(true);
+    expect(authMocks.identify).toHaveBeenCalledWith(testUser.id);
+    let logout: Promise<void> | undefined;
+    act(() => {
+      logout = getCurrent().logout();
+    });
+    expect(authMocks.reset).toHaveBeenCalledWith(true);
+    expect(authMocks.reset.mock.invocationCallOrder[0]).toBeLessThan(
+      authMocks.signOut.mock.invocationCallOrder[0]!,
+    );
+    await act(async () => {
+      remote.resolve();
+      await logout;
+    });
+    expect(authMocks.reset).toHaveBeenCalledOnce();
   });
 
   test('becomes ready only after Supabase resolves the initial session', () => {

@@ -3,6 +3,7 @@ import { MdRadioButtonChecked, MdClose, MdAdd, MdPlayCircleOutline } from 'react
 import { useTranslation } from '@/hooks/useTranslation';
 import { useResponsiveSize } from '@/hooks/useResponsiveSize';
 import Select from '@/components/Select';
+import { displayTextureId } from '@/styles/textures';
 
 interface Texture {
   id: string;
@@ -28,7 +29,7 @@ interface BackgroundTextureSelectorProps {
 const BackgroundTextureSelector: React.FC<BackgroundTextureSelectorProps> = ({
   predefinedTextures,
   customTextures,
-  selectedTextureId,
+  selectedTextureId: savedTextureId,
   backgroundOpacity,
   backgroundSize,
   onTextureSelect,
@@ -40,6 +41,7 @@ const BackgroundTextureSelector: React.FC<BackgroundTextureSelectorProps> = ({
   const _ = useTranslation();
   const iconSize24 = useResponsiveSize(24);
 
+  const selectedTextureId = displayTextureId(savedTextureId);
   const allTextures = [...predefinedTextures, ...customTextures];
 
   return (
@@ -56,12 +58,16 @@ const BackgroundTextureSelector: React.FC<BackgroundTextureSelectorProps> = ({
                 : 'border-base-300'
             }`}
             style={{
-              backgroundImage: texture.loaded ? `url("${texture.blobUrl || texture.url}")` : 'none',
+              backgroundImage:
+                texture.loaded && (texture.blobUrl || texture.url)
+                  ? `url("${texture.blobUrl || texture.url}")`
+                  : 'none',
               backgroundSize: 'cover',
               backgroundPosition: 'top',
               minHeight: '80px',
             }}
           >
+            {texture.id === 'none' && _('None')}
             {selectedTextureId === texture.id && (
               <MdRadioButtonChecked
                 size={iconSize24}

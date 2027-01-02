@@ -94,6 +94,11 @@ const useShortcuts = (actions: KeyActionHandlers, dependencies: React.Dependency
     if (event instanceof KeyboardEvent) {
       const { key, ctrlKey, altKey, metaKey, shiftKey } = event;
 
+      // Let Space activate a focused button without turning a page or pausing speech.
+      if (key === ' ' && activeElement.tagName === 'BUTTON' && !ctrlKey && !altKey && !metaKey) {
+        return;
+      }
+
       if (isNoteEditor && !((key === 'Enter' && ctrlKey) || key == 'Escape')) {
         return;
       }

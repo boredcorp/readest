@@ -1,3 +1,5 @@
+import { isStoryBoredReaderEnabled } from '@/integrations/storybored/client';
+import { isWebAppPlatform } from '@/services/environment';
 import { isCJKEnv } from '@/utils/misc';
 import { getFilename } from '@/utils/path';
 import { md5Fingerprint } from '@/utils/md5';
@@ -94,8 +96,8 @@ const getAdditionalCJKFontFaces = () => `
 `;
 
 export const mountAdditionalFonts = async (document: Document, isCJK = false) => {
-  // Web chapters only allow packaged resources. Keep the Reader's local
-  // and custom fonts without injecting blocked third-party stylesheets.
+  // The StoryBored shell has no chapter marker. Keep it on local fonts too.
+  if (isWebAppPlatform() && isStoryBoredReaderEnabled()) return;
   if (document.head.querySelector('meta[data-readest-local-media]')) return;
   const mountCJKFonts = isCJK || isCJKEnv();
 

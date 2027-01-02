@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('@/utils/misc', () => ({ isCJKEnv: vi.fn(() => false) }));
+vi.mock('@/services/environment', () => ({ isWebAppPlatform: vi.fn(() => true) }));
+vi.mock('@/integrations/storybored/client', () => ({
+  isStoryBoredReaderEnabled: vi.fn(() => false),
+}));
 vi.mock('@/utils/path', () => ({
   getFilename: vi.fn((path: string) => path.split('/').pop() || path),
 }));
@@ -9,6 +13,8 @@ vi.mock('@/utils/md5', () => ({
 }));
 
 import { isCJKEnv } from '@/utils/misc';
+import { isWebAppPlatform } from '@/services/environment';
+import { isStoryBoredReaderEnabled } from '@/integrations/storybored/client';
 import {
   getFontName,
   getFontId,
@@ -305,6 +311,42 @@ describe('mountAdditionalFonts', () => {
     // Reset document head between tests
     document.head.innerHTML = '';
     vi.mocked(isCJKEnv).mockReturnValue(false);
+    vi.mocked(isWebAppPlatform).mockReturnValue(true);
+    vi.mocked(isStoryBoredReaderEnabled).mockReturnValue(false);
+  });
+
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+  ] as const)(
+    'keeps StoryBored web fonts local (CJK locale %s, explicit %s)',
+    async (locale, cjk) => {
+      vi.mocked(isStoryBoredReaderEnabled).mockReturnValue(true);
+      vi.mocked(isCJKEnv).mockReturnValue(locale);
+      const doc = document.implementation.createHTMLDocument();
+      mountCustomFont(doc, {
+        id: 'local',
+        name: 'Local',
+        path: 'local.ttf',
+        blobUrl: 'blob:https://reader.example/local',
+      });
+      const head = doc.head.innerHTML;
+      await mountAdditionalFonts(doc, cjk);
+      expect(doc.head.innerHTML).toBe(head);
+      expect(doc.querySelector('#custom-font-local')?.textContent).toContain('blob:');
+    },
+  );
+
+  it('keeps additional fonts for native Reader but respects local-only documents', async () => {
+    vi.mocked(isStoryBoredReaderEnabled).mockReturnValue(true);
+    vi.mocked(isWebAppPlatform).mockReturnValue(false);
+    const doc = document.implementation.createHTMLDocument();
+    await mountAdditionalFonts(doc);
+    expect(doc.querySelector('link[href*="fonts.googleapis.com"]')).not.toBeNull();
+    doc.head.innerHTML = '<meta data-readest-local-media>';
+    await mountAdditionalFonts(doc, true);
+    expect(doc.querySelector('link, style')).toBeNull();
   });
 
   it('should mount basic Google Fonts link tags', async () => {
