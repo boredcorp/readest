@@ -1,7 +1,15 @@
 import { create } from 'zustand';
+import type { Book } from '@/types/book';
+import { type CloudPart, isUnfinishedRemoval } from '@/integrations/learningbored/cloud-deletion';
 
 export type TransferType = 'upload' | 'download' | 'delete';
-export type TransferStatus = 'pending' | 'in_progress' | 'completed' | 'failed' | 'cancelled';
+export type TransferStatus =
+  | 'pending'
+  | 'in_progress'
+  | 'cleanup_pending'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
 
 export interface TransferItem {
   id: string;
@@ -15,12 +23,19 @@ export interface TransferItem {
   transferSpeed: number; // bytes per second
   error?: string;
   retryCount: number;
+  retryAt?: number;
   maxRetries: number;
   createdAt: number;
   startedAt?: number;
   completedAt?: number;
   priority: number; // Lower = higher priority
   isBackground: boolean;
+  remaining?: CloudPart[];
+  removalTarget?: Pick<Book, 'sourceTitle' | 'format' | 'deletedAt'>;
+  copyAfter?: string;
+  copyAttempt?: string;
+  deviceGeneration?: string;
+  inventory?: { keys: string[]; bookRemoved: boolean };
 }
 
 interface TransferState {
@@ -40,6 +55,8 @@ interface TransferState {
     type: TransferType,
     priority?: number,
     isBackground?: boolean,
+    copyAfter?: string,
+    deviceGeneration?: string,
   ) => string;
   removeTransfer: (transferId: string) => void;
   updateTransferProgress: (
@@ -51,7 +68,7 @@ interface TransferState {
   ) => void;
   setTransferStatus: (transferId: string, status: TransferStatus, error?: string) => void;
   retryTransfer: (transferId: string) => void;
-  incrementRetryCount: (transferId: string) => void;
+  incrementRetryCount: (transferId: string, retryAt?: number) => void;
 
   // Queue control
   pauseQueue: () => void;
@@ -85,6 +102,31 @@ const generateTransferId = (): string => {
   return `${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
 };
 
+export function createTransfer(
+  bookHash: string,
+  bookTitle: string,
+  type: TransferType,
+  priority = 10,
+  isBackground = false,
+): TransferItem {
+  return {
+    id: generateTransferId(),
+    bookHash,
+    bookTitle,
+    type,
+    status: 'pending',
+    progress: 0,
+    totalBytes: 0,
+    transferredBytes: 0,
+    transferSpeed: 0,
+    retryCount: 0,
+    maxRetries: 3,
+    createdAt: Date.now(),
+    priority,
+    isBackground,
+  };
+}
+
 export const useTransferStore = create<TransferState>((set, get) => ({
   transfers: {},
   isQueuePaused: false,
@@ -94,24 +136,19 @@ export const useTransferStore = create<TransferState>((set, get) => ({
 
   setIsTransferQueueOpen: (isOpen) => set({ isTransferQueueOpen: isOpen }),
 
-  addTransfer: (bookHash, bookTitle, type, priority = 10, isBackground = false) => {
-    const id = generateTransferId();
-    const transfer: TransferItem = {
-      id,
-      bookHash,
-      bookTitle,
-      type,
-      status: 'pending',
-      progress: 0,
-      totalBytes: 0,
-      transferredBytes: 0,
-      transferSpeed: 0,
-      retryCount: 0,
-      maxRetries: 3,
-      createdAt: Date.now(),
-      priority,
-      isBackground,
-    };
+  addTransfer: (
+    bookHash,
+    bookTitle,
+    type,
+    priority = 10,
+    isBackground = false,
+    copyAfter,
+    deviceGeneration,
+  ) => {
+    const transfer = createTransfer(bookHash, bookTitle, type, priority, isBackground);
+    if (copyAfter) transfer.copyAfter = copyAfter;
+    if (deviceGeneration) transfer.deviceGeneration = deviceGeneration;
+    const { id } = transfer;
 
     set((state) => ({
       transfers: { ...state.transfers, [id]: transfer },
@@ -153,6 +190,7 @@ export const useTransferStore = create<TransferState>((set, get) => ({
       if (!transfer) return state;
 
       const updates: Partial<TransferItem> = { status, error };
+      if (status !== 'pending') updates.retryAt = undefined;
 
       if (status === 'in_progress' && !transfer.startedAt) {
         updates.startedAt = Date.now();
@@ -186,6 +224,7 @@ export const useTransferStore = create<TransferState>((set, get) => ({
             transferredBytes: 0,
             transferSpeed: 0,
             error: undefined,
+            retryAt: undefined,
             startedAt: undefined,
             completedAt: undefined,
           },
@@ -194,7 +233,7 @@ export const useTransferStore = create<TransferState>((set, get) => ({
     });
   },
 
-  incrementRetryCount: (transferId) => {
+  incrementRetryCount: (transferId, retryAt) => {
     set((state) => {
       const transfer = state.transfers[transferId];
       if (!transfer) return state;
@@ -205,6 +244,7 @@ export const useTransferStore = create<TransferState>((set, get) => ({
           [transferId]: {
             ...transfer,
             retryCount: transfer.retryCount + 1,
+            retryAt,
           },
         },
       };
@@ -230,7 +270,10 @@ export const useTransferStore = create<TransferState>((set, get) => ({
     set((state) => {
       const remaining: Record<string, TransferItem> = {};
       Object.entries(state.transfers).forEach(([id, transfer]) => {
-        if (transfer.status !== 'failed' && transfer.status !== 'cancelled') {
+        if (
+          isUnfinishedRemoval(transfer) ||
+          (transfer.status !== 'failed' && transfer.status !== 'cancelled')
+        ) {
           remaining[id] = transfer;
         }
       });
@@ -238,7 +281,12 @@ export const useTransferStore = create<TransferState>((set, get) => ({
     });
   },
 
-  clearAll: () => set({ transfers: {} }),
+  clearAll: () =>
+    set((state) => ({
+      transfers: Object.fromEntries(
+        Object.entries(state.transfers).filter(([, item]) => isUnfinishedRemoval(item)),
+      ),
+    })),
 
   getPendingTransfers: () => {
     return Object.values(get().transfers).filter((t) => t.status === 'pending');
@@ -268,7 +316,8 @@ export const useTransferStore = create<TransferState>((set, get) => ({
   getQueueStats: () => {
     const transfers = Object.values(get().transfers);
     return {
-      pending: transfers.filter((t) => t.status === 'pending').length,
+      pending: transfers.filter((t) => t.status === 'pending' || t.status === 'cleanup_pending')
+        .length,
       active: transfers.filter((t) => t.status === 'in_progress').length,
       completed: transfers.filter((t) => t.status === 'completed').length,
       failed: transfers.filter((t) => t.status === 'failed' || t.status === 'cancelled').length,

@@ -13,6 +13,11 @@ import { downloadFile } from '@/libs/storage';
 import { Toast } from '@/components/Toast';
 import { useThemeStore } from '@/store/themeStore';
 import { useTranslation } from '@/hooks/useTranslation';
+import {
+  getLearningBoredPrivateBetaPolicy,
+  LEARNINGBORED_PRIVATE_BETA_DISABLED_MESSAGE,
+} from '@/integrations/learningbored/private-beta-policy';
+import { confirmLearningBoredImport } from '@/integrations/learningbored/presentation/import-privacy';
 import { useLibraryStore } from '@/store/libraryStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { transferManager } from '@/services/transferManager';
@@ -63,6 +68,19 @@ interface HistoryEntry {
 }
 
 export default function BrowserPage() {
+  const _ = useTranslation();
+  if (!getLearningBoredPrivateBetaPolicy().allowExternalSync) {
+    return (
+      <main>
+        <p>{_(LEARNINGBORED_PRIVATE_BETA_DISABLED_MESSAGE)}</p>
+        <a href='/library'>{_('Go to Library')}</a>
+      </main>
+    );
+  }
+  return <CatalogBrowser />;
+}
+
+function CatalogBrowser() {
   const _ = useTranslation();
   const router = useRouter();
   const { appService } = useEnv();
@@ -425,6 +443,7 @@ export default function BrowserPage() {
           }
           return;
         } else {
+          if (!(await confirmLearningBoredImport(appService, _))) return;
           const username = usernameRef.current || '';
           const password = passwordRef.current || '';
           const customHeaders = customHeadersRef.current;
@@ -476,7 +495,7 @@ export default function BrowserPage() {
             const book = await appService.importBook(dstFilePath, library);
             if (user && book && !book.uploadedAt && settings.autoUpload) {
               setTimeout(() => {
-                transferManager.queueUpload(book);
+                transferManager.queueAutoUpload(book, user.id, _);
               }, 3000);
             }
             setLibrary(library);

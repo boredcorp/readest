@@ -13,6 +13,7 @@ import { useSidebarStore } from '@/store/sidebarStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { BookSearchConfig, BookSearchMatch, BookSearchResult } from '@/types/book';
 import { useResponsiveSize } from '@/hooks/useResponsiveSize';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import { debounce } from '@/utils/debounce';
 import { isCJKStr } from '@/utils/lang';
 import { createRejectFilter } from '@/utils/node';
@@ -49,10 +50,13 @@ const SearchBar: React.FC<SearchBarProps> = ({ isVisible, bookKey, onHideSearchB
   const inputFocusedRef = useRef(false);
 
   const bookHash = useMemo(() => bookKey.split('-')[0]!, [bookKey]);
-  const historyStorageKey = useMemo(() => `${SEARCH_HISTORY_KEY}-${bookHash}`, [bookHash]);
+  // Both stores are keyed by book, so two accounts opening the same EPUB share them.
+  const persistSearch = !getLearningBoredPrivateBetaPolicy().active;
+  const historyStorageKey = persistSearch ? `${SEARCH_HISTORY_KEY}-${bookHash}` : null;
+  const cacheDir = persistSearch ? `${SEARCH_CACHE_DIR}/${bookHash}` : null;
 
   const [searchHistory, setSearchHistory] = useState<string[]>(() => {
-    if (typeof window !== 'undefined') {
+    if (historyStorageKey && typeof window !== 'undefined') {
       const saved = localStorage.getItem(historyStorageKey);
       return saved ? JSON.parse(saved) : [];
     }
@@ -60,12 +64,13 @@ const SearchBar: React.FC<SearchBarProps> = ({ isVisible, bookKey, onHideSearchB
   });
 
   useEffect(() => {
-    const saved = localStorage.getItem(historyStorageKey);
+    const saved = historyStorageKey && localStorage.getItem(historyStorageKey);
     setSearchHistory(saved ? JSON.parse(saved) : []);
   }, [historyStorageKey]);
 
   const addToHistory = useCallback(
     (term: string) => {
+      if (!historyStorageKey) return;
       const filtered = searchHistory.filter((t) => t !== term);
       const updated = [term, ...filtered].slice(0, MAX_SEARCH_HISTORY);
       localStorage.setItem(historyStorageKey, JSON.stringify(updated));
@@ -86,6 +91,7 @@ const SearchBar: React.FC<SearchBarProps> = ({ isVisible, bookKey, onHideSearchB
   };
 
   const handleClearHistory = async () => {
+    if (!historyStorageKey) return;
     setSearchHistory([]);
     localStorage.removeItem(historyStorageKey);
     await clearSearchCache();
@@ -106,8 +112,9 @@ const SearchBar: React.FC<SearchBarProps> = ({ isVisible, bookKey, onHideSearchB
       term: string,
       config: BookSearchConfig,
     ): Promise<BookSearchResult[] | BookSearchMatch[] | null> => {
+      if (!cacheDir) return null;
       const cacheKey = getSearchCacheKey(term, config);
-      const cachePath = `${SEARCH_CACHE_DIR}/${bookHash}/${cacheKey}.json`;
+      const cachePath = `${cacheDir}/${cacheKey}.json`;
       try {
         if (await appService?.exists(cachePath, 'Cache')) {
           const content = await appService?.readFile(cachePath, 'Cache', 'text');
@@ -118,7 +125,7 @@ const SearchBar: React.FC<SearchBarProps> = ({ isVisible, bookKey, onHideSearchB
       }
       return null;
     },
-    [bookHash, appService, getSearchCacheKey],
+    [cacheDir, appService, getSearchCacheKey],
   );
 
   const saveSearchCache = useCallback(
@@ -127,8 +134,8 @@ const SearchBar: React.FC<SearchBarProps> = ({ isVisible, bookKey, onHideSearchB
       config: BookSearchConfig,
       results: BookSearchResult[] | BookSearchMatch[],
     ) => {
+      if (!cacheDir) return;
       const cacheKey = getSearchCacheKey(term, config);
-      const cacheDir = `${SEARCH_CACHE_DIR}/${bookHash}`;
       const cachePath = `${cacheDir}/${cacheKey}.json`;
       try {
         if (!(await appService?.exists(cacheDir, 'Cache'))) {
@@ -139,11 +146,11 @@ const SearchBar: React.FC<SearchBarProps> = ({ isVisible, bookKey, onHideSearchB
         console.error('Failed to save search cache:', error);
       }
     },
-    [bookHash, appService, getSearchCacheKey],
+    [cacheDir, appService, getSearchCacheKey],
   );
 
   const clearSearchCache = useCallback(async () => {
-    const cacheDir = `${SEARCH_CACHE_DIR}/${bookHash}`;
+    if (!cacheDir) return;
     try {
       if (await appService?.exists(cacheDir, 'Cache')) {
         await appService?.deleteDir(cacheDir, 'Cache', true);
@@ -151,7 +158,7 @@ const SearchBar: React.FC<SearchBarProps> = ({ isVisible, bookKey, onHideSearchB
     } catch (error) {
       console.error('Failed to clear search cache:', error);
     }
-  }, [bookHash, appService]);
+  }, [cacheDir, appService]);
 
   const view = getView(bookKey)!;
   const config = getConfig(bookKey)!;
@@ -223,8 +230,6 @@ const SearchBar: React.FC<SearchBarProps> = ({ isVisible, bookKey, onHideSearchB
 
   const handleSearch = useCallback(
     async (term: string) => {
-      console.log('searching for:', term);
-
       const searchConfig = config.searchConfig as BookSearchConfig;
       const cachedResults = await getSearchCache(term, searchConfig);
       if (cachedResults) {
@@ -335,6 +340,7 @@ const SearchBar: React.FC<SearchBarProps> = ({ isVisible, bookKey, onHideSearchB
         <input
           ref={inputRef}
           type='text'
+          autoComplete={persistSearch ? undefined : 'off'}
           value={searchTerm}
           spellCheck={false}
           onChange={handleInputChange}
@@ -380,7 +386,7 @@ const SearchBar: React.FC<SearchBarProps> = ({ isVisible, bookKey, onHideSearchB
         </div>
       </div>
 
-      {searchHistory.length > 0 && !searchTerm && (
+      {persistSearch && searchHistory.length > 0 && !searchTerm && (
         <div className='relative flex'>
           <div
             className={clsx(

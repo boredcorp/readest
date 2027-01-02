@@ -5,6 +5,7 @@ import { useReaderStore } from '@/store/readerStore';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { KOSyncClient, KoSyncProgress } from '@/services/sync/KOSyncClient';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import { Book, BookProgress, FIXED_LAYOUT_FORMATS } from '@/types/book';
 import { BookDoc } from '@/libs/document';
 import { debounce } from '@/utils/debounce';
@@ -43,7 +44,11 @@ export const useKOSync = (bookKey: string) => {
   const progress = getProgress(bookKey);
 
   useEffect(() => {
-    if (!settings.kosync.username || !settings.kosync.userkey) {
+    if (
+      !getLearningBoredPrivateBetaPolicy().allowExternalSync ||
+      !settings.kosync.username ||
+      !settings.kosync.userkey
+    ) {
       setKOSyncClient(null);
       return;
     }

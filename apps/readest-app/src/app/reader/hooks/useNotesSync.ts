@@ -1,6 +1,11 @@
 import { useCallback, useEffect } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useSync } from '@/hooks/useSync';
+import { getBookLookupMetaHash, matchesSyncedBook } from '@/integrations/learningbored/book';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
+import { notePending, noteRevision } from '@/integrations/learningbored/private-note-sync';
+import { usePrivateNoteDelivery } from '@/integrations/learningbored/usePrivateNoteDelivery';
+import { removeBookNoteOverlays } from '@/app/reader/utils/annotatorUtil';
 import { BookNote, FIXED_LAYOUT_FORMATS } from '@/types/book';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useReaderStore } from '@/store/readerStore';
@@ -11,11 +16,13 @@ import { getIndexFromCfi } from '@/utils/cfi';
 
 export const useNotesSync = (bookKey: string) => {
   const { user } = useAuth();
-  const { syncedNotes, syncNotes, lastSyncedAtNotes } = useSync(bookKey);
+  const { syncedNotes, syncNotes, lastSyncedAtNotes, useSyncInited, noteUploadFailed } =
+    useSync(bookKey);
   const { getConfig, setConfig, getBookData } = useBookDataStore();
   const { getView } = useReaderStore();
 
   const config = getConfig(bookKey);
+  const privateNotes = getLearningBoredPrivateBetaPolicy().active;
 
   const populateXPointersForPush = async (notes: BookNote[]): Promise<BookNote[]> => {
     const bookData = getBookData(bookKey);
@@ -27,7 +34,7 @@ export const useNotesSync = (bookKey: string) => {
 
     const enriched: BookNote[] = [];
     for (const note of notes) {
-      if (note.cfi && !note.xpointer0) {
+      if (note.cfi && !note.xpointer0 && !(privateNotes && note.deletedAt)) {
         try {
           const contents = view.renderer.getContents();
           const primaryIndex = view.renderer.primaryIndex;
@@ -43,7 +50,8 @@ export const useNotesSync = (bookKey: string) => {
               ...note,
               xpointer0: xpResult.pos0 || xpResult.xpointer,
               xpointer1: xpResult.pos1,
-              updatedAt: Date.now(),
+              // Converting an existing position is not a new edit.
+              updatedAt: privateNotes ? note.updatedAt : Date.now(),
             });
             continue;
           }
@@ -59,12 +67,16 @@ export const useNotesSync = (bookKey: string) => {
   const convertXPointersOnPull = async (notes: BookNote[]): Promise<BookNote[]> => {
     const bookData = getBookData(bookKey);
     const book = bookData?.book;
-    if (!book || FIXED_LAYOUT_FORMATS.has(book.format)) return notes.filter((n) => n.cfi);
+    if (!book || FIXED_LAYOUT_FORMATS.has(book.format)) {
+      return notes.filter((n) => n.cfi || (privateNotes && n.deletedAt));
+    }
 
     const view = getView(bookKey);
     const converted: BookNote[] = [];
     for (const note of notes) {
-      if (note.xpointer0 && !note.cfi) {
+      if (privateNotes && note.deletedAt) {
+        converted.push(note);
+      } else if (note.xpointer0 && !note.cfi) {
         try {
           let cfi: string | undefined;
           if (note.xpointer1) {
@@ -97,7 +109,12 @@ export const useNotesSync = (bookKey: string) => {
                 // Page resolution failed — keep original page
               }
             }
-            converted.push({ ...note, cfi, page, updatedAt: Date.now() });
+            converted.push({
+              ...note,
+              cfi,
+              page,
+              updatedAt: privateNotes ? note.updatedAt : Date.now(),
+            });
           }
         } catch {
           // Conversion failed — discard note
@@ -116,34 +133,51 @@ export const useNotesSync = (bookKey: string) => {
     if (!config?.location || !book || !user) return {};
 
     const bookNotes = config.booknotes ?? [];
-    const newNotes = bookNotes.filter(
-      (note) =>
-        !note.xpointer0 ||
-        lastSyncedAtNotes < note.updatedAt ||
-        lastSyncedAtNotes < (note.deletedAt ?? 0),
-    );
-    newNotes.forEach((note) => {
-      note.bookHash = book.hash;
-      note.metaHash = book.metaHash;
-    });
+    // Editors can mutate a note in place during conversion or upload. Always
+    // acknowledge the exact snapshot sent, never a later removal or edit.
+    const newNotes = bookNotes
+      .filter((note) =>
+        privateNotes
+          ? notePending(config, note)
+          : !note.xpointer0 ||
+            lastSyncedAtNotes < note.updatedAt ||
+            lastSyncedAtNotes < (note.deletedAt ?? 0),
+      )
+      .map((note) => ({ ...note, bookHash: book.hash, metaHash: book.metaHash }));
     return {
       notes: newNotes,
       lastSyncedAt: lastSyncedAtNotes,
     };
-  }, [user, bookKey, lastSyncedAtNotes, getConfig, getBookData]);
+  }, [user, bookKey, lastSyncedAtNotes, getConfig, getBookData, privateNotes]);
+
+  usePrivateNoteDelivery(
+    bookKey,
+    privateNotes && config?.location && useSyncInited ? user?.id : undefined,
+    config,
+    noteUploadFailed,
+    async (signal) => {
+      const book = getBookData(bookKey)?.book;
+      if (!book) return;
+      const notes = await populateXPointersForPush(getNewNotes().notes ?? []);
+      if (!signal.aborted)
+        await syncNotes(notes, book.hash, getBookLookupMetaHash(book.metaHash), 'both');
+    },
+  );
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const handleAutoSync = useCallback(
     throttle(
       () => {
         const book = getBookData(bookKey)?.book;
+        if (!book) return;
+        const metaHash = getBookLookupMetaHash(book.metaHash);
         const newNotes = getNewNotes();
         if (newNotes.notes?.length) {
           populateXPointersForPush(newNotes.notes).then((enriched) => {
-            syncNotes(enriched, book?.hash, book?.metaHash, 'both');
+            syncNotes(enriched, book.hash, metaHash, 'both');
           });
         } else {
-          syncNotes(newNotes.notes, book?.hash, book?.metaHash, 'both');
+          syncNotes(newNotes.notes, book.hash, metaHash, 'both');
         }
       },
       SYNC_NOTES_INTERVAL_SEC * 1000,
@@ -153,17 +187,15 @@ export const useNotesSync = (bookKey: string) => {
   );
 
   useEffect(() => {
-    if (!config?.location || !user) return;
+    if (privateNotes || !config?.location || !user) return;
     handleAutoSync();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config?.booknotes, handleAutoSync]);
 
   useEffect(() => {
-    const processNewNote = (note: BookNote) => {
-      const config = getConfig(bookKey);
-      const oldNotes = config?.booknotes ?? [];
-      const existingNote = oldNotes.find((oldNote) => oldNote.id === note.id);
+    const processNewNote = (note: BookNote, existingNote?: BookNote) => {
       if (existingNote) {
+        if (privateNotes && existingNote.deletedAt && !note.deletedAt) return existingNote;
         if (
           existingNote.updatedAt < note.updatedAt ||
           (existingNote.deletedAt ?? 0) < (note.deletedAt ?? 0)
@@ -179,26 +211,46 @@ export const useNotesSync = (bookKey: string) => {
       if (!syncedNotes?.length || !config) return;
       const view = getView(bookKey);
       const book = getBookData(bookKey)?.book;
-      const newNotes = syncedNotes.filter(
-        (note) => note.bookHash === book?.hash || note.metaHash === book?.metaHash,
-      );
+      if (!book) return;
+      const newNotes = syncedNotes.filter((note) => matchesSyncedBook(note, book));
       if (!newNotes.length) return;
       // Convert xpointer-only notes (from KOReader) to CFI
       const convertedNotes = await convertXPointersOnPull(newNotes);
-      convertedNotes.forEach((note) => {
-        if (note.cfi) {
-          const index = getIndexFromCfi(note.cfi);
-          if (!note.deletedAt && index === view?.renderer.primaryIndex) {
-            view.addAnnotation(note);
-          }
+      const latest = getConfig(bookKey);
+      if (!latest) return;
+      const oldNotes = latest.booknotes ?? [];
+      const receipts = { ...latest.privateNoteReceipts };
+      const byId = new Map(oldNotes.map((note) => [note.id, note]));
+      const merged = convertedNotes.map((incoming) => {
+        const previous = byId.get(incoming.id);
+        // A live remote revision cannot acknowledge or replace unsent work.
+        // A remote deletion still retires that ID, even after a local edit.
+        const pending = privateNotes && previous && notePending(latest, previous);
+        const resolved =
+          pending && !incoming.deletedAt ? previous : processNewNote(incoming, previous);
+        if (privateNotes && (!pending || incoming.deletedAt)) {
+          receipts[incoming.id] = noteRevision(resolved);
         }
+        const note = privateNotes ? resolved : incoming;
+        if (privateNotes && note.deletedAt && previous?.cfi && !previous.deletedAt) {
+          removeBookNoteOverlays(view, previous);
+        } else if (
+          !note.deletedAt &&
+          note.cfi &&
+          getIndexFromCfi(note.cfi) === view?.renderer.primaryIndex
+        ) {
+          view?.addAnnotation(note);
+        }
+        return resolved;
       });
-      const oldNotes = config.booknotes ?? [];
       const mergedNotes = [
         ...oldNotes.filter((oldNote) => !convertedNotes.some((n) => n.id === oldNote.id)),
-        ...convertedNotes.map(processNewNote),
+        ...merged,
       ];
-      setConfig(bookKey, { booknotes: mergedNotes });
+      setConfig(bookKey, {
+        booknotes: mergedNotes,
+        ...(privateNotes && { privateNoteReceipts: receipts }),
+      });
     };
     processSyncedNotes();
     // eslint-disable-next-line react-hooks/exhaustive-deps

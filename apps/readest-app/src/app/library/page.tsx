@@ -10,12 +10,26 @@ import { Book } from '@/types/book';
 import { AppService, DeleteAction } from '@/types/system';
 import { buildBookLookupIndex } from '@/services/bookService';
 import { navigateToLibrary, navigateToReader } from '@/utils/nav';
+import { libraryRouteParams } from '@/integrations/learningbored/library-privacy';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import { formatAuthors, formatTitle, getPrimaryLanguage, listFormater } from '@/utils/book';
 import { getImportErrorMessage } from '@/services/errors';
 import { eventDispatcher } from '@/utils/event';
 import { ProgressPayload } from '@/utils/transfer';
 import { throttle } from '@/utils/throttle';
 import { transferManager } from '@/services/transferManager';
+import {
+  publishImportBatch,
+  queueIndexedImports,
+} from '@/integrations/learningbored/import-uploads';
+import { removalScope, removeLibraryCopy } from '@/integrations/learningbored/cloud-deletion';
+import { removeBothCopies } from '@/integrations/learningbored/library-removal';
+import {
+  type Download,
+  trackDownload,
+  writeDownload,
+} from '@/integrations/learningbored/download-removal';
+import { requireTransferOwner, transferOwner } from '@/integrations/learningbored/transfer-account';
 import { getDirPath, getFilename, joinPaths } from '@/utils/path';
 import { parseOpenWithFiles } from '@/helpers/openWith';
 import { isTauriAppPlatform, isWebAppPlatform } from '@/services/environment';
@@ -88,6 +102,12 @@ import LearningBoredLibraryPresentation, {
 } from '@/integrations/learningbored/presentation/LearningBoredLibraryPresentation';
 import SelectedRoutePresentation from '@/integrations/learningbored/presentation/SelectedRoutePresentation';
 import {
+  confirmLearningBoredImport,
+  getPrivateImportFailure,
+  logImportDetails,
+  usesAtomicBookImport,
+} from '@/integrations/learningbored/presentation/import-privacy';
+import {
   getLearningBoredRoutePresentation,
   type LearningBoredRoutePresentation,
 } from '@/integrations/learningbored/presentation/selection';
@@ -125,12 +145,15 @@ const LibraryPageContent = ({
   const router = useAppRouter();
   const { envConfig, appService } = useEnv();
   const { token, user } = useAuth();
+  const privateReader = getLearningBoredPrivateBetaPolicy().active;
+  const [search, setSearch] = useState({ owner: user?.id, value: '' });
+  const privateQuery = search.owner === user?.id ? search.value : '';
+  const onPrivateSearch = (value: string) => setSearch({ owner: user?.id, value });
   const {
     library: libraryBooks,
     isSyncing,
     syncProgress,
     updateBook,
-    updateBooks,
     setLibrary,
     getGroupId,
     getGroupName,
@@ -239,7 +262,7 @@ const LibraryPageContent = ({
   });
 
   useEffect(() => {
-    sessionStorage.setItem('lastLibraryParams', searchParams?.toString() || '');
+    sessionStorage.setItem('lastLibraryParams', libraryRouteParams(searchParams?.toString() || ''));
   }, [searchParams]);
 
   // Strip the empty `group=` param that `handleLibraryNavigation` sets as a
@@ -252,12 +275,20 @@ const LibraryPageContent = ({
   // another navigation.
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    if (searchParams?.get('group') !== '') return;
+    if (
+      searchParams?.get('group') !== '' &&
+      !(privateReader && (searchParams?.has('q') || searchParams?.has('url')))
+    )
+      return;
     const url = new URL(window.location.href);
-    url.searchParams.delete('group');
+    if (url.searchParams.get('group') === '') url.searchParams.delete('group');
+    if (privateReader) {
+      url.searchParams.delete('q');
+      url.searchParams.delete('url');
+    }
     const cleanHref = `${url.pathname}${url.search}${url.hash}`;
     window.history.replaceState(null, '', cleanHref);
-  }, [searchParams]);
+  }, [privateReader, searchParams]);
 
   // Unified navigation function that handles scroll position and direction.
   // Workaround for a Next.js 16.2 static-export regression: navigating to a
@@ -354,13 +385,16 @@ const LibraryPageContent = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [appService, envConfig]);
 
-  const handleImportBookFiles = useCallback(async (event: CustomEvent) => {
-    const selectedFiles: SelectedFile[] = event.detail.files;
-    const groupId: string = event.detail.groupId || '';
-    if (selectedFiles.length === 0) return;
-    await importBooks(selectedFiles, groupId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const handleImportBookFiles = useCallback(
+    async (event: CustomEvent) => {
+      const selectedFiles: SelectedFile[] = event.detail.files;
+      const groupId: string = event.detail.groupId || '';
+      if (selectedFiles.length === 0) return;
+      await importBooks(selectedFiles, groupId);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    },
+    [appService, user, settings.autoUpload, _],
+  );
 
   useEffect(() => {
     eventDispatcher.on('import-book-files', handleImportBookFiles);
@@ -378,31 +412,47 @@ const LibraryPageContent = ({
 
   const processOpenWithFiles = useCallback(
     async (appService: AppService, openWithFiles: string[], libraryBooks: Book[]) => {
+      if (!(await confirmLearningBoredImport(appService, _))) return false;
       const settings = await appService.loadSettings();
       const bookIds: string[] = [];
+      const uploads: Book[] = [];
+      let privateFailure: string | null = null;
       for (const file of openWithFiles) {
-        console.log('Open with book:', file);
+        logImportDetails('log', 'Open with book:', file);
         try {
           const temp = appService.isMobile ? false : !settings.autoImportBooksOnOpen;
           const book = await appService.importBook(file, libraryBooks, { transient: temp });
           if (book) {
             bookIds.push(book.hash);
           }
-          if (user && book && !temp && !book.uploadedAt && settings.autoUpload) {
-            setTimeout(() => {
-              console.log('Queueing upload for book:', book.title);
-              transferManager.queueUpload(book);
-              // wait for the initialization of the transfer manager and opening of the book
-            }, 3000);
-          }
+          if (book && !temp && !book.uploadedAt) uploads.push(book);
         } catch (error) {
-          console.log('Failed to import book:', file, error);
+          logImportDetails('log', 'Failed to import book:', file, error);
+          privateFailure = getPrivateImportFailure(error, privateFailure);
         }
       }
+      if (privateFailure) {
+        eventDispatcher.dispatch('toast', {
+          type: 'error',
+          message: _(privateFailure),
+          timeout: 5000,
+        });
+      }
       setLibrary(libraryBooks);
-      appService.saveLibraryBooks(libraryBooks);
+      if (
+        !usesAtomicBookImport(appService) ||
+        (!appService.isMobile && !settings.autoImportBooksOnOpen)
+      )
+        await appService.saveLibraryBooks(libraryBooks);
 
-      console.log('Opening books:', bookIds);
+      if (user && settings.autoUpload && uploads.length) {
+        // Wait for transfer manager initialization only after the library is indexed.
+        setTimeout(() => {
+          queueIndexedImports(uploads, (book) => transferManager.queueAutoUpload(book, user.id, _));
+        }, 3000);
+      }
+
+      logImportDetails('log', 'Opening books:', bookIds);
       if (bookIds.length > 0) {
         setPendingNavigationBookIds(bookIds);
         return true;
@@ -410,7 +460,7 @@ const LibraryPageContent = ({
       return false;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
+    [user],
   );
 
   const handleOpenLastBooks = async (
@@ -426,7 +476,7 @@ const LibraryPageContent = ({
         bookIds.push(book.hash);
       }
     }
-    console.log('Opening last books:', bookIds);
+    logImportDetails('log', 'Opening last books:', bookIds);
     if (bookIds.length > 0) {
       setPendingNavigationBookIds(bookIds);
       return true;
@@ -576,45 +626,53 @@ const LibraryPageContent = ({
   }, [demoBooks, libraryLoaded]);
 
   const importBooks = async (files: SelectedFile[], groupId?: string) => {
+    if (!files.length || !(await confirmLearningBoredImport(appService, _))) return;
     setLoading(true);
-    const { library } = useLibraryStore.getState();
+    try {
+      await importConfirmedFiles(files, groupId);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const importConfirmedFiles = async (files: SelectedFile[], groupId?: string) => {
+    const atomicImport = usesAtomicBookImport(appService);
+    const library = [...useLibraryStore.getState().library];
     // Build the lookup index ONCE per import batch so each book lookup is
     // O(1) instead of O(n) over the existing library. importBook also keeps
     // the index updated as new books are appended, so subsequent files in
     // the same batch see the additions.
     const lookupIndex = buildBookLookupIndex(library);
     const failedImports: Array<{ filename: string; errorMessage: string }> = [];
+    let privateFailure: string | null = null;
     const successfulImports: string[] = [];
 
     const processFile = async (selectedFile: SelectedFile): Promise<Book | null> => {
       const file = selectedFile.file || selectedFile.path;
       if (!file) return null;
       try {
-        const book = await appService?.importBook(file, library, { lookupIndex });
-        if (!book) return null;
         const { path, basePath } = selectedFile;
+        let group: Pick<Book, 'groupId' | 'groupName'> | undefined;
         if (groupId) {
-          book.groupId = groupId;
-          book.groupName = getGroupName(groupId);
+          group = { groupId, groupName: getGroupName(groupId) };
         } else if (path && basePath) {
           const rootPath = getDirPath(basePath);
           const groupName = getDirPath(path).replace(rootPath, '').replace(/^\//, '');
-          book.groupName = groupName;
-          book.groupId = getGroupId(groupName);
+          group = { groupName, groupId: getGroupId(groupName) };
         }
 
-        if (user && !book.uploadedAt && settings.autoUpload) {
-          console.log('Queueing upload for book:', book.title);
-          transferManager.queueUpload(book);
-        }
+        const book = await appService?.importBook(file, library, { lookupIndex, group });
+        if (!book) return null;
         successfulImports.push(book.title);
         return book;
       } catch (error) {
+        privateFailure = getPrivateImportFailure(error, privateFailure);
+        if (privateFailure) return null;
         const filename = typeof file === 'string' ? file : file.name;
         const baseFilename = getFilename(filename);
         const errorMessage = error instanceof Error ? _(getImportErrorMessage(error.message)) : '';
         failedImports.push({ filename: baseFilename, errorMessage });
-        console.error('Failed to import book:', filename, error);
+        logImportDetails('error', 'Failed to import book:', filename, error);
         return null;
       }
     };
@@ -622,24 +680,30 @@ const LibraryPageContent = ({
     const concurrency = 4;
     for (let i = 0; i < files.length; i += concurrency) {
       const batch = files.slice(i, i + concurrency);
-      const importedBooks = (await Promise.all(batch.map(processFile))).filter((book) => !!book);
-      // Update store state per batch (so the UI can render imported books
-      // incrementally) but defer disk persistence until the entire batch is
-      // done — saving library.json once per batch of 4 books was the dominant
-      // cost for large imports.
-      await updateBooks(envConfig, importedBooks, { skipSave: true });
+      await publishImportBatch(
+        envConfig,
+        batch.map(processFile),
+        user && settings.autoUpload
+          ? (book) => transferManager.queueAutoUpload(book, user.id, _)
+          : undefined,
+      );
     }
 
-    // Persist the full library once after every file in the batch is done.
-    if (successfulImports.length > 0) {
+    if (!atomicImport && successfulImports.length > 0) {
       const finalLibrary = useLibraryStore.getState().library;
       const finalAppService = await envConfig.getAppService();
       await finalAppService.saveLibraryBooks(finalLibrary);
     }
 
-    pushLibrary();
+    if (!atomicImport || successfulImports.length > 0) pushLibrary();
 
-    if (failedImports.length > 0) {
+    if (privateFailure) {
+      eventDispatcher.dispatch('toast', {
+        type: 'error',
+        message: _(privateFailure),
+        timeout: 5000,
+      });
+    } else if (failedImports.length > 0) {
       const filenames = failedImports.map((f) => f.filename);
       const errorMessage = failedImports.find((f) => f.errorMessage)?.errorMessage || '';
 
@@ -660,8 +724,6 @@ const LibraryPageContent = ({
         type: 'success',
       });
     }
-
-    setLoading(false);
   };
 
   const updateBookTransferProgress = throttle((bookHash: string, progress: ProgressPayload) => {
@@ -676,7 +738,7 @@ const LibraryPageContent = ({
   const handleBookUpload = useCallback(
     async (book: Book, _syncBooks = true) => {
       // Use transfer queue for uploads - priority 1 for manual uploads (higher priority)
-      const transferId = transferManager.queueUpload(book, 1);
+      const transferId = transferManager.queueUpload(book, 1, user?.id);
       if (transferId) {
         eventDispatcher.dispatch('toast', {
           type: 'info',
@@ -690,18 +752,43 @@ const LibraryPageContent = ({
       return false;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
+    [user],
   );
 
   const handleBookDownload = useCallback(
     async (book: Book, downloadOptions: { redownload?: boolean; queued?: boolean } = {}) => {
       const { redownload = false, queued = false } = downloadOptions;
       if (redownload || !queued) {
+        let download: Download;
         try {
+          const owner = requireTransferOwner();
+          if (
+            owner &&
+            (owner !== user?.id || useLibraryStore.getState().getBookByHash(book.hash)?.deletedAt)
+          )
+            return false;
+          download = trackDownload(book, owner, undefined, 'cloud');
+          download?.check();
           await appService?.downloadBook(book, false, redownload, (progress) => {
             updateBookTransferProgress(book.hash, progress);
           });
-          await updateBook(envConfig, book);
+          await writeDownload(download, () =>
+            updateBook(
+              envConfig,
+              book,
+              owner
+                ? (current) => {
+                    download?.check();
+                    if (current.deletedAt) throw new Error('Book removed');
+                    return {
+                      ...current,
+                      downloadedAt: book.downloadedAt,
+                      coverDownloadedAt: book.coverDownloadedAt,
+                    };
+                  }
+                : undefined,
+            ),
+          );
           eventDispatcher.dispatch('toast', {
             type: 'info',
             timeout: 2000,
@@ -718,11 +805,13 @@ const LibraryPageContent = ({
             type: 'error',
           });
           return false;
+        } finally {
+          download?.finish();
         }
       }
 
       // Use transfer queue for normal downloads - priority 1 for manual downloads
-      const transferId = transferManager.queueDownload(book, 1);
+      const transferId = transferManager.queueDownload(book, 1, user?.id);
       if (transferId) {
         eventDispatcher.dispatch('toast', {
           type: 'info',
@@ -736,7 +825,7 @@ const LibraryPageContent = ({
       return false;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [appService],
+    [appService, user],
   );
 
   const handleBookDelete = (deleteAction: DeleteAction) => {
@@ -753,31 +842,43 @@ const LibraryPageContent = ({
       };
 
       try {
-        // Handle local deletion immediately
-        if (deleteAction === 'local' || deleteAction === 'both') {
-          await appService?.deleteBook(book, 'local');
+        const scope = removalScope(deleteAction, user?.id);
+        const removeLocal = async (current = () => true) => {
+          if (!appService) throw new Error('Library unavailable');
+          await removeLibraryCopy(appService, book, scope);
+          if (!current()) return;
           if (deleteAction === 'both') {
             book.deletedAt = Date.now();
+            if (scope !== 'ordinary') book.syncedAt = null;
             book.downloadedAt = null;
             book.coverDownloadedAt = null;
           }
           await updateBook(envConfig, book);
+          if (!current()) return;
           clearBookData(book.hash);
           if (syncBooks) pushLibrary();
-        }
-
-        // Queue cloud deletion
-        if (deleteAction === 'cloud' || deleteAction === 'both') {
-          const transferId = transferManager.queueDelete(book, 1, true);
-          if (!transferId) {
-            throw new Error('Failed to queue cloud deletion');
+        };
+        if (scope === 'queue' && deleteAction === 'both') {
+          if (!(await removeBothCopies(book, user?.id, removeLocal, _))) return false;
+        } else {
+          if (deleteAction === 'local' && transferOwner())
+            transferManager.prepareRemoval(book, user?.id, 'local');
+          if (deleteAction === 'local' || deleteAction === 'both') await removeLocal();
+          if (scope !== 'device' && (deleteAction === 'cloud' || deleteAction === 'both')) {
+            const transferId = transferManager.queueDelete(book, 1, scope === 'ordinary', user?.id);
+            if (!transferId) throw new Error('Failed to queue cloud deletion');
           }
         }
 
         eventDispatcher.dispatch('toast', {
           type: 'info',
           timeout: 1000,
-          message: deletionMessages[deleteAction],
+          message:
+            scope === 'device'
+              ? deletionMessages.local
+              : scope === 'queue'
+                ? _('Cloud removal queued. Check the transfer queue for confirmation.')
+                : deletionMessages[deleteAction],
         });
         return true;
       } catch {
@@ -791,6 +892,7 @@ const LibraryPageContent = ({
   };
 
   const handleUpdateMetadata = async (book: Book, metadata: BookMetadata) => {
+    if (privateReader) book.sourceTitle ||= book.title;
     book.metadata = metadata;
     book.title = formatTitle(metadata.title);
     book.author = formatAuthors(metadata.author);
@@ -965,6 +1067,8 @@ const LibraryPageContent = ({
             aria-label={_('Library controls')}
           >
             <LibraryHeader
+              privateQuery={privateQuery}
+              onPrivateSearch={onPrivateSearch}
               isSelectMode={isSelectMode}
               isSelectAll={isSelectAll}
               onPullLibrary={pullLibrary}
@@ -1039,6 +1143,7 @@ const LibraryPageContent = ({
             >
               <DropIndicator />
               <Bookshelf
+                privateQuery={privateQuery}
                 libraryBooks={libraryBooks}
                 isSelectMode={isSelectMode}
                 isSelectAll={isSelectAll}
@@ -1082,6 +1187,8 @@ const LibraryPageContent = ({
         aria-label={_('Library Header')}
       >
         <LibraryHeader
+          privateQuery={privateQuery}
+          onPrivateSearch={onPrivateSearch}
           isSelectMode={isSelectMode}
           isSelectAll={isSelectAll}
           onPullLibrary={pullLibrary}
@@ -1166,6 +1273,7 @@ const LibraryPageContent = ({
             >
               <DropIndicator />
               <Bookshelf
+                privateQuery={privateQuery}
                 libraryBooks={libraryBooks}
                 isSelectMode={isSelectMode}
                 isSelectAll={isSelectAll}

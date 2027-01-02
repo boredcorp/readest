@@ -21,6 +21,8 @@ import { CommandPaletteProvider, CommandPalette } from '@/components/command-pal
 import AtmosphereOverlay from '@/components/AtmosphereOverlay';
 import LearningBoredSdkClientProvider from '@/integrations/learningbored/LearningBoredSdkClientProvider';
 import { getAccessToken } from '@/utils/access';
+import { supabase } from '@/utils/supabase';
+import { observeAutoUploadChoice } from '@/integrations/learningbored/auto-upload';
 
 const Providers = ({ children }: { children: React.ReactNode }) => {
   const { envConfig, appService } = useEnv();
@@ -29,6 +31,15 @@ const Providers = ({ children }: { children: React.ReactNode }) => {
   const { applyEinkMode } = useEinkMode();
   const iconSize = useDefaultIconSize();
   useSafeAreaInsets(); // Initialize safe area insets
+
+  useEffect(
+    () =>
+      observeAutoUploadChoice((autoUpload) => {
+        const { settings, setSettings } = useSettingsStore.getState();
+        if (settings.autoUpload !== autoUpload) setSettings({ ...settings, autoUpload });
+      }),
+    [],
+  );
 
   useEffect(() => {
     const handlerLanguageChanged = (lng: string) => {
@@ -73,7 +84,7 @@ const Providers = ({ children }: { children: React.ReactNode }) => {
       <AuthProvider>
         <IconContext.Provider value={{ size: `${iconSize}px` }}>
           <SyncProvider>
-            <LearningBoredSdkClientProvider getAccessToken={getAccessToken}>
+            <LearningBoredSdkClientProvider auth={supabase.auth} getAccessToken={getAccessToken}>
               <DropdownProvider>
                 <CommandPaletteProvider>
                   {children}

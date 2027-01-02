@@ -20,6 +20,7 @@ import type {
   ObjectiveReadiness,
   PatchBlueprintRequest,
   SubmitBoardComprehensionRequest,
+  SubmitReviewGradeInput,
 } from '@learningbored/sdk';
 
 import type { LearningBoredCapturedPassage } from './types';
@@ -165,6 +166,8 @@ export interface LearningBoredRecallQuestionPreview {
 export interface LearningBoredBoardResult {
   id: string;
   documentId: string;
+  /** Available only in explicitly requested, in-memory saved Board views. */
+  selectedText?: string;
   kind: LearningBoredBoardKind;
   title: string;
   titleSourceSpan: LearningBoredSourceSpan;
@@ -179,6 +182,7 @@ export interface LearningBoredBoardResult {
 
 export interface LearningBoredGenerationSnapshot {
   id: string;
+  documentId?: string;
   status: LearningBoredGenerationStatus;
   boardId?: string | null;
   board?: LearningBoredBoardResult | null;
@@ -432,6 +436,7 @@ export interface LearningBoredClientOptions {
 export interface LearningBoredClient {
   getCredits(options?: LearningBoredClientOptions): Promise<LearningBoredCredits>;
   listDocuments(options?: LearningBoredClientOptions): Promise<LearningBoredDocumentList>;
+  deleteDocument(documentId: string, reviewed: LearningBoredDocumentSummary): Promise<void>;
   getDocument(
     documentId: string,
     options?: LearningBoredClientOptions,
@@ -484,12 +489,12 @@ export interface LearningBoredClient {
   ): Promise<LearningBoredGenerationSnapshot>;
   getBoard(
     boardId: string,
-    input: { kind?: LearningBoredBoardKind; includeScaffold: boolean },
+    input: { kind?: LearningBoredBoardKind; includeScaffold: boolean; includeSource?: boolean },
     options?: LearningBoredClientOptions,
   ): Promise<LearningBoredBoardResult>;
   rerenderBoard(
     boardId: string,
-    input: { kind: LearningBoredBoardKind; includeScaffold: boolean },
+    input: { kind: LearningBoredBoardKind; includeScaffold: boolean; includeSource?: boolean },
     options?: LearningBoredClientOptions,
   ): Promise<LearningBoredBoardResult>;
   requestFigureRegeneration(
@@ -519,7 +524,7 @@ export interface LearningBoredClient {
     options?: LearningBoredClientOptions,
   ): Promise<LearningBoredRevealReviewResult>;
   submitReviewGrade(
-    input: LearningBoredSubmitReviewGradeInput,
+    input: SubmitReviewGradeInput,
     options?: LearningBoredClientOptions,
   ): Promise<LearningBoredSubmitReviewGradeResult>;
   submitReviewGradeBatch(

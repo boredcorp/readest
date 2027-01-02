@@ -3,6 +3,7 @@ import { create } from 'zustand';
 import { SystemSettings } from '@/types/settings';
 import { EnvConfigType } from '@/services/environment';
 import { initDayjs } from '@/utils/time';
+import { autoUploadEnabled } from '@/integrations/learningbored/auto-upload';
 
 export type FontPanelView = 'main-fonts' | 'custom-fonts';
 
@@ -28,7 +29,10 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   isSettingsDialogOpen: false,
   fontPanelView: 'main-fonts',
   activeSettingsItemId: null,
-  setSettings: (settings) => set({ settings }),
+  setSettings: (settings) => {
+    const autoUpload = autoUploadEnabled(settings.autoUpload);
+    set({ settings: autoUpload === settings.autoUpload ? settings : { ...settings, autoUpload } });
+  },
   saveSettings: async (envConfig: EnvConfigType, settings: SystemSettings) => {
     const appService = await envConfig.getAppService();
     await appService.saveSettings(settings);

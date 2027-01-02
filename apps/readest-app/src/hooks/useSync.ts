@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useEnv } from '@/context/EnvContext';
 import { useSyncContext } from '@/context/SyncContext';
@@ -12,6 +12,9 @@ import { DBBook, DBBookConfig, DBBookNote } from '@/types/records';
 import { Book, BookConfig, BookDataRecord, BookNote } from '@/types/book';
 import { navigateToLogin } from '@/utils/nav';
 import { useReaderStore } from '@/store/readerStore';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
+import { reviewPrivateNoteReply } from '@/integrations/learningbored/private-note-sync';
+import { assertPrivateBookSync } from '@/integrations/learningbored/private-book-config';
 
 const transformsFromDB = {
   books: transformBookFromDB,
@@ -39,14 +42,20 @@ export function useSync(bookKey?: string) {
   const router = useRouter();
   const { envConfig } = useEnv();
   const { settings, setSettings, saveSettings } = useSettingsStore();
-  const { getConfig, setConfig } = useBookDataStore();
+  const { getConfig, setConfig, getBookData } = useBookDataStore();
   const { setIsSyncing } = useReaderStore();
   const config = bookKey ? getConfig(bookKey) : null;
+  const book = bookKey ? getBookData(bookKey)?.book : undefined;
+  const opened = book
+    ? { hash: book.hash, createdAt: book.createdAt, deletedAt: book.deletedAt }
+    : undefined;
 
   const [syncingBooks, setSyncingBooks] = useState(false);
   const [syncingConfigs, setSyncingConfigs] = useState(false);
   const [syncingNotes, setSyncingNotes] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [noteUploadFailed, setNoteUploadFailed] = useState(false);
+  const retiredNotes = useRef<NonNullable<SyncResult['notes']>>([]);
   const [lastSyncedAtBooks, setLastSyncedAtBooks] = useState<number>(0);
   const [lastSyncedAtConfigs, setLastSyncedAtConfigs] = useState<number>(0);
   const [lastSyncedAtNotes, setLastSyncedAtNotes] = useState<number>(0);
@@ -76,9 +85,12 @@ export function useSync(bookKey?: string) {
     if (bookKey && !config?.location) return;
     if (lastSyncedAtInited) return;
 
-    const lastSyncedBooksAt = settings.lastSyncedAtBooks ?? 0;
-    const lastSyncedConfigsAt = config?.lastSyncedAtConfig ?? settings.lastSyncedAtConfigs ?? 0;
-    const lastSyncedNotesAt = config?.lastSyncedAtNotes ?? settings.lastSyncedAtNotes ?? 0;
+    // Device settings may belong to a different account. Only per-book cursors
+    // are stored alongside the private library.
+    const shared = getLearningBoredPrivateBetaPolicy().active ? undefined : settings;
+    const lastSyncedBooksAt = shared?.lastSyncedAtBooks ?? 0;
+    const lastSyncedConfigsAt = config?.lastSyncedAtConfig ?? shared?.lastSyncedAtConfigs ?? 0;
+    const lastSyncedNotesAt = config?.lastSyncedAtNotes ?? shared?.lastSyncedAtNotes ?? 0;
     const now = Date.now();
     setLastSyncedAtBooks(
       now - lastSyncedBooksAt > 3 * ONE_DAY_IN_MS ? 0 : lastSyncedBooksAt - ONE_DAY_IN_MS,
@@ -112,7 +124,8 @@ export function useSync(bookKey?: string) {
       const records = result[type];
       if (since > 1000 && !records?.length) return 0;
       // For since <= 1000, we set lastSyncedAt to now if no records returned
-      const maxTime = records?.length ? computeMaxTimestamp(records) : Date.now();
+      // A private pull may consist solely of older removals.
+      const maxTime = records?.length ? Math.max(since, computeMaxTimestamp(records)) : Date.now();
       setLastSyncedAt(maxTime);
 
       // due to closures in React hooks the settings might be stale
@@ -142,17 +155,12 @@ export function useSync(bookKey?: string) {
       }
       return records?.filter((rec) => !rec.deleted_at).length || 0;
     } catch (err: unknown) {
-      console.error(err);
-      if (err instanceof Error) {
-        if (err.message.includes('Not authenticated') && settings.keepLogin) {
-          settings.keepLogin = false;
-          setSettings(settings);
-          navigateToLogin(router);
-        }
-        setSyncError(err.message || `Error pulling ${type}`);
-      } else {
-        setSyncError(`Error pulling ${type}`);
+      if (err instanceof Error && err.message === 'Not authenticated' && settings.keepLogin) {
+        settings.keepLogin = false;
+        setSettings(settings);
+        navigateToLogin(router);
       }
+      setSyncError(`Error pulling ${type}`);
       return 0;
     } finally {
       setSyncing(false);
@@ -165,16 +173,39 @@ export function useSync(bookKey?: string) {
     setSyncError(null);
 
     try {
-      const result = await syncClient.pushChanges(payload);
-      setSyncResult(result);
-      return true;
-    } catch (err: unknown) {
-      console.error(err);
-      if (err instanceof Error) {
-        setSyncError(err.message || 'Error pushing changes');
-      } else {
-        setSyncError('Error pushing changes');
+      if (
+        getLearningBoredPrivateBetaPolicy().active &&
+        (payload.notes?.length || payload.configs?.length)
+      ) {
+        await assertPrivateBookSync(envConfig, opened, payload);
       }
+      const result = await syncClient.pushChanges(payload);
+      if (payload.notes?.length && getLearningBoredPrivateBetaPolicy().active) {
+        const latest = bookKey ? getConfig(bookKey) : undefined;
+        const { receipts, accepted, booknotes } = reviewPrivateNoteReply(
+          payload.notes,
+          result.notes,
+          latest,
+        );
+        if (bookKey && receipts.size) {
+          setConfig(bookKey, {
+            ...(booknotes && { booknotes }),
+            privateNoteReceipts: {
+              ...latest?.privateNoteReceipts,
+              ...Object.fromEntries(receipts),
+            },
+          });
+        }
+        retiredNotes.current = accepted.filter((row) => row.deleted_at);
+        setSyncResult({ ...result, notes: accepted });
+        if (receipts.size !== payload.notes.length)
+          throw new Error('Incomplete note acknowledgement');
+      } else {
+        setSyncResult(result);
+      }
+      return true;
+    } catch {
+      setSyncError('Error pushing changes');
       return false;
     } finally {
       setSyncing(false);
@@ -190,7 +221,8 @@ export function useSync(bookKey?: string) {
       if (op === 'pull' || op === 'both') {
         return await pullChanges(
           'books',
-          since ?? lastSyncedAtBooks + 1,
+          // A live edit can be just 1 ms newer. Private removals also replay behind this cursor.
+          since ?? lastSyncedAtBooks,
           setLastSyncedAtBooks,
           setSyncingBooks,
         );
@@ -222,14 +254,17 @@ export function useSync(bookKey?: string) {
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [lastSyncedAtInited, lastSyncedAtConfigs],
+    [lastSyncedAtInited, lastSyncedAtConfigs, bookKey, opened?.createdAt, opened?.deletedAt],
   );
 
   const syncNotes = useCallback(
     async (bookNotes?: BookNote[], bookId?: string, metaHash?: string, op: SyncOp = 'both') => {
       if (!lastSyncedAtInited) return;
       if ((op === 'push' || op === 'both') && bookNotes?.length) {
-        const pushed = await pushChanges({ notes: bookNotes });
+        const privateNotes = getLearningBoredPrivateBetaPolicy().active;
+        const sent = privateNotes ? bookNotes.map((note) => ({ ...note })) : bookNotes;
+        const pushed = await pushChanges({ notes: sent });
+        if (privateNotes) setNoteUploadFailed(!pushed);
         if (pushed && bookId && bookKey) {
           setConfig(bookKey, { lastPushedAtNotes: Date.now() });
         }
@@ -246,7 +281,7 @@ export function useSync(bookKey?: string) {
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [lastSyncedAtInited, lastSyncedAtNotes],
+    [lastSyncedAtInited, lastSyncedAtNotes, bookKey, opened?.createdAt, opened?.deletedAt],
   );
 
   useEffect(() => {
@@ -258,7 +293,16 @@ export function useSync(bookKey?: string) {
       const configs = dbBookConfigs?.map((dbBookConfig) =>
         transformsFromDB['configs'](dbBookConfig as unknown as DBBookConfig),
       );
-      const notes = dbBookNotes?.map((dbBookNote) =>
+      // A batched GET can replace the POST result before this effect runs.
+      // Previously retired IDs may already be behind the incremental cursor.
+      let noteRows = dbBookNotes;
+      if (retiredNotes.current.length) {
+        const byId = new Map(dbBookNotes?.map((row) => [row.id, row]));
+        for (const retired of retiredNotes.current) byId.set(retired.id, retired);
+        retiredNotes.current = [];
+        noteRows = [...byId.values()];
+      }
+      const notes = noteRows?.map((dbBookNote) =>
         transformsFromDB['notes'](dbBookNote as unknown as DBBookNote),
       );
       if (books) setSyncedBooks(books);
@@ -269,7 +313,8 @@ export function useSync(bookKey?: string) {
 
   return {
     syncing: syncingBooks || syncingConfigs || syncingNotes,
-    syncError,
+    syncError: noteUploadFailed ? 'Error pushing changes' : syncError,
+    noteUploadFailed,
     syncResult,
     syncedBooks,
     syncedConfigs,

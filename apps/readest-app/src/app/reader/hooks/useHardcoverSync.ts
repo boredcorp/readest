@@ -1,5 +1,6 @@
 import { useCallback, useEffect } from 'react';
 import { useEnv } from '@/context/EnvContext';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useTranslation } from '@/hooks/useTranslation';
@@ -26,6 +27,7 @@ export const useHardcoverSync = (bookKey: string) => {
   );
 
   const getClient = useCallback(async () => {
+    if (!getLearningBoredPrivateBetaPolicy().allowExternalSync) return null;
     const { settings } = useSettingsStore.getState();
     if (!settings.hardcover?.enabled || !settings.hardcover?.accessToken) {
       return null;
@@ -135,6 +137,7 @@ export const useHardcoverSync = (bookKey: string) => {
   }, [_, bookKey, getBookData, getClient, getConfig, updateLastSyncedAt]);
 
   useEffect(() => {
+    if (!getLearningBoredPrivateBetaPolicy().allowExternalSync) return;
     const handlePushNotes = async (event: CustomEvent) => {
       if (event.detail.bookKey !== bookKey) return;
       await pushNotes();

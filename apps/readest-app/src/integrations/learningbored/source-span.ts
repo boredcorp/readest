@@ -15,6 +15,16 @@ interface TextBoundary {
   offset: number;
 }
 
+/** Slice the capture verbatim. A broken or partial character is not evidence. */
+export function getLearningBoredSourceQuote(
+  selectedText: string,
+  span: LearningBoredSourceSpan,
+): string | null {
+  if (!isValidSourceSpan(span, selectedText.length)) return null;
+  const quote = selectedText.slice(span.sourceStart, span.sourceEnd);
+  return /[\uD800-\uDFFF]/u.test(quote) ? null : quote;
+}
+
 function boundaryAtOffset(
   range: Range,
   offset: number,
@@ -74,7 +84,8 @@ export function createLearningBoredSourceSpanRange(
   span: LearningBoredSourceSpan,
 ): Range | null {
   const selectedText = selectedRange.toString();
-  if (!isValidSourceSpan(span, selectedText.length)) return null;
+  const quote = getLearningBoredSourceQuote(selectedText, span);
+  if (quote === null) return null;
 
   const start = boundaryAtOffset(selectedRange, span.sourceStart, true);
   const end = boundaryAtOffset(selectedRange, span.sourceEnd, false);
@@ -84,9 +95,7 @@ export function createLearningBoredSourceSpanRange(
     const subrange = selectedRange.cloneRange();
     subrange.setStart(start.node, start.offset);
     subrange.setEnd(end.node, end.offset);
-    return subrange.toString() === selectedText.slice(span.sourceStart, span.sourceEnd)
-      ? subrange
-      : null;
+    return subrange.toString() === quote ? subrange : null;
   } catch {
     return null;
   }

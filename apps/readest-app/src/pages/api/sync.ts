@@ -1,6 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { NextRequest, NextResponse } from 'next/server';
-import { PostgrestError } from '@supabase/supabase-js';
 import { createSupabaseClient } from '@/utils/supabase';
 import { BookDataRecord } from '@/types/book';
 import { transformBookConfigToDB } from '@/utils/transform';
@@ -10,6 +9,9 @@ import { runMiddleware, corsAllMethods } from '@/utils/cors';
 import { SyncData, SyncRecord, SyncResult, SyncType } from '@/libs/sync';
 import { validateUserAndToken } from '@/utils/access';
 import { DBBook, DBBookConfig } from '@/types/records';
+import { reconcileBookBackups } from '@/integrations/learningbored/backup-state';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
+import { newerBook } from '@/integrations/learningbored/library-merge';
 
 const transformsToDB = {
   books: transformBookToDB,
@@ -25,7 +27,13 @@ const DBSyncTypeMap = {
 
 type TableName = keyof typeof transformsToDB;
 
-type DBError = { table: TableName; error: PostgrestError };
+const SYNC_FAILURE = 'Reader sync failed.';
+
+function syncFailure(operation: 'pull' | 'push') {
+  // Database errors can include the entire failing row, including passage and note text.
+  console.error(SYNC_FAILURE, operation);
+  return NextResponse.json({ error: SYNC_FAILURE }, { status: 500 });
+}
 
 export async function GET(req: NextRequest) {
   const { user, token } = await validateUserAndToken(req.headers.get('authorization'));
@@ -53,14 +61,13 @@ export async function GET(req: NextRequest) {
 
   try {
     const results: SyncResult = { books: [], configs: [], notes: [] };
-    const errors: Record<TableName, DBError | null> = {
-      books: null,
-      book_notes: null,
-      book_configs: null,
-    };
 
     const queryTables = async (table: TableName, dedupeKeys?: (keyof BookDataRecord)[]) => {
       const PAGE_SIZE = 1000;
+      // Another row can advance the shared cursor beyond a later deletion.
+      // Reconcile removals on every private pull, still scoped to the owner/book.
+      const replayRemovals = table !== 'book_configs' && getLearningBoredPrivateBetaPolicy().active;
+      const removed = replayRemovals ? 'deleted_at.not.is.null' : `deleted_at.gt.${sinceIso}`;
       let allRecords: SyncRecord[] = [];
       let offset = 0;
       let hasMore = true;
@@ -80,13 +87,16 @@ export async function GET(req: NextRequest) {
           query = query.eq('meta_hash', metaHashParam);
         }
 
-        query = query.or(`updated_at.gt.${sinceIso},deleted_at.gt.${sinceIso}`);
+        query = query.or(`updated_at.gt.${sinceIso},${removed}`);
         query = query.order('updated_at', { ascending: false });
-
-        console.log('Querying table:', table, 'since:', sinceIso, 'offset:', offset);
+        if (replayRemovals) {
+          // Stable page boundaries when several records have the same timestamp.
+          query = query.order('book_hash');
+          if (table === 'book_notes') query = query.order('id');
+        }
 
         const { data, error } = await query;
-        if (error) throw { table, error } as DBError;
+        if (error) throw new Error(SYNC_FAILURE);
 
         if (data && data.length > 0) {
           allRecords = allRecords.concat(data);
@@ -117,7 +127,8 @@ export async function GET(req: NextRequest) {
     };
 
     if (!typeParam || typeParam === 'books') {
-      await queryTables('books').catch((err) => (errors['books'] = err));
+      await queryTables('books');
+      await reconcileBookBackups(supabase, user.id, results.books ?? []);
       // TODO: Remove this hotfix for the initial race condition for books sync
       if (results.books?.length === 0 && since.getTime() < 1000) {
         const dummyHash = '00000000000000000000000000000000';
@@ -140,19 +151,10 @@ export async function GET(req: NextRequest) {
       }
     }
     if (!typeParam || typeParam === 'configs') {
-      await queryTables('book_configs').catch((err) => (errors['book_configs'] = err));
+      await queryTables('book_configs');
     }
     if (!typeParam || typeParam === 'notes') {
-      await queryTables('book_notes', ['id']).catch((err) => (errors['book_notes'] = err));
-    }
-
-    const dbErrors = Object.values(errors).filter((err) => err !== null);
-    if (dbErrors.length > 0) {
-      console.error('Errors occurred:', dbErrors);
-      const errorMsg = dbErrors
-        .map((err) => `${err.table}: ${err.error.message || 'Unknown error'}`)
-        .join('; ');
-      return NextResponse.json({ error: errorMsg }, { status: 500 });
+      await queryTables('book_notes', ['id']);
     }
 
     const response = NextResponse.json(results, { status: 200 });
@@ -160,10 +162,8 @@ export async function GET(req: NextRequest) {
     response.headers.set('Pragma', 'no-cache');
     response.headers.delete('ETag');
     return response;
-  } catch (error: unknown) {
-    console.error(error);
-    const errorMessage = (error as PostgrestError).message || 'Unknown error';
-    return NextResponse.json({ error: errorMessage }, { status: 500 });
+  } catch {
+    return syncFailure('pull');
   }
 }
 
@@ -185,6 +185,9 @@ export async function POST(req: NextRequest) {
     if (records.length === 0) return { data: [] };
 
     const allAuthoritativeRecords: BookDataRecord[] = [];
+    const privateSync = getLearningBoredPrivateBetaPolicy().active;
+    const privateBooks = table === 'books' && privateSync;
+    const privateNotes = table === 'book_notes' && privateSync;
 
     // Process in batches
     for (let i = 0; i < records.length; i += BATCH_SIZE) {
@@ -221,7 +224,13 @@ export async function POST(req: NextRequest) {
         .or(orConditions);
 
       if (fetchError) {
-        return { error: fetchError.message };
+        return { error: true };
+      }
+      if (table === 'books') {
+        await reconcileBookBackups(supabase, user.id, [
+          ...dbRecords.map(({ db }) => db),
+          ...(serverRecords ?? []),
+        ]);
       }
 
       // Create lookup map
@@ -252,6 +261,65 @@ export async function POST(req: NextRequest) {
           const serverDeletedAt = serverData.deleted_at
             ? new Date(serverData.deleted_at).getTime()
             : 0;
+          if (privateBooks) {
+            const created =
+              'created_at' in serverData && typeof serverData.created_at === 'string'
+                ? new Date(serverData.created_at).getTime()
+                : undefined;
+            // The generic transform defaults missing creation dates to now.
+            // A missing date is never evidence of a deliberate reimport.
+            const imported =
+              'createdAt' in original && typeof original.createdAt === 'number'
+                ? original.createdAt
+                : undefined;
+            if (
+              !newerBook(
+                { createdAt: created, updatedAt: serverUpdatedAt, deletedAt: serverDeletedAt },
+                { createdAt: imported, updatedAt: clientUpdatedAt, deletedAt: clientDeletedAt },
+                false,
+              )
+            ) {
+              batchAuthoritativeRecords.push(serverData);
+              continue;
+            }
+            if (!imported && created) dbRec.created_at = new Date(created).toISOString();
+          }
+          // A deleted private note ID stays retired. A deliberately re-added
+          // bookmark has a new ID, even at the exact same reading position.
+          if (
+            privateNotes &&
+            (serverDeletedAt || (!clientDeletedAt && clientUpdatedAt <= serverUpdatedAt))
+          ) {
+            batchAuthoritativeRecords.push(serverData);
+            continue;
+          }
+          if (privateBooks || privateNotes) {
+            // An offline removal can beat a later page turn. Other devices may
+            // already have advanced their incremental cursor past both times.
+            if (Boolean(clientDeletedAt) !== Boolean(serverDeletedAt)) {
+              dbRec.updated_at = new Date(
+                Math.max(Date.now(), serverUpdatedAt + 1, clientUpdatedAt),
+              ).toISOString();
+            }
+            // Do not upsert over a removal that committed after the initial read.
+            let query = supabase
+              .from(table)
+              .update(dbRec)
+              .eq('user_id', user.id)
+              .eq('book_hash', dbRec.book_hash);
+            if (privateNotes) query = query.eq('id', original.id);
+            query = serverData.deleted_at
+              ? query.eq('deleted_at', serverData.deleted_at)
+              : query.is('deleted_at', null);
+            query =
+              serverData.updated_at == null
+                ? query.is('updated_at', null)
+                : query.eq('updated_at', serverData.updated_at);
+            const { data, error } = await query.select();
+            if (error || data?.length !== 1) return { error: true };
+            batchAuthoritativeRecords.push(data[0]);
+            continue;
+          }
           const clientIsNewer =
             clientDeletedAt > serverDeletedAt || clientUpdatedAt > serverUpdatedAt;
 
@@ -271,8 +339,7 @@ export async function POST(req: NextRequest) {
           .select();
 
         if (insertError) {
-          console.log(`Failed to insert ${table} records:`, JSON.stringify(toInsert));
-          return { error: insertError.message };
+          return { error: true };
         }
         batchAuthoritativeRecords.push(...(inserted || []));
       }
@@ -287,8 +354,7 @@ export async function POST(req: NextRequest) {
           .select();
 
         if (updateError) {
-          console.log(`Failed to update ${table} records:`, JSON.stringify(toUpdate));
-          return { error: updateError.message };
+          return { error: true };
         }
         batchAuthoritativeRecords.push(...(updated || []));
       }
@@ -306,9 +372,7 @@ export async function POST(req: NextRequest) {
       upsertRecords('book_notes', ['book_hash', 'id'], notes as BookDataRecord[]),
     ]);
 
-    if (booksResult?.error) throw new Error(booksResult.error);
-    if (configsResult?.error) throw new Error(configsResult.error);
-    if (notesResult?.error) throw new Error(notesResult.error);
+    if (booksResult.error || configsResult.error || notesResult.error) return syncFailure('push');
 
     return NextResponse.json(
       {
@@ -318,10 +382,8 @@ export async function POST(req: NextRequest) {
       },
       { status: 200 },
     );
-  } catch (error: unknown) {
-    console.error(error);
-    const errorMessage = (error as PostgrestError).message || 'Unknown error';
-    return NextResponse.json({ error: errorMessage }, { status: 500 });
+  } catch {
+    return syncFailure('push');
   }
 }
 
@@ -330,13 +392,12 @@ const handler = async (req: NextApiRequest, res: NextApiResponse) => {
     return res.status(400).json({ error: 'Invalid request URL' });
   }
 
-  const protocol = process.env['PROTOCOL'] || 'http';
-  const host = process.env['HOST'] || 'localhost:3000';
-  const url = new URL(req.url, `${protocol}://${host}`);
-
-  await runMiddleware(req, res, corsAllMethods);
-
   try {
+    const protocol = process.env['PROTOCOL'] || 'http';
+    const host = process.env['HOST'] || 'localhost:3000';
+    const url = new URL(req.url, `${protocol}://${host}`);
+    await runMiddleware(req, res, corsAllMethods);
+
     let response: Response;
 
     if (req.method === 'GET') {
@@ -367,9 +428,9 @@ const handler = async (req: NextApiRequest, res: NextApiResponse) => {
     const buffer = Buffer.from(arrayBuffer);
 
     res.send(buffer);
-  } catch (error) {
-    console.error('Error processing request:', error);
-    res.status(500).json({ error: 'Internal Server Error' });
+  } catch {
+    console.error(SYNC_FAILURE);
+    res.status(500).json({ error: SYNC_FAILURE });
   }
 };
 

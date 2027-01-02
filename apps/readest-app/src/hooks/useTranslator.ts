@@ -12,6 +12,10 @@ import { polish, preprocess } from '@/services/translators';
 import { eventDispatcher } from '@/utils/event';
 import { getLocale } from '@/utils/misc';
 import { useTranslation } from './useTranslation';
+import {
+  getLearningBoredPrivateBetaPolicy,
+  LEARNINGBORED_PRIVATE_BETA_DISABLED_MESSAGE,
+} from '@/integrations/learningbored/private-beta-policy';
 
 export function useTranslator({
   provider = 'deepl',
@@ -34,7 +38,8 @@ export function useTranslator({
   useEffect(() => {
     const availableTranslators = getTranslators().filter((t) => isTranslatorAvailable(t, !!token));
     const selectedTranslator =
-      availableTranslators.find((t) => t.name === provider) || availableTranslators[0]!;
+      availableTranslators.find((t) => t.name === provider) || availableTranslators[0];
+    if (!selectedTranslator) return;
     const selectedProviderName = selectedTranslator.name as TranslatorName;
     setTransltor(getTranslator(selectedProviderName));
     setSelectedProvider(selectedProviderName);
@@ -46,6 +51,9 @@ export function useTranslator({
       input: string[],
       options?: { source?: string; target?: string; useCache?: boolean },
     ): Promise<string[]> => {
+      if (!getLearningBoredPrivateBetaPolicy().allowExternalLookups) {
+        throw new Error(LEARNINGBORED_PRIVATE_BETA_DISABLED_MESSAGE);
+      }
       const sourceLanguage = options?.source || sourceLang;
       const targetLanguage = options?.target || targetLang || getLocale();
       const useCache = options?.useCache ?? false;

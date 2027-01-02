@@ -6,6 +6,8 @@ import type { AccessTokenProvider, LearningBoredFetch } from '@learningbored/sdk
 import { useTranslation } from '@/hooks/useTranslation';
 import { LearningBoredClientProvider } from './LearningBoredClientContext';
 import { getLearningBoredReaderConfig } from './config';
+import { isLearningBoredPrivateBetaProfile } from './private-beta-policy';
+import { StudyAccountContext, type StudyAuth, useStudyAccount } from './study-storage';
 import { createLearningBoredSdkClient, type LearningBoredSdkPort } from './sdk-client';
 import {
   getReaderLearningBoredBoardThemeId,
@@ -18,6 +20,7 @@ import {
 
 export interface LearningBoredSdkClientProviderProps {
   children: ReactNode;
+  auth?: StudyAuth;
   /** Optional application-shell override; production normally uses browser fetch. */
   transport?: LearningBoredFetch;
   /** Optional application-session bearer token provider. Cookie sessions need no explicit provider. */
@@ -28,11 +31,13 @@ export interface LearningBoredSdkClientProviderProps {
 
 const LearningBoredSdkClientProvider: React.FC<LearningBoredSdkClientProviderProps> = ({
   children,
+  auth,
   transport,
   getAccessToken,
   sdkClient,
 }) => {
   const config = getLearningBoredReaderConfig();
+  const account = useStudyAccount(auth);
   const translate = useTranslation();
   const presentationTheme = useReaderLearningBoredPresentationTheme();
   const localRenderThemeRef = useRef(getReaderLearningBoredBoardThemeId(presentationTheme));
@@ -40,23 +45,33 @@ const LearningBoredSdkClientProvider: React.FC<LearningBoredSdkClientProviderPro
   const client = useMemo(() => {
     const getLocalRenderThemeId = () => localRenderThemeRef.current;
     if (sdkClient) return createLearningBoredSdkClient({ sdkClient, getLocalRenderThemeId });
-    if (!config.enabled) return null;
+    if (!config.enabled || (isLearningBoredPrivateBetaProfile() && !account)) return null;
 
     const resolvedTransport = transport ?? globalThis.fetch?.bind(globalThis);
     if (!resolvedTransport) return null;
 
     return createLearningBoredSdkClient({
       apiBaseUrl: config.apiBaseUrl,
-      transport: resolvedTransport,
+      transport: async (input, init) => {
+        // Token acquisition is asynchronous. Check the actual SDK request at dispatch.
+        if (account && !account.authorizes(new Headers(init?.headers).get('authorization'))) {
+          throw new Error('The active study account changed.');
+        }
+        const response = await resolvedTransport(input, init);
+        if (account && !account.isCurrent()) throw new Error('The active study account changed.');
+        return response;
+      },
       ...(getAccessToken ? { getAccessToken } : {}),
       getLocalRenderThemeId,
     });
-  }, [config.apiBaseUrl, config.enabled, getAccessToken, sdkClient, transport]);
+  }, [account, config.apiBaseUrl, config.enabled, getAccessToken, sdkClient, transport]);
 
   return (
     <LearningBoredTranslationProvider value={translate}>
       <LearningBoredPresentationThemeProvider value={presentationTheme}>
-        <LearningBoredClientProvider value={client}>{children}</LearningBoredClientProvider>
+        <StudyAccountContext.Provider value={account}>
+          <LearningBoredClientProvider value={client}>{children}</LearningBoredClientProvider>
+        </StudyAccountContext.Provider>
       </LearningBoredPresentationThemeProvider>
     </LearningBoredTranslationProvider>
   );

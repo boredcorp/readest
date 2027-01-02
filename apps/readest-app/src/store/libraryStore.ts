@@ -35,7 +35,11 @@ interface LibraryState {
     progress: [number, number],
     readingStatus: ReadingStatus | undefined,
   ) => void;
-  updateBook: (envConfig: EnvConfigType, book: Book) => Promise<void>;
+  updateBook: (
+    envConfig: EnvConfigType,
+    book: Book,
+    resolve?: (current: Book) => Book | undefined,
+  ) => Promise<void>;
   updateBooks: (
     envConfig: EnvConfigType,
     books: Book[],
@@ -125,10 +129,18 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     set({ hashIndex: buildHashIndex(get().library) });
   },
 
-  updateBook: async (envConfig: EnvConfigType, book: Book) => {
+  updateBook: async (envConfig, book, resolve) => {
     const appService = await envConfig.getAppService();
     const { library, hashIndex } = get();
     const idx = hashIndex.get(book.hash);
+    // A transfer can settle while another action is changing this book.
+    // Resolve against the live entry after the last await before publication.
+    if (resolve) {
+      if (idx === undefined) return;
+      const current = resolve(library[idx]!);
+      if (!current) return;
+      book = current;
+    }
     // Build the new library immutably — never mutate the previous-state array.
     const newLibrary =
       idx !== undefined

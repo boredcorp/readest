@@ -5,6 +5,7 @@ import { PiNotePencil, PiRobot } from 'react-icons/pi';
 import { useEnv } from '@/context/EnvContext';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useSettingsStore } from '@/store/settingsStore';
+import { readerAssistantEnabled } from '@/integrations/learningbored/reader-preferences';
 import { NotebookTab } from '@/store/notebookStore';
 
 interface NotebookTabNavigationProps {
@@ -19,7 +20,7 @@ const NotebookTabNavigation: React.FC<NotebookTabNavigationProps> = ({
   const _ = useTranslation();
   const { appService } = useEnv();
   const { settings } = useSettingsStore();
-  const aiEnabled = settings?.aiSettings?.enabled ?? false;
+  const aiEnabled = readerAssistantEnabled(settings?.aiSettings);
 
   const tabs: NotebookTab[] = aiEnabled ? ['notes', 'ai'] : [];
 

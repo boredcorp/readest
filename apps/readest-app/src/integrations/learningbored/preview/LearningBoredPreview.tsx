@@ -9,7 +9,7 @@ import {
   LoaderCircle,
   MailCheck,
 } from 'lucide-react';
-import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import type { LearningBoredClient } from '../client';
 import { LearningBoredClientProvider } from '../LearningBoredClientContext';
@@ -450,29 +450,17 @@ function LibraryStateContent({
 
   return (
     <>
-      <div className={styles['libraryToolbar']}>
-        <div>
-          <strong>{isSelection ? '1 book selected' : '2 private books'}</strong>
-          <span>
-            {isSelection
-              ? 'Batch actions affect only the selected fixture.'
-              : '5 reviews due today'}
-          </span>
-        </div>
-        <div className={styles['toolbarActions']}>
-          {isSelection && (
-            <PreviewButton onAction={() => onAction('Removed fixture selection.')}>
-              Cancel selection
-            </PreviewButton>
-          )}
-          <PreviewButton
-            onAction={() => onAction('Opened the fixture import chooser.')}
-            variant='primary'
-          >
-            Import
+      {isSelection && (
+        <div className={styles['libraryToolbar']}>
+          <div>
+            <strong>1 book selected</strong>
+            <span>Batch actions affect only the selected fixture.</span>
+          </div>
+          <PreviewButton onAction={() => onAction('Removed fixture selection.')}>
+            Cancel selection
           </PreviewButton>
         </div>
-      </div>
+      )}
       <FictionalLibraryBookList
         label={isSelection ? 'Selected fixture books' : 'Imported fixture books'}
         onAction={onAction}
@@ -492,12 +480,14 @@ function LibraryFixture({ stateId, onAction }: { stateId: string; onAction: Prev
         <LearningBoredLibrarySurface
           busy={stateId === 'library-loading'}
           controlBar={
-            <PreviewButton
-              onAction={() => onAction('Opened the fixture import chooser.')}
-              variant='primary'
-            >
-              Import
-            </PreviewButton>
+            !isEmpty && (
+              <PreviewButton
+                onAction={() => onAction('Opened the fixture import chooser.')}
+                variant='primary'
+              >
+                Import
+              </PreviewButton>
+            )
           }
           documentCount={isEmpty ? 0 : context.documentCount}
           dueCount={isEmpty ? 0 : context.dueCount}
@@ -653,10 +643,12 @@ function createFixtureClientForState(stateId: LearningBoredPreviewStateId): Lear
 function RenderedState({
   stateId,
   onAction,
+  onOpenExample,
   theme,
 }: {
   stateId: LearningBoredPreviewStateId;
   onAction: PreviewAction;
+  onOpenExample: (id: LearningBoredPreviewStateId) => void;
   theme: LearningBoredPreviewTheme;
 }) {
   if (stateId.startsWith('auth-')) {
@@ -676,19 +668,44 @@ function RenderedState({
     stateId.startsWith('readiness-') ||
     stateId.startsWith('review-')
   ) {
-    return <LearningBoredStudyPreview onAction={onAction} stateId={stateId} theme={theme} />;
+    return (
+      <LearningBoredStudyPreview
+        onAction={onAction}
+        onOpenExample={onOpenExample}
+        stateId={stateId}
+        theme={theme}
+      />
+    );
   }
   return <PrimitiveFixture onAction={onAction} stateId={stateId} />;
 }
 
 export default function LearningBoredPreview() {
   const statePlaneRef = useRef<HTMLElement>(null);
+  const [navigationOpen, setNavigationOpen] = useState(true);
   const [theme, setTheme] = useState<LearningBoredPreviewTheme>('light');
   const [activeStateId, setActiveStateId] = useState<LearningBoredPreviewStateId>('auth-initial');
   const [actionMessage, setActionMessage] = useState(
     'Fixture controls update this local preview only.',
   );
   const activeState = getLearningBoredPreviewState(activeStateId);
+  useEffect(() => {
+    // Only closed, fictional fixture IDs can be opened from a local preview link.
+    const openFixture = () => {
+      const id = window.location.hash.slice(1);
+      for (const group of LEARNINGBORED_PREVIEW_GROUPS) {
+        const fixture = group.states.find((item) => item.id === id);
+        if (!fixture) continue;
+        setActiveStateId(fixture.id);
+        setNavigationOpen(false);
+        setActionMessage('Fixture controls update this local preview only.');
+        break;
+      }
+    };
+    openFixture();
+    window.addEventListener('hashchange', openFixture);
+    return () => window.removeEventListener('hashchange', openFixture);
+  }, []);
   const fixtureClient = useMemo(() => createFixtureClientForState(activeStateId), [activeStateId]);
 
   return (
@@ -715,7 +732,7 @@ export default function LearningBoredPreview() {
           <LearningBoredBrandMark className={styles['brandMark']} />
           <div>
             <h1>Reader state preview</h1>
-            <p>Deterministic Operate fixtures · no account, store, network, or provider reads</p>
+            <p>Fictional examples · no account or study data required</p>
           </div>
         </div>
 
@@ -733,8 +750,8 @@ export default function LearningBoredPreview() {
         </div>
       </header>
 
-      <div className={styles['workbench']}>
-        <aside className={styles['stateRail']}>
+      <div className={styles['workbench']} data-navigation-open={navigationOpen}>
+        <aside className={styles['stateRail']} hidden={!navigationOpen} id='preview-navigation'>
           <nav aria-label='Preview states'>
             {LEARNINGBORED_PREVIEW_GROUPS.map((group) => (
               <section className={styles['stateGroup']} key={group.id}>
@@ -751,6 +768,15 @@ export default function LearningBoredPreview() {
                       onClick={() => {
                         setActiveStateId(state.id);
                         setActionMessage('Fixture controls update this local preview only.');
+                        const plane = statePlaneRef.current;
+                        if (
+                          plane &&
+                          (window.matchMedia?.('(max-width: 66rem)').matches ||
+                            plane.getBoundingClientRect().top < 0)
+                        ) {
+                          plane.focus({ preventScroll: true });
+                          plane.scrollIntoView?.({ block: 'start' });
+                        }
                       }}
                       type='button'
                     >
@@ -773,10 +799,20 @@ export default function LearningBoredPreview() {
         >
           <header className={styles['stateHeader']}>
             <div>
-              <h2 id='preview-state-heading'>{activeState.label}</h2>
+              <h2 aria-live='polite' id='preview-state-heading'>
+                {activeState.label}
+              </h2>
               <p>{activeState.description}</p>
             </div>
-            <code>{activeState.id}</code>
+            <button
+              type='button'
+              className={`${styles['button']} ${styles['button-secondary']}`}
+              aria-controls='preview-navigation'
+              aria-expanded={navigationOpen}
+              onClick={() => setNavigationOpen((open) => !open)}
+            >
+              {navigationOpen ? 'Hide examples' : 'Browse examples'}
+            </button>
           </header>
 
           <div className={styles['renderStage']}>
@@ -786,6 +822,12 @@ export default function LearningBoredPreview() {
                   <RenderedState
                     key={activeStateId}
                     onAction={setActionMessage}
+                    onOpenExample={(id) => {
+                      setActiveStateId(id);
+                      setActionMessage('Fixture controls update this local preview only.');
+                      statePlaneRef.current?.focus();
+                      statePlaneRef.current?.scrollIntoView?.({ block: 'start' });
+                    }}
                     stateId={activeStateId}
                     theme={theme}
                   />

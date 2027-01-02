@@ -4,6 +4,7 @@ import { chunkSection, extractTextFromDocument } from './utils/chunker';
 import { withRetryAndTimeout, AI_TIMEOUTS, AI_RETRY_CONFIGS } from './utils/retry';
 import { getAIProvider } from './providers';
 import { aiLogger } from './logger';
+import { requireUnrestrictedReader } from '@/integrations/learningbored/private-beta-policy';
 import type { AISettings, TextChunk, ScoredChunk, EmbeddingProgress, BookIndexMeta } from './types';
 
 interface SectionItem {
@@ -64,6 +65,7 @@ export async function indexBook(
   settings: AISettings,
   onProgress?: (progress: EmbeddingProgress) => void,
 ): Promise<void> {
+  requireUnrestrictedReader();
   const startTime = Date.now();
   const title = extractTitle(bookDoc.metadata);
 
@@ -200,6 +202,7 @@ export async function hybridSearch(
   topK = 10,
   maxPage?: number,
 ): Promise<ScoredChunk[]> {
+  requireUnrestrictedReader();
   aiLogger.search.query(query, maxPage);
   const provider = getAIProvider(settings);
   let queryEmbedding: number[] | null = null;

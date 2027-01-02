@@ -1,6 +1,7 @@
 import { useRouter } from 'next/navigation';
 import { useEnv } from '@/context/EnvContext';
 import { useAuth } from '@/context/AuthContext';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import { deleteUser } from '@/libs/user';
 import { eventDispatcher } from '@/utils/event';
 import { saveSysSettings } from '@/helpers/settings';
@@ -12,9 +13,11 @@ export const useUserActions = () => {
   const { logout } = useAuth();
 
   const handleLogout = () => {
-    logout();
+    const result = logout();
     saveSysSettings(envConfig, 'keepLogin', false);
-    navigateToLibrary(router);
+    // The private provider owns the retry screen and retires the account on confirmation.
+    if (!getLearningBoredPrivateBetaPolicy().active) navigateToLibrary(router);
+    return result;
   };
 
   const handleResetPassword = () => {

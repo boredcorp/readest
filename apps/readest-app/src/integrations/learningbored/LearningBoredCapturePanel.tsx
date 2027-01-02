@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useCallback, useEffect, useId, useReducer, useRef, useState } from 'react';
-import { Check, Ellipsis, Send, Trash2 } from 'lucide-react';
+import React, { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState } from 'react';
+import { Ellipsis, Trash2 } from 'lucide-react';
 
 import {
   isLearningBoredTerminalStatus,
@@ -9,7 +9,6 @@ import {
   type LearningBoredBoardKind,
   type LearningBoredBoardResult,
   type LearningBoredClient,
-  type LearningBoredFeedbackCategory,
   type LearningBoredFigureRegenerationIssue,
   type LearningBoredFigureRegenerationSnapshot,
   type LearningBoredGenerationSnapshot,
@@ -17,11 +16,15 @@ import {
   type LearningBoredReaderDocument,
   type LearningBoredSourceSpan,
 } from './client';
+import { CAPTURE_NOT_SENT, prepareCaptureRequest } from './capture-preflight';
 import { startLearningBoredPoller } from './polling';
+import { isLearningBoredPrivateBetaProfile } from './private-beta-policy';
+import { lostStudyAccess } from './study-access';
 import type { LearningBoredReaderSession } from './session';
-import LearningBoredComprehensionPrompt from './LearningBoredComprehensionPrompt';
+import LearningBoredBoardWithFeedback from './LearningBoredBoardWithFeedback';
 import {
   type LearningBoredPresentationTheme,
+  type LearningBoredTranslationFunc,
   useLearningBoredPresentationTheme,
   useLearningBoredTranslation,
 } from './presentation/context';
@@ -29,22 +32,49 @@ import LearningBoredWorkSurfaceShell, {
   learningBoredWorkSurfaceStyles,
 } from './work-surface/LearningBoredWorkSurfaceShell';
 import LearningBoredGenerationState from './work-surface/LearningBoredGenerationState';
-import LearningBoredBoardSurface from './work-surface/LearningBoredBoardSurface';
 import {
   isActiveFigureRegeneration,
   LearningBoredFigureReplacementState,
 } from './work-surface/LearningBoredFigureSurface';
 
-const REPORT_CATEGORIES: Array<{ value: LearningBoredFeedbackCategory; label: string }> = [
-  { value: 'factually_wrong', label: 'Something is wrong' },
-  { value: 'not_in_passage', label: 'Not supported by the passage' },
-  { value: 'scaffold_wrong', label: 'The added explanation is wrong' },
-  { value: 'figure_misleading', label: 'A picture is misleading' },
-  { value: 'wrong_board_kind', label: 'This Board shape does not fit' },
-  { value: 'unclear_layout', label: 'The layout is unclear' },
-];
-
 type PanelOperation = 'creating' | 'cancelling' | 'retrying' | 'rerendering';
+
+function chalkRefusal(error: unknown, _: LearningBoredTranslationFunc) {
+  if (!error || typeof error !== 'object' || !('status' in error) || !('code' in error)) return;
+  const details =
+    'details' in error && error.details && typeof error.details === 'object' ? error.details : {};
+  const free = _('Saved Boards and practice are still free.');
+  if (error.status === 409 && error.code === 'insufficient_chalk') {
+    const balance = 'availableChalk' in details ? details.availableChalk : undefined;
+    const required = 'requiredChalk' in details ? details.requiredChalk : undefined;
+    const reason =
+      typeof balance === 'number' &&
+      Number.isSafeInteger(balance) &&
+      balance >= 0 &&
+      typeof required === 'number' &&
+      Number.isSafeInteger(required) &&
+      required > 0
+        ? _('This Board needs {{required}} Chalk. Your balance is {{balance}} Chalk.', {
+            required,
+            balance,
+          })
+        : _('You do not have enough Chalk for this Board. Check your balance in Account.');
+    return `${reason} ${free}`;
+  }
+  if (error.status === 429 && error.code === 'daily_chalk_limit_reached') {
+    const reset =
+      'resetsAt' in details && typeof details.resetsAt === 'string'
+        ? Date.parse(details.resetsAt)
+        : NaN;
+    const reason = Number.isFinite(reset)
+      ? _('You reached the daily Chalk limit. Try again after {{reset}} UTC.', {
+          reset: new Date(reset).toISOString().slice(0, 16).replace('T', ' '),
+        })
+      : _('You reached the daily Chalk limit. Try again after the UTC reset.');
+    return `${reason} ${free}`;
+  }
+  return undefined;
+}
 
 interface PanelMachineState {
   generation: LearningBoredGenerationSnapshot | null;
@@ -108,6 +138,8 @@ function panelMachineReducer(
 
 export interface LearningBoredCapturePanelProps {
   isOpen: boolean;
+  freshCapture: boolean;
+  recoveryUnavailable?: boolean;
   session: LearningBoredReaderSession;
   document: LearningBoredReaderDocument | null;
   client: LearningBoredClient | null;
@@ -154,8 +186,12 @@ export function LearningBoredClearActionMenu({
     ? translate('Remove this Board?')
     : translate('Clear this captured passage?');
   const confirmationDescription = isBoard
-    ? translate('This removes the Board and captured passage from the reader.')
-    : translate('This removes the captured passage before a Board is created.');
+    ? translate(
+        'This removes the Board and passage from this panel. Your saved study material stays in your account.',
+      )
+    : translate(
+        'This only clears the passage from this panel. It does not cancel submitted work or delete saved study material.',
+      );
   const confirmLabel = isBoard ? translate('Remove Board') : translate('Clear passage');
 
   useEffect(() => {
@@ -357,6 +393,8 @@ function createFigureRegenerationRequestId(): string {
 
 const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
   isOpen,
+  freshCapture,
+  recoveryUnavailable = false,
   session,
   document,
   client,
@@ -370,11 +408,8 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
 }) => {
   const _ = useLearningBoredTranslation();
   const presentationTheme = useLearningBoredPresentationTheme();
+  const structuralOnly = isLearningBoredPrivateBetaProfile();
   const [machine, dispatch] = useReducer(panelMachineReducer, session, createInitialMachineState);
-  const [reportOpen, setReportOpen] = useState(false);
-  const [reportCategory, setReportCategory] =
-    useState<LearningBoredFeedbackCategory>('factually_wrong');
-  const [reportComment, setReportComment] = useState('');
   const [themeRefreshRevision, setThemeRefreshRevision] = useState(0);
   const [themeRefreshError, setThemeRefreshError] = useState<string | null>(null);
   const [figureRegenerationDraft, setFigureRegenerationDraft] =
@@ -384,9 +419,6 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
   const [figureRegenerationError, setFigureRegenerationError] = useState<string | null>(null);
   const [figureHydrationError, setFigureHydrationError] = useState<string | null>(null);
   const [figureRegenerationSubmitting, setFigureRegenerationSubmitting] = useState(false);
-  const [feedbackSubmitting, setFeedbackSubmitting] = useState(false);
-  const [feedbackError, setFeedbackError] = useState<string | null>(null);
-  const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
   const [kindRerendering, setKindRerendering] = useState(false);
   const [showScaffold, setShowScaffold] = useState(session.showScaffold);
   const createAttemptRef = useRef<string | null>(null);
@@ -395,10 +427,8 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
   const projectionRequestRef = useRef(0);
   const kindRerenderRequestRef = useRef(0);
   const themeRefreshFailuresRef = useRef({ theme: presentationTheme, count: 0 });
-  const feedbackInFlightRef = useRef(false);
   const figureReplacementTriggerRef = useRef<HTMLButtonElement | null>(null);
   const figureReplacementFocusReturnPendingRef = useRef(false);
-  const reportCategoryRef = useRef<HTMLSelectElement>(null);
   const latestSessionRef = useRef(session);
   const renderedThemeRef = useRef(presentationTheme);
   const latestPresentationThemeRef = useRef(presentationTheme);
@@ -427,6 +457,14 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
         );
       }
 
+      if (signal?.aborted) return false;
+      if (
+        board &&
+        (board.id !== boardId || (snapshot.documentId && board.documentId !== snapshot.documentId))
+      ) {
+        onClear();
+        return false;
+      }
       dispatch({ type: 'snapshot_received', snapshot, board });
 
       const latestSession = latestSessionRef.current;
@@ -439,15 +477,11 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
 
       return isActiveGeneration(snapshot.status);
     },
-    [client, onSessionPatch],
+    [client, onClear, onSessionPatch],
   );
 
   const reloadBoard = useCallback(
-    async (
-      boardId: string,
-      signal?: AbortSignal,
-      commit = true,
-    ): Promise<LearningBoredBoardResult | null> => {
+    async (boardId: string, signal: AbortSignal): Promise<LearningBoredBoardResult | null> => {
       const latestSession = latestSessionRef.current;
       const kind = latestSession.kind ?? machine.board?.kind;
       if (!client || !kind) return null;
@@ -457,13 +491,17 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
         { kind, includeScaffold: true },
         { signal },
       );
-      if (commit) {
-        dispatch({ type: 'board_received', board });
-        onSessionPatch({ boardId: board.id, kind: board.kind });
+      if (signal.aborted) return null;
+      if (
+        board.id !== boardId ||
+        (machine.board && board.documentId !== machine.board.documentId)
+      ) {
+        onClear();
+        return null;
       }
       return board;
     },
-    [client, machine.board?.kind, onSessionPatch],
+    [client, machine.board, onClear],
   );
 
   const settleNonThemeProjection = useCallback(
@@ -495,7 +533,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
       let renderedTheme: LearningBoredPresentationTheme | null = null;
 
       try {
-        const board = await reloadBoard(boardId, controller.signal, false);
+        const board = await reloadBoard(boardId, controller.signal);
         if (!board || controller.signal.aborted || requestId !== projectionRequestRef.current) {
           return null;
         }
@@ -529,7 +567,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     const requestId = ++projectionRequestRef.current;
     const requestedTheme = presentationTheme;
     let retryTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
-    void reloadBoard(machine.board.id, controller.signal, false)
+    void reloadBoard(machine.board.id, controller.signal)
       .then((board) => {
         if (board && requestId === projectionRequestRef.current && !controller.signal.aborted) {
           dispatch({ type: 'board_received', board });
@@ -544,6 +582,8 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
         if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
           return;
         }
+        if (requestId !== projectionRequestRef.current) return;
+        if (lostStudyAccess(error)) return onClear();
         setThemeRefreshError(_('The Board theme could not be refreshed yet.'));
         themeRefreshFailuresRef.current.count += 1;
         if (themeRefreshFailuresRef.current.count === 1) {
@@ -562,14 +602,22 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     _,
     machine.board?.id,
     machine.generation?.status,
+    onClear,
     onSessionPatch,
     presentationTheme,
     reloadBoard,
     themeRefreshRevision,
   ]);
 
+  const request = useMemo(
+    () =>
+      document && session.passage && !machine.generation
+        ? prepareCaptureRequest(document, session.passage, structuralOnly)
+        : null,
+    [document, session.passage, machine.generation, structuralOnly],
+  );
   const startGeneration = useCallback(async () => {
-    if (!client || !document || !session.passage || machine.operation === 'creating') return;
+    if (!client || !request || machine.operation === 'creating') return;
 
     operationControllerRef.current?.abort();
     const controller = new AbortController();
@@ -577,39 +625,34 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     dispatch({ type: 'operation_started', operation: 'creating' });
 
     try {
-      const snapshot = await client.createGeneration(
-        {
-          document,
-          selectedText: session.passage.selectedText,
-          surroundingContext: session.passage.surroundingContext,
-          contextOffset: session.passage.contextOffset,
-          ...(session.passage.chapter ? { chapter: session.passage.chapter } : {}),
-          ...(session.passage.location.pageLabel
-            ? { pageLabel: session.passage.location.pageLabel }
-            : {}),
-          location: session.passage.location,
-          ...(session.kind ? { requestedBoardKind: session.kind } : {}),
-          recallItemTarget: 6,
-          allowFigures: true,
-          allowScaffold: true,
-        },
-        { signal: controller.signal },
-      );
+      const snapshot = await client.createGeneration(request, { signal: controller.signal });
       if (!controller.signal.aborted) await applySnapshot(snapshot, controller.signal);
-    } catch {
+    } catch (error) {
       if (!controller.signal.aborted) {
         dispatch({
           type: 'operation_failed',
-          message: _('LearningBored could not start. Check your connection and try again.'),
+          message:
+            chalkRefusal(error, _) ??
+            _(
+              'We could not confirm the request. Your Board may still finish and use 1 Chalk. Check your connection and try again.',
+            ),
         });
       }
     } finally {
       if (operationControllerRef.current === controller) operationControllerRef.current = null;
     }
-  }, [_, applySnapshot, client, document, machine.operation, session.kind, session.passage]);
+  }, [_, applySnapshot, client, machine.operation, request]);
 
   useEffect(() => {
-    if (!isOpen || session.generationId || machine.generation || !client || !document) return;
+    if (
+      !freshCapture ||
+      !isOpen ||
+      session.generationId ||
+      machine.generation ||
+      !client ||
+      !document
+    )
+      return;
     const passage = session.passage;
     if (!passage) return;
 
@@ -620,12 +663,45 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
   }, [
     client,
     document,
+    freshCapture,
     isOpen,
     machine.generation,
     session.generationId,
     session.passage,
     startGeneration,
   ]);
+
+  // A replayed create or retry can return a completed ID without its Board.
+  // Keep the ID in the session while resolving it so a failed read only needs a GET.
+  const completedId =
+    machine.generation?.status === 'completed' && !machine.board && !machine.error
+      ? machine.generation.id
+      : null;
+  useEffect(() => {
+    if (!client || !completedId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const load = async () => {
+      try {
+        const snapshot = await client.getGeneration(completedId, { signal });
+        if (signal.aborted) return;
+        if (
+          snapshot.id !== completedId ||
+          snapshot.status !== 'completed' ||
+          !(snapshot.boardId || snapshot.board)
+        ) {
+          throw new Error('Expected the completed Board.');
+        }
+        await applySnapshot(snapshot, signal);
+      } catch (error) {
+        if (signal.aborted) return;
+        if (lostStudyAccess(error)) onClear();
+        else dispatch({ type: 'operation_failed', message: _('The Board could not be loaded.') });
+      }
+    };
+    void load();
+    return () => controller.abort();
+  }, [_, applySnapshot, client, completedId, onClear]);
 
   useEffect(() => {
     const generation = machine.generation;
@@ -642,11 +718,17 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     const poller = startLearningBoredPoller({
       request: (signal) => client.getGeneration(generation.id, { signal }),
       onResult: (snapshot, signal) => applySnapshot(snapshot, signal),
-      onError: () =>
+      onError: (error) => {
+        if (lostStudyAccess(error)) {
+          poller.stop();
+          onClear();
+          return;
+        }
         dispatch({
           type: 'poll_failed',
           message: _('The latest status could not be loaded. LearningBored will keep trying.'),
-        }),
+        });
+      },
     });
     return poller.stop;
   }, [
@@ -656,6 +738,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     machine.generation?.id,
     machine.generation?.status,
     machine.operation,
+    onClear,
   ]);
 
   const figureRegenerationActive = isActiveFigureRegeneration(figureRegeneration);
@@ -717,10 +800,6 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
 
   useEffect(() => () => onSourceSpanLeave?.(), [onSourceSpanLeave]);
 
-  useEffect(() => {
-    if (reportOpen) reportCategoryRef.current?.focus();
-  }, [reportOpen]);
-
   const handleCancel = async () => {
     const generationId = machine.generation?.id;
     if (!client || !generationId) return;
@@ -728,7 +807,8 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     try {
       const snapshot = await client.cancelGeneration(generationId);
       await applySnapshot(snapshot);
-    } catch {
+    } catch (error) {
+      if (lostStudyAccess(error)) return onClear();
       dispatch({
         type: 'operation_failed',
         message: _('The generation could not be cancelled. Check its status and try again.'),
@@ -740,7 +820,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     const generationId = machine.generation?.id;
     if (!client) return;
     if (!generationId) {
-      createAttemptRef.current = null;
+      // The click retries directly. Re-arming the mount effect would also send a second request.
       dispatch({ type: 'clear_error' });
       await startGeneration();
       return;
@@ -750,10 +830,15 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     try {
       const snapshot = await client.retryGeneration(generationId);
       await applySnapshot(snapshot);
-    } catch {
+    } catch (error) {
+      if (lostStudyAccess(error)) return onClear();
       dispatch({
         type: 'operation_failed',
-        message: _('The retry could not be started. Check your connection and try again.'),
+        message:
+          chalkRefusal(error, _) ??
+          _(
+            'We could not confirm the retry. Your Board may still finish and use 1 Chalk. Check your connection and try again.',
+          ),
       });
     }
   };
@@ -780,6 +865,8 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
         { signal: controller.signal },
       );
       if (controller.signal.aborted || requestId !== projectionRequestRef.current) return;
+      if (structuralOnly && (board.id !== boardId || board.documentId !== machine.board.documentId))
+        return onClear();
       dispatch({ type: 'board_received', board });
       onSessionPatch({ boardId: board.id, kind: board.kind });
       renderedTheme = requestedTheme;
@@ -787,6 +874,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
       if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError'))
         return;
       if (requestId !== projectionRequestRef.current) return;
+      if (lostStudyAccess(error)) return onClear();
       if (committedKind) {
         latestSessionRef.current = { ...latestSessionRef.current, kind: committedKind };
         onSessionPatch({ kind: committedKind });
@@ -822,7 +910,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
   const confirmFigureRegeneration = async () => {
     const draft = figureRegenerationDraft;
     const boardId = machine.board?.id ?? session.boardId;
-    if (!client || !draft || !boardId || figureRegenerationSubmitting) return;
+    if (structuralOnly || !client || !draft || !boardId || figureRegenerationSubmitting) return;
 
     setFigureRegenerationSubmitting(true);
     setFigureRegenerationError(null);
@@ -852,32 +940,6 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
     }
   };
 
-  const sendFeedback = async (category: LearningBoredFeedbackCategory, comment?: string) => {
-    if (!client || !machine.generation?.id || feedbackInFlightRef.current) return;
-    feedbackInFlightRef.current = true;
-    setFeedbackSubmitting(true);
-    setFeedbackError(null);
-    setFeedbackMessage(null);
-    try {
-      await client.submitFeedback({
-        generationId: machine.generation.id,
-        ...(machine.board?.id || session.boardId
-          ? { boardId: machine.board?.id ?? session.boardId ?? undefined }
-          : {}),
-        category,
-        ...(comment?.trim() ? { comment: comment.trim() } : {}),
-      });
-      setFeedbackMessage(_('Thanks — your feedback was recorded.'));
-      setReportOpen(false);
-      setReportComment('');
-    } catch {
-      setFeedbackError(_('Your feedback could not be sent. Please try again.'));
-    } finally {
-      feedbackInFlightRef.current = false;
-      setFeedbackSubmitting(false);
-    }
-  };
-
   if (!isOpen) return null;
 
   const status = machine.generation?.status;
@@ -891,7 +953,9 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
       onClose={onClose}
       translate={_}
       footer={
-        !status || isLearningBoredTerminalStatus(status) ? (
+        machine.operation !== 'creating' &&
+        machine.operation !== 'retrying' &&
+        (!status || isLearningBoredTerminalStatus(status)) ? (
           <footer className={learningBoredWorkSurfaceStyles['footer']}>
             <LearningBoredClearActionMenu
               target={status === 'completed' ? 'board' : 'passage'}
@@ -902,12 +966,34 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
         ) : null
       }
     >
+      {recoveryUnavailable ? (
+        <p className={learningBoredWorkSurfaceStyles['warning']} role='alert'>
+          {status === 'completed'
+            ? _(
+                'This panel could not be saved on this device. Open your saved Board from your account.',
+              )
+            : _(
+                'This panel could not be saved on this device. Keep it open until the Board finishes. A submitted request can still use Chalk.',
+              )}
+        </p>
+      ) : null}
       {!machine.generation && machine.operation !== 'creating' ? (
-        <LearningBoredGenerationState
-          state={{ kind: 'ready', connected: Boolean(client && document), error: machine.error }}
-          onStart={() => void handleRetry()}
-          translate={_}
-        />
+        document && session.passage && !request ? (
+          <p role='alert' className={learningBoredWorkSurfaceStyles['warning']}>
+            {_(CAPTURE_NOT_SENT)}
+          </p>
+        ) : (
+          <LearningBoredGenerationState
+            state={{
+              kind: 'ready',
+              connected: Boolean(client && document),
+              resubmission: !freshCapture || Boolean(machine.error),
+              error: machine.error,
+            }}
+            onStart={() => void handleRetry()}
+            translate={_}
+          />
+        )
       ) : null}
 
       {machine.operation === 'creating' || (status && isActiveGeneration(status)) ? (
@@ -918,6 +1004,7 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
               machine.operation === 'creating' ? 'Starting your Board' : getStageLabel(status!),
             error: machine.error,
             canCancel: Boolean(machine.generation),
+            recoveryUnavailable,
             cancelling: machine.operation === 'cancelling',
           }}
           onCancel={() => void handleCancel()}
@@ -952,8 +1039,13 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
 
       {status === 'completed' && machine.board ? (
         <>
-          <LearningBoredBoardSurface
+          <LearningBoredBoardWithFeedback
+            key={machine.board.id}
+            onUnavailable={onClear}
+            client={client}
+            generationId={machine.generation?.id}
             board={machine.board}
+            passageText={session.passage?.selectedText}
             selectedKind={selectedKind ?? machine.board.kind}
             showScaffold={showScaffold}
             rerendering={kindRerendering}
@@ -961,12 +1053,9 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
             replaceDisabled={figureReplacementDisabled}
             onKindChange={client ? (kind) => void handleKindChange(kind) : undefined}
             onScaffoldChange={handleScaffoldChange}
-            onReplaceFigure={openFigureRegeneration}
+            onReplaceFigure={structuralOnly ? undefined : openFigureRegeneration}
             onStartReview={client ? onStartReview : undefined}
             onOpenProgress={client ? onOpenProgress : undefined}
-            onReport={client ? () => setReportOpen((current) => !current) : undefined}
-            reportOpen={reportOpen}
-            reportControlsId='learningbored-report-form'
             figureReplacement={
               <LearningBoredFigureReplacementState
                 draft={figureRegenerationDraft}
@@ -981,77 +1070,10 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
                 translate={_}
               />
             }
-            comprehension={
-              client ? (
-                <LearningBoredComprehensionPrompt boardId={machine.board.id} client={client} />
-              ) : null
-            }
-            reportForm={
-              reportOpen ? (
-                <form
-                  id='learningbored-report-form'
-                  className={learningBoredWorkSurfaceStyles['reportForm']}
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    void sendFeedback(reportCategory, reportComment);
-                  }}
-                >
-                  <label className={learningBoredWorkSurfaceStyles['field']}>
-                    {_('What needs attention?')}
-                    <select
-                      ref={reportCategoryRef}
-                      className={learningBoredWorkSurfaceStyles['select']}
-                      value={reportCategory}
-                      onChange={(event) =>
-                        setReportCategory(event.target.value as LearningBoredFeedbackCategory)
-                      }
-                    >
-                      {REPORT_CATEGORIES.map((category) => (
-                        <option key={category.value} value={category.value}>
-                          {_(category.label)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className={learningBoredWorkSurfaceStyles['field']}>
-                    {_('Details (optional)')}
-                    <textarea
-                      className={learningBoredWorkSurfaceStyles['textarea']}
-                      maxLength={4_000}
-                      value={reportComment}
-                      onChange={(event) => setReportComment(event.target.value)}
-                    />
-                  </label>
-                  <button
-                    type='submit'
-                    className={`${learningBoredWorkSurfaceStyles['primaryButton']} ${learningBoredWorkSurfaceStyles['fullWidth']}`}
-                    disabled={feedbackSubmitting}
-                  >
-                    <Send aria-hidden='true' />
-                    {_('Send report')}
-                  </button>
-                </form>
-              ) : null
-            }
             onSourceSpanEnter={onSourceSpanEnter}
             onSourceSpanLeave={onSourceSpanLeave}
             translate={_}
           />
-
-          {feedbackMessage ? (
-            <p
-              className={`${learningBoredWorkSurfaceStyles['success']} ${learningBoredWorkSurfaceStyles['inlineStatus']}`}
-              role='status'
-            >
-              <Check aria-hidden='true' />
-              {feedbackMessage}
-            </p>
-          ) : null}
-          {feedbackError ? (
-            <p className={learningBoredWorkSurfaceStyles['error']} role='alert'>
-              {feedbackError}
-            </p>
-          ) : null}
           {themeRefreshError ? (
             <p className={learningBoredWorkSurfaceStyles['error']} role='alert'>
               {themeRefreshError}
@@ -1066,7 +1088,15 @@ const LearningBoredCapturePanel: React.FC<LearningBoredCapturePanelProps> = ({
       ) : null}
 
       {status === 'completed' && !machine.board ? (
-        <LearningBoredGenerationState state={{ kind: 'unavailable' }} translate={_} />
+        completedId && client ? (
+          <p role='status'>{_('Loading Board…')}</p>
+        ) : (
+          <LearningBoredGenerationState
+            state={{ kind: 'unavailable', error: machine.error }}
+            onRetry={client ? () => dispatch({ type: 'clear_error' }) : undefined}
+            translate={_}
+          />
+        )
       ) : null}
     </LearningBoredWorkSurfaceShell>
   );

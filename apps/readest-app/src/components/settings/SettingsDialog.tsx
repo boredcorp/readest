@@ -1,6 +1,7 @@
 import clsx from 'clsx';
 import React, { useEffect, useRef, useState } from 'react';
 import { useEnv } from '@/context/EnvContext';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useResponsiveSize } from '@/hooks/useResponsiveSize';
 import { useTranslation } from '@/hooks/useTranslation';
@@ -65,6 +66,7 @@ const SettingsDialog: React.FC<{ bookKey: string }> = ({ bookKey }) => {
     setSettingsDialogOpen(false);
   };
 
+  const allowAssistant = !getLearningBoredPrivateBetaPolicy().active;
   const tabConfig = [
     {
       tab: 'Font',
@@ -100,7 +102,7 @@ const SettingsDialog: React.FC<{ bookKey: string }> = ({ bookKey }) => {
       tab: 'AI',
       icon: PiRobot,
       label: _('AI Assistant'),
-      disabled: process.env.NODE_ENV === 'production',
+      disabled: !allowAssistant || process.env.NODE_ENV === 'production',
     },
     {
       tab: 'Custom',
@@ -111,6 +113,7 @@ const SettingsDialog: React.FC<{ bookKey: string }> = ({ bookKey }) => {
 
   const [activePanel, setActivePanel] = useState<SettingsPanelType>(() => {
     const lastPanel = localStorage.getItem('lastConfigPanel');
+    if (lastPanel === 'AI' && !allowAssistant) return 'Font';
     if (lastPanel && tabConfig.some((tab) => tab.tab === lastPanel)) {
       return lastPanel as SettingsPanelType;
     }
@@ -180,6 +183,7 @@ const SettingsDialog: React.FC<{ bookKey: string }> = ({ bookKey }) => {
       };
       const panelKey = parts[1]?.toLowerCase();
       const targetPanel = panelMap[panelKey || ''];
+      if (targetPanel === 'AI' && !allowAssistant) return;
       if (targetPanel && targetPanel !== activePanel) {
         // eslint-disable-next-line react-hooks/set-state-in-effect -- panel switch based on external navigation is intended
         setActivePanel(targetPanel);
@@ -200,7 +204,7 @@ const SettingsDialog: React.FC<{ bookKey: string }> = ({ bookKey }) => {
     }, 100);
 
     return () => clearTimeout(timeoutId);
-  }, [activeSettingsItemId, activePanel, setActiveSettingsItemId]);
+  }, [activeSettingsItemId, activePanel, allowAssistant, setActiveSettingsItemId]);
 
   useEffect(() => {
     setFontPanelView('main-fonts');
@@ -391,7 +395,7 @@ const SettingsDialog: React.FC<{ bookKey: string }> = ({ bookKey }) => {
             onRegisterReset={(fn) => registerResetFunction('Language', fn)}
           />
         )}
-        {activePanel === 'AI' && <AIPanel />}
+        {allowAssistant && activePanel === 'AI' && <AIPanel />}
         {activePanel === 'Custom' && (
           <MiscPanel
             bookKey={bookKey}

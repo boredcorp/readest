@@ -1,9 +1,18 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BookNote } from '@/types/book';
+import { mergePrivateBookNotes } from '@/integrations/learningbored/private-book-config';
+
+vi.hoisted(() => vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta'));
 
 const mocks = vi.hoisted(() => ({
+  format: 'PDF',
+  excerpts: [] as BookNote[],
+  copyToNotebook: false,
   dispatch: vi.fn(),
   getCfi: vi.fn(() => 'epubcfi(/6/2!/4/2/1:0)'),
+  quickAction: null as string | null,
+  onLoad: vi.fn<(event: Event) => void>(),
 }));
 
 let setSelectionForTest: ((selection: unknown) => void) | undefined;
@@ -12,9 +21,11 @@ vi.mock('@/context/EnvContext', () => ({
   useEnv: () => ({ envConfig: {}, appService: null }),
 }));
 
-vi.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => (message: string) => message,
-}));
+vi.mock('@/hooks/useTranslation', async () => {
+  const { formatLearningBoredCopy } =
+    await import('@/integrations/learningbored/presentation/context');
+  return { useTranslation: () => formatLearningBoredCopy };
+});
 
 vi.mock('@/hooks/useResponsiveSize', () => ({
   useResponsiveSize: (size: number) => size,
@@ -24,7 +35,11 @@ vi.mock('@/hooks/useShortcuts', () => ({ default: () => undefined }));
 vi.mock('@/app/reader/hooks/useNotesSync', () => ({ useNotesSync: () => undefined }));
 vi.mock('@/app/reader/hooks/useReadwiseSync', () => ({ useReadwiseSync: () => undefined }));
 vi.mock('@/app/reader/hooks/useHardcoverSync', () => ({ useHardcoverSync: () => undefined }));
-vi.mock('@/app/reader/hooks/useFoliateEvents', () => ({ useFoliateEvents: () => undefined }));
+vi.mock('@/app/reader/hooks/useFoliateEvents', () => ({
+  useFoliateEvents: (_view: unknown, handlers: { onLoad: (event: Event) => void }) => {
+    mocks.onLoad.mockImplementation(handlers.onLoad);
+  },
+}));
 
 vi.mock('@/app/reader/hooks/useTextSelector', () => ({
   useTextSelector: (_bookKey: string, setSelection: (selection: unknown) => void) => {
@@ -69,15 +84,15 @@ vi.mock('@/store/themeStore', () => ({
 
 vi.mock('@/store/bookDataStore', () => ({
   useBookDataStore: () => ({
-    getConfig: () => ({ booknotes: [] }),
+    getConfig: () => ({ booknotes: mocks.excerpts }),
     saveConfig: vi.fn(),
     getBookData: () => ({
       book: {
         title: 'Fictional PDF lesson',
-        format: 'PDF',
+        format: mocks.format,
         primaryLanguage: 'en',
       },
-      bookDoc: { toc: [] },
+      bookDoc: { toc: [], metadata: { language: 'en' } },
       isFixedLayout: true,
     }),
     updateBooknotes: vi.fn(),
@@ -105,9 +120,9 @@ vi.mock('@/store/readerStore', () => ({
       vertical: false,
       rtl: false,
       scrolled: false,
-      copyToNotebook: false,
-      enableAnnotationQuickActions: false,
-      annotationQuickAction: null,
+      copyToNotebook: mocks.copyToNotebook,
+      enableAnnotationQuickActions: !!mocks.quickAction,
+      annotationQuickAction: mocks.quickAction,
       defaultFontSize: 16,
       lineHeight: 1.5,
       isEink: false,
@@ -181,10 +196,16 @@ vi.mock('@/app/reader/components/annotator/ExportMarkdownDialog', () => ({ defau
 vi.mock('@/integrations/learningbored/LearningBoredCapturePanel', () => ({ default: () => null }));
 
 import Annotator from '@/app/reader/components/annotator/Annotator';
+import { subscribeToLearningBoredCaptures } from '@/integrations/learningbored/bridge';
 
 describe('LearningBored PDF action in the annotator', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    mocks.quickAction = null;
+    mocks.excerpts = [];
+    mocks.copyToNotebook = false;
+    mocks.format = 'PDF';
     localStorage.clear();
     setSelectionForTest = undefined;
 
@@ -194,9 +215,128 @@ describe('LearningBored PDF action in the annotator', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     cleanup();
     document.body.innerHTML = '';
   });
+
+  it('copies a live excerpt twice, deletes it once and deliberately recreates it with a new ID', async () => {
+    mocks.copyToNotebook = true;
+    render(<Annotator bookKey='pdf-book' />);
+    const paragraph = document.createElement('p');
+    paragraph.textContent = 'A fictional line.';
+    document.body.append(paragraph);
+    const copy = async () => {
+      const range = document.createRange();
+      range.selectNodeContents(paragraph);
+      act(() =>
+        setSelectionForTest?.({
+          key: 'pdf-book',
+          text: range.toString(),
+          range,
+          index: 0,
+          page: 1,
+        }),
+      );
+      fireEvent.click(await screen.findByRole('button', { name: 'Copy' }));
+    };
+    await copy();
+    expect(mocks.excerpts).toHaveLength(1);
+    const first = { ...mocks.excerpts[0]!, updatedAt: Date.now() + 60_000 };
+    mocks.excerpts[0] = { ...first, note: 'Keep my note' };
+    await copy();
+    const saved = mergePrivateBookNotes([first], mocks.excerpts);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ id: first.id, note: 'Keep my note' });
+    expect(saved[0]!.updatedAt).toBeGreaterThan(first.updatedAt);
+    mocks.excerpts[0]!.deletedAt = Date.now();
+    expect(
+      mergePrivateBookNotes(saved, mocks.excerpts).filter((entry) => !entry.deletedAt),
+    ).toEqual([]);
+    await copy();
+    expect(mocks.excerpts).toHaveLength(2);
+    expect(mocks.excerpts[1]!.id).not.toBe(first.id);
+  });
+
+  it('does not open translation from a PDF context menu in the private beta', () => {
+    render(<Annotator bookKey='pdf-book' />);
+    const doc = Object.assign(new EventTarget(), {
+      getSelection: vi.fn(() => ({
+        isCollapsed: false,
+        getRangeAt: () => document.createRange(),
+        toString: () => 'A fictional line',
+      })),
+    });
+    mocks.onLoad(new CustomEvent('load', { detail: { doc, index: 0 } }));
+    act(() => {
+      doc.dispatchEvent(new Event('contextmenu'));
+    });
+    expect(doc.getSelection).not.toHaveBeenCalled();
+    expect(mocks.getCfi).not.toHaveBeenCalled();
+  });
+
+  it.each(['dictionary', 'wikipedia', 'translate'])(
+    'restores the local selection menu instead of a saved %s action',
+    async (action) => {
+      mocks.quickAction = action;
+      render(<Annotator bookKey='pdf-book' />);
+      const paragraph = document.createElement('p');
+      paragraph.textContent = 'A fictional process.';
+      document.body.append(paragraph);
+      const range = document.createRange();
+      range.selectNodeContents(paragraph);
+      act(() => {
+        setSelectionForTest?.({
+          key: 'pdf-book',
+          text: range.toString(),
+          range,
+          index: 0,
+          page: 1,
+        });
+      });
+      expect(await screen.findByRole('button', { name: 'Copy' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /Dictionary|Wikipedia|Translate/u })).toBeNull();
+    },
+  );
+
+  it.each([19, 12001])(
+    'warns without publishing an EPUB selection of length %i',
+    async (length) => {
+      mocks.format = 'EPUB';
+      const received = vi.fn();
+      const unsubscribe = subscribeToLearningBoredCaptures(received);
+      try {
+        render(<Annotator bookKey='pdf-book' />);
+        const paragraph = document.createElement('p');
+        paragraph.textContent = 'x'.repeat(length);
+        document.body.append(paragraph);
+        const range = document.createRange();
+        range.selectNodeContents(paragraph);
+        act(() =>
+          setSelectionForTest?.({
+            key: 'pdf-book',
+            text: range.toString(),
+            range,
+            index: 0,
+            page: 1,
+          }),
+        );
+        fireEvent.click(
+          await screen.findByRole('button', {
+            name: 'Board it — capture the selected passage for LearningBored',
+          }),
+        );
+        expect(mocks.dispatch).toHaveBeenCalledWith('toast', {
+          type: 'warning',
+          message: 'Select between 20 and 12000 characters for Board it.',
+          timeout: 4000,
+        });
+        expect(received).not.toHaveBeenCalled();
+      } finally {
+        unsubscribe();
+      }
+    },
+  );
 
   it('shows the learner-visible unavailable warning when Board it is chosen for a PDF', async () => {
     render(<Annotator bookKey='pdf-book' />);

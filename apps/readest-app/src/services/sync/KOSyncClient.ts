@@ -1,4 +1,5 @@
 import { md5 } from 'js-md5';
+import { requireExternalSync } from '@/integrations/learningbored/private-beta-policy';
 import { Book } from '@/types/book';
 import { KOSyncSettings } from '@/types/settings';
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
@@ -55,6 +56,7 @@ export class KOSyncClient {
     };
 
     const attempt = async (): Promise<Response> => {
+      requireExternalSync();
       const headers = buildHeaders();
 
       if (this.isLanServer || isTauriAppPlatform()) {

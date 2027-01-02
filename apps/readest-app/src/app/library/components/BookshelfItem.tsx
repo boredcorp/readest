@@ -6,6 +6,8 @@ import { useSettingsStore } from '@/store/settingsStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useAppRouter } from '@/hooks/useAppRouter';
 import { useLongPress } from '@/hooks/useLongPress';
+import { trackBookshelfOpen } from '@/integrations/learningbored/bookshelf-open';
+import { needsBookFile } from '@/integrations/learningbored/library-privacy';
 import { Menu, MenuItem } from '@tauri-apps/api/menu';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { eventDispatcher } from '@/utils/event';
@@ -93,6 +95,7 @@ interface BookshelfItemProps {
   setLoading: React.Dispatch<React.SetStateAction<boolean>>;
   toggleSelection: (hash: string) => void;
   handleGroupBooks: () => void;
+  handleImportBooks: () => void;
   handleBookDownload: (
     book: Book,
     options?: { redownload?: boolean; queued?: boolean },
@@ -117,6 +120,7 @@ const BookshelfItem: React.FC<BookshelfItemProps> = ({
   setLoading,
   toggleSelection,
   handleGroupBooks,
+  handleImportBooks,
   handleBookUpload,
   handleBookDownload,
   handleSetSelectMode,
@@ -141,33 +145,43 @@ const BookshelfItem: React.FC<BookshelfItemProps> = ({
             ? _('Deselect Group')
             : _('Select Group')
       }: ${accessibleName}`
-    : accessibleName;
+    : 'format' in item && needsBookFile(item)
+      ? `${_('Reimport file')}: ${accessibleName}`
+      : accessibleName;
 
   const showBookDetailsModal = useCallback(async (book: Book) => {
     handleShowDetailsBook(book);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const makeBookAvailable = async (book: Book) => {
-    if (book.uploadedAt && !book.downloadedAt) {
-      if (await appService?.isBookAvailable(book)) {
-        if (!book.downloadedAt || !book.coverDownloadedAt) {
+  const makeBookAvailable = async (book: Book, opening: ReturnType<typeof trackBookshelfOpen>) => {
+    const missing = needsBookFile(book);
+    if (missing || (book.uploadedAt && !book.downloadedAt)) {
+      const local = await appService?.isBookAvailable(book);
+      if (opening && !opening.isCurrent()) return false;
+      if (local) {
+        if (opening) {
+          await opening.recordLocalCopy(envConfig);
+        } else if (!book.downloadedAt || !book.coverDownloadedAt) {
           book.downloadedAt = Date.now();
           book.coverDownloadedAt = Date.now();
           await updateBook(envConfig, book);
         }
         return true;
       }
-      let available = false;
+      if (missing) {
+        handleImportBooks();
+        return false;
+      }
+      if (opening && !opening.canDownload) return false;
       const loadingTimeout = setTimeout(() => setLoading(true), 200);
       try {
-        available = await handleBookDownload(book, { queued: false });
-        await updateBook(envConfig, book);
+        // The direct download already publishes the result against the live entry.
+        return await handleBookDownload(book, { queued: false });
       } finally {
         if (loadingTimeout) clearTimeout(loadingTimeout);
         setLoading(false);
       }
-      return available;
     }
     return true;
   };
@@ -176,20 +190,23 @@ const BookshelfItem: React.FC<BookshelfItemProps> = ({
     async (book: Book) => {
       if (isSelectMode) {
         toggleSelection(book.hash);
-      } else {
-        const available = await makeBookAvailable(book);
-        if (!available) return;
-        if (appService?.hasWindow && settings.openBookInNewWindow) {
-          showReaderWindow(appService, [book.hash]);
-        } else {
-          setTimeout(() => {
-            navigateToReader(router, [book.hash]);
-          }, 0);
-        }
+        return;
+      }
+      const opening = trackBookshelfOpen(book);
+      try {
+        if (opening && !opening.isCurrent()) return;
+        if (!(await makeBookAvailable(book, opening))) return;
+        const newWindow = appService?.hasWindow && settings.openBookInNewWindow;
+        if (!newWindow) await new Promise((resolve) => setTimeout(resolve, 0));
+        if (opening && !opening.isCurrent()) return;
+        if (newWindow) showReaderWindow(appService, [book.hash]);
+        else navigateToReader(router, [book.hash]);
+      } finally {
+        opening?.finish();
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [isSelectMode, settings.openBookInNewWindow, appService],
+    [isSelectMode, settings.openBookInNewWindow, appService, handleImportBooks],
   );
 
   const handleGroupClick = useCallback(
@@ -359,7 +376,7 @@ const BookshelfItem: React.FC<BookshelfItemProps> = ({
         handleGroupClick(item as BooksGroup);
       }
     }, 100),
-    [handleSelectItem, handleBookClick, handleGroupClick],
+    [item, handleSelectItem, handleBookClick, handleGroupClick],
   );
 
   // eslint-disable-next-line react-hooks/exhaustive-deps

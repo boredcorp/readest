@@ -1,4 +1,6 @@
 import { SystemSettings } from './settings';
+import type { PrivateRemoval } from '@/integrations/learningbored/cloud-deletion';
+import type { PrivateBookRestore } from '@/integrations/learningbored/private-backup';
 import { Book, BookConfig, BookContent, ImportBookOptions, ViewSettings } from './book';
 import { BookMetadata } from '@/libs/document';
 import type { BookNav } from '@/services/nav';
@@ -52,13 +54,24 @@ export interface FileSystem {
   getURL(path: string): string;
   getBlobURL(path: string, base: BaseDir): Promise<string>;
   getImageURL(path: string): Promise<string>;
-  openFile(path: string, base: BaseDir, filename?: string): Promise<File>;
+  openFile(path: string, base: BaseDir, filename?: string, signal?: AbortSignal): Promise<File>;
   copyFile(srcPath: string, dstPath: string, base: BaseDir): Promise<void>;
   readFile(path: string, base: BaseDir, mode: 'text' | 'binary'): Promise<string | ArrayBuffer>;
-  writeFile(path: string, base: BaseDir, content: string | ArrayBuffer | File): Promise<void>;
+  /** Merge private web notes with the current device copy in a single transaction. */
+  writePrivateBookConfig?(book: Book, content: string): Promise<void>;
+  /** Publish one private import and its library row in a single transaction. */
+  writePrivateImport?(entry: PrivateBookRestore): Promise<void>;
+  writeFile(
+    path: string,
+    base: BaseDir,
+    content: string | ArrayBuffer | File,
+    signal?: AbortSignal,
+  ): Promise<void>;
   removeFile(path: string, base: BaseDir): Promise<void>;
   readDir(path: string, base: BaseDir): Promise<FileItem[]>;
-  createDir(path: string, base: BaseDir, recursive?: boolean): Promise<void>;
+  /** Web storage can list keys without loading book contents. */
+  listFileNames?(path: string, base: BaseDir): Promise<string[]>;
+  createDir(path: string, base: BaseDir, recursive?: boolean, signal?: AbortSignal): Promise<void>;
   removeDir(path: string, base: BaseDir, recursive?: boolean): Promise<void>;
   exists(path: string, base: BaseDir): Promise<boolean>;
   stats(path: string, base: BaseDir): Promise<FileInfo>;
@@ -101,7 +114,7 @@ export interface AppService {
   openFile(path: string, base: BaseDir): Promise<File>;
   copyFile(srcPath: string, dstPath: string, base: BaseDir): Promise<void>;
   readFile(path: string, base: BaseDir, mode: 'text' | 'binary'): Promise<string | ArrayBuffer>;
-  writeFile(path: string, base: BaseDir, content: string | ArrayBuffer | File): Promise<void>;
+  writeFile(...args: Parameters<FileSystem['writeFile']>): Promise<void>;
   createDir(path: string, base: BaseDir, recursive?: boolean): Promise<void>;
   deleteFile(path: string, base: BaseDir): Promise<void>;
   deleteDir(path: string, base: BaseDir, recursive?: boolean): Promise<void>;
@@ -129,13 +142,14 @@ export interface AppService {
   deleteImage(texture: CustomTextureInfo): Promise<void>;
   importBook(file: string | File, books: Book[], options?: ImportBookOptions): Promise<Book | null>;
   refreshBookMetadata(book: Book): Promise<boolean>;
-  deleteBook(book: Book, deleteAction: DeleteAction): Promise<void>;
-  uploadBook(book: Book, onProgress?: ProgressHandler): Promise<void>;
+  deleteBook(book: Book, deleteAction: DeleteAction, removal?: PrivateRemoval): Promise<void>;
+  uploadBook(book: Book, onProgress?: ProgressHandler, signal?: AbortSignal): Promise<void>;
   downloadBook(
     book: Book,
     onlyCover?: boolean,
     redownload?: boolean,
     onProgress?: ProgressHandler,
+    signal?: AbortSignal,
   ): Promise<void>;
   uploadFileToCloud(
     lfp: string,
@@ -157,6 +171,7 @@ export interface AppService {
   loadBookContent(book: Book): Promise<BookContent>;
   loadLibraryBooks(): Promise<Book[]>;
   saveLibraryBooks(books: Book[]): Promise<void>;
+  restorePrivateBook?(restore: PrivateBookRestore): Promise<void>;
   getCoverImageUrl(book: Book): string;
   getCoverImageBlobUrl(book: Book): Promise<string>;
   generateCoverImageUrl(book: Book): Promise<string>;

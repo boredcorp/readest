@@ -279,6 +279,7 @@ export class NativeFile extends File implements ClosableFile {
 
 export class RemoteFile extends File implements ClosableFile {
   url: string;
+  #signal?: AbortSignal;
   #name: string;
   #lastModified: number;
   #size: number = -1;
@@ -315,8 +316,13 @@ export class RemoteFile extends File implements ClosableFile {
     return this.#lastModified;
   }
 
+  #request(options: RequestInit) {
+    this.#signal?.throwIfAborted();
+    return fetch(this.url, { ...options, signal: this.#signal });
+  }
+
   async _open_with_head() {
-    const response = await fetch(this.url, { method: 'HEAD' });
+    const response = await this.#request({ method: 'HEAD' });
     if (!response.ok) {
       throw new Error(`Failed to fetch file size: ${response.status}`);
     }
@@ -326,7 +332,7 @@ export class RemoteFile extends File implements ClosableFile {
   }
 
   async _open_with_range() {
-    const response = await fetch(this.url, { headers: { Range: `bytes=${0}-${1023}` } });
+    const response = await this.#request({ headers: { Range: `bytes=${0}-${1023}` } });
     if (!response.ok) {
       throw new Error(`Failed to fetch file size: ${response.status}`);
     }
@@ -335,7 +341,8 @@ export class RemoteFile extends File implements ClosableFile {
     return this;
   }
 
-  async open() {
+  async open(signal?: AbortSignal) {
+    this.#signal = signal;
     // FIXME: currently HEAD request in asset protocol is not supported on Android
     if (getOSPlatform() === 'android') {
       return this._open_with_range();
@@ -353,7 +360,7 @@ export class RemoteFile extends File implements ClosableFile {
     start = Math.max(0, start);
     end = Math.min(this.size - 1, end);
     // console.log(`Fetching range: ${start}-${end}, size: ${end - start + 1}`);
-    const response = await fetch(this.url, { headers: { Range: `bytes=${start}-${end}` } });
+    const response = await this.#request({ headers: { Range: `bytes=${start}-${end}` } });
     if (!response.ok) {
       throw new Error(`Failed to fetch range: ${response.status}`);
     }

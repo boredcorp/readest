@@ -1,4 +1,5 @@
 import { TranslationProvider } from '../types';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import { deeplProvider } from './deepl';
 import { azureProvider } from './azure';
 import { googleProvider } from './google';
@@ -32,11 +33,11 @@ const availableTranslators = [
 export type TranslatorName = (typeof availableTranslators)[number]['name'];
 
 export const getTranslator = (name: TranslatorName): TranslationProvider | undefined => {
-  return availableTranslators.find((translator) => translator.name === name);
+  return getTranslators().find((translator) => translator.name === name);
 };
 
 export const getTranslators = (): TranslationProvider[] => {
-  return availableTranslators;
+  return getLearningBoredPrivateBetaPolicy().allowExternalLookups ? availableTranslators : [];
 };
 
 /**

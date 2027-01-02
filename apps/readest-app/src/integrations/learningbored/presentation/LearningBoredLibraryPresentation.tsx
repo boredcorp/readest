@@ -14,10 +14,12 @@ import {
   useLearningBoredLibraryDocuments,
   type LearningBoredLibraryEnrichmentStatus,
 } from '@/integrations/learningbored/library';
+import { isLearningBoredPrivateBetaProfile } from '@/integrations/learningbored/private-beta-policy';
 
 import LearningBoredBrandMark from './LearningBoredBrandMark';
 import { useLearningBoredPresentationTheme, useLearningBoredTranslation } from './context';
 import { learningBoredDirectionContractAttributes } from './direction-contract';
+import { getLearningBoredImportNotice } from './import-privacy';
 import styles from './LearningBoredLibraryPresentation.module.css';
 
 export interface LearningBoredLibraryPresentationContext {
@@ -68,17 +70,35 @@ export function LearningBoredLibraryLoadingState() {
 
 export function LearningBoredLibraryEmptyState({ onImport }: LearningBoredLibraryEmptyStateProps) {
   const _ = useLearningBoredTranslation();
+  const privateBeta = isLearningBoredPrivateBetaProfile();
   return (
     <div className={styles['emptyState']}>
       <div className={styles['emptyCopy']}>
         <BookOpen aria-hidden='true' />
         <div>
           <h2>{_('Bring in your first book')}</h2>
-          <p>
-            {_(
-              'Import a supported book to read it here. When a passage gets difficult, select it and Board it.',
+          <ol className={styles['firstBoardSteps']} aria-label={_('Make your first Board')}>
+            {privateBeta ? (
+              <>
+                <li>{_('Select a difficult passage in a supported reflowable EPUB.')}</li>
+                <li>
+                  {_(
+                    'Choose Board it. A structured explanation and grounded questions cost 1 Chalk.',
+                  )}
+                </li>
+                <li>{_('Check the AI explanation against the text. Later review is free.')}</li>
+              </>
+            ) : (
+              <>
+                <li>{_('Open an EPUB and select a passage you find difficult.')}</li>
+                <li>{_('Choose Board it to see the ideas and how they connect.')}</li>
+                <li>
+                  {_('Check the explanation against the text, then review when you’re ready.')}
+                </li>
+              </>
             )}
-          </p>
+          </ol>
+          {privateBeta && <p>{_('You can read PDFs, but passage capture is unavailable.')}</p>}
         </div>
       </div>
       <button type='button' className={styles['importButton']} onClick={onImport}>
@@ -87,7 +107,13 @@ export function LearningBoredLibraryEmptyState({ onImport }: LearningBoredLibrar
       </button>
       <p className={styles['emptyPrivacy']}>
         <LockKeyhole aria-hidden='true' />
-        <span>{_('Your books and study artifacts stay private to your account.')}</span>
+        <span>
+          {privateBeta
+            ? _(
+                'Use a separate browser profile on shared devices. Local books can remain after sign-out.',
+              )
+            : _('Your books, Boards and questions stay private to your account.')}
+        </span>
       </p>
     </div>
   );
@@ -117,7 +143,7 @@ function getStatusMessage(
   if (enrichmentStatus === 'unavailable') {
     return translate('Study status unavailable. Your library still works.');
   }
-  if (documentCount === 0) return translate('No study records yet');
+  if (documentCount === 0) return translate('Select a passage in a book to make a Board.');
   if (dueCount === 0) return translate('Nothing due');
   if (dueCount === 1) return translate('1 review due');
   return translate('{{count}} reviews due', { count: dueCount ?? 0 });
@@ -141,6 +167,7 @@ export function LearningBoredLibrarySurface({
   onNavigate,
 }: LearningBoredLibrarySurfaceProps) {
   const _ = useLearningBoredTranslation();
+  const importNotice = getLearningBoredImportNotice(_);
   const statusMessage = getStatusMessage(_, {
     syncing,
     syncProgress,
@@ -204,7 +231,11 @@ export function LearningBoredLibrarySurface({
         </nav>
         <p className={styles['privacyNote']}>
           <LockKeyhole aria-hidden='true' />
-          <span>{_('Private to your account')}</span>
+          <span>
+            {importNotice
+              ? _('Cloud files are private to your account')
+              : _('Private to your account')}
+          </span>
         </p>
       </aside>
 
@@ -222,6 +253,11 @@ export function LearningBoredLibrarySurface({
           </div>
           <div className={styles['controlBar']}>{controlBar}</div>
         </div>
+        {importNotice && (
+          <p className={styles['importNotice']} role='note' aria-label={_('Before you import')}>
+            {importNotice}
+          </p>
+        )}
         {(breadcrumbs || groupHeading) && (
           <div className={styles['contextRail']}>
             {breadcrumbs}

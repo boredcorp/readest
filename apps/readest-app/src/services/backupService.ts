@@ -1,9 +1,24 @@
-import type { Configuration, ZipWriter } from '@zip.js/zip.js';
+import type { Configuration, Entry, ZipWriter } from '@zip.js/zip.js';
+import { decodeBookJson } from '@/integrations/learningbored/book-json';
+import { beginLibraryExport } from '@/integrations/learningbored/library-account';
+import {
+  beginBackupRestore,
+  type RestoredFile,
+  sameBytes,
+} from '@/integrations/learningbored/private-backup';
+import { mergePrivateBookNotes } from '@/integrations/learningbored/private-book-config';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import { AppService } from '@/types/system';
 import { EXTS } from '@/libs/document';
 import { isTauriAppPlatform } from '@/services/environment';
 import { Book, BookConfig, BookNote } from '@/types/book';
-import { getLibraryFilename } from '@/utils/book';
+import {
+  getBookNavFilename,
+  getConfigFilename,
+  getCoverFilename,
+  getLibraryFilename,
+  getLocalBookFilename,
+} from '@/utils/book';
 import { configureZip } from '@/utils/zip';
 
 /** Book file extensions for identifying book files in backup directories. */
@@ -11,7 +26,7 @@ const BOOK_EXTS = new Set(Object.values(EXTS));
 
 /**
  * Merge two BookConfigs: uses the config with higher reading progress as base,
- * then merges booknotes from both (deduplicating by id, latest updatedAt wins).
+ * then merges booknotes by id. Private deletions take precedence over edits.
  */
 export function mergeBookConfigs(
   current: Partial<BookConfig>,
@@ -24,6 +39,10 @@ export function mergeBookConfigs(
   const base = backupPage > currentPage ? { ...backup } : { ...current };
 
   // Merge booknotes from both configs
+  if (getLearningBoredPrivateBetaPolicy().active) {
+    base.booknotes = mergePrivateBookNotes(current.booknotes, backup.booknotes);
+    return base;
+  }
   const noteMap = new Map<string, BookNote>();
   for (const note of current.booknotes ?? []) {
     noteMap.set(note.id, note);
@@ -69,6 +88,12 @@ function isLibraryMetaFile(path: string): boolean {
 
 type ProgressCallback = (current: number, total: number, filename: string) => void;
 
+const sidecarPaths = (book: Book) => [
+  getConfigFilename(book),
+  getBookNavFilename(book),
+  getCoverFilename(book),
+];
+
 /**
  * Shared logic: add all library entries to a ZipWriter.
  */
@@ -76,30 +101,58 @@ async function addBackupEntriesToZip(
   writer: ZipWriter<unknown>,
   appService: AppService,
   onProgress?: ProgressCallback,
+  check?: () => void,
 ): Promise<void> {
   const { Uint8ArrayReader } = await import('@zip.js/zip.js');
 
   // Generate canonical library.json from the current storage backend
+  check?.();
   const books = await appService.loadLibraryBooks();
+  check?.();
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const libraryBooks = books.map(({ coverImageUrl, ...rest }) => rest);
   const libraryJson = new TextEncoder().encode(JSON.stringify(libraryBooks, null, 2));
   await writer.add(getLibraryFilename(), new Uint8ArrayReader(libraryJson));
 
   // Add all book files, skipping library metadata files
+  check?.();
   const booksDir = await appService.resolveFilePath('', 'Books');
+  check?.();
   const files = await appService.readDirectory(booksDir, 'None');
-  const bookFiles = files.filter((f) => f.size > 0 && !isLibraryMetaFile(f.path));
+  let bookFiles = files.filter((f) => f.size > 0 && !isLibraryMetaFile(f.path));
+  const isPrivate = getLearningBoredPrivateBetaPolicy().active;
+  if (isPrivate) {
+    const managed = new Set(
+      books
+        .filter((book) => !book.deletedAt)
+        .flatMap((book) =>
+          book.downloadedAt === null
+            ? sidecarPaths(book)
+            : [getLocalBookFilename(book), ...sidecarPaths(book)],
+        ),
+    );
+    bookFiles = bookFiles.filter((file) => managed.has(file.path));
+    const paths = new Set(bookFiles.map((file) => file.path));
+    for (const book of books) {
+      if (!book.deletedAt && book.downloadedAt && !paths.has(getLocalBookFilename(book))) {
+        throw new Error('Could not back up a local file.');
+      }
+    }
+  }
   const total = bookFiles.length;
 
   for (let i = 0; i < bookFiles.length; i++) {
+    check?.();
     const file = bookFiles[i]!;
     onProgress?.(i + 1, total, file.path);
     try {
       const content = await appService.readFile(file.path, 'Books', 'binary');
       const data = new Uint8Array(content as ArrayBuffer);
+      // Text entries report characters, so their encoded bytes can be larger.
+      if (isPrivate && data.byteLength < file.size) throw new Error('Incomplete file.');
       await writer.add(file.path, new Uint8ArrayReader(data), { level: 0 });
     } catch (error) {
+      if (isPrivate) throw new Error('Could not back up a local file.');
       console.warn(`Skipping file ${file.path}:`, error);
     }
   }
@@ -118,13 +171,15 @@ const ZIP_WRITE_CONFIG: Partial<Configuration> = {
 export async function createBackupZip(
   appService: AppService,
   onProgress?: ProgressCallback,
+  check?: () => void,
 ): Promise<ArrayBuffer> {
   await configureZip(ZIP_WRITE_CONFIG);
   const { BlobWriter, ZipWriter } = await import('@zip.js/zip.js');
 
   const blobWriter = new BlobWriter('application/zip');
   const writer = new ZipWriter(blobWriter);
-  await addBackupEntriesToZip(writer, appService, onProgress);
+  await addBackupEntriesToZip(writer, appService, onProgress, check);
+  check?.();
   await writer.close();
   const blob = await blobWriter.getData();
   return await blob.arrayBuffer();
@@ -168,23 +223,45 @@ export function validateBackupStructure(entryNames: string[]): boolean {
  * - Override book files and cover images for existing books
  * - Merge book config files (keep higher progress, merge notes)
  * - Add new books not present in current library
- * - Import orphan hash directories not listed in library.json
+ * - Private restores skip removed, pending and unlisted books before writing files
+ * - Ordinary restores also import orphan hash directories not listed in library.json
  */
 export async function restoreFromBackupZip(
   appService: AppService,
   zipBlob: Blob,
-  onProgress?: (current: number, total: number, filename: string) => void,
-): Promise<{ booksAdded: number; booksUpdated: number }> {
+  onProgress?: ProgressCallback,
+): Promise<{ booksAdded: number; booksUpdated: number; booksSkipped?: number }> {
+  const restore = beginBackupRestore(appService);
   await configureZip();
-  const { BlobReader, ZipReader, Uint8ArrayWriter } = await import('@zip.js/zip.js');
+  const { BlobReader, ZipReader } = await import('@zip.js/zip.js');
+  // A fresh device has no original bytes to compare. Verify each private ZIP
+  // entry as it is read, including the library and each book's sidecars.
+  const reader = new ZipReader(new BlobReader(zipBlob), { checkSignature: restore.isPrivate });
+  try {
+    return await restoreEntries(appService, await reader.getEntries(), restore, onProgress);
+  } finally {
+    restore.finish();
+    await reader.close();
+  }
+}
 
-  const reader = new ZipReader(new BlobReader(zipBlob));
-  const entries = await reader.getEntries();
+function entryBuffer(data: Uint8Array): ArrayBuffer {
+  return data.byteLength === data.buffer.byteLength
+    ? (data.buffer as ArrayBuffer)
+    : new Uint8Array(data).buffer;
+}
+
+async function restoreEntries(
+  appService: AppService,
+  entries: Entry[],
+  restore: ReturnType<typeof beginBackupRestore>,
+  onProgress?: ProgressCallback,
+) {
+  const { Uint8ArrayWriter } = await import('@zip.js/zip.js');
 
   // Validate structure
   const entryNames = entries.map((e) => e.filename);
   if (!validateBackupStructure(entryNames)) {
-    await reader.close();
     throw new Error('Invalid backup file: missing library.json');
   }
 
@@ -194,7 +271,6 @@ export async function restoreFromBackupZip(
   // Read backup library.json
   const libraryEntry = fileEntries.find((e) => e.filename === getLibraryFilename());
   if (!libraryEntry) {
-    await reader.close();
     throw new Error('Cannot read library.json from backup');
   }
   const libraryData = await libraryEntry.getData!(new Uint8ArrayWriter());
@@ -222,6 +298,7 @@ export async function restoreFromBackupZip(
 
   let booksAdded = 0;
   let booksUpdated = 0;
+  let booksSkipped = 0;
   const total = backupBooks.length + orphanHashes.size;
 
   for (let i = 0; i < backupBooks.length; i++) {
@@ -229,47 +306,124 @@ export async function restoreFromBackupZip(
     onProgress?.(i + 1, total, backupBook.title);
 
     const existingBook = currentBooksMap.get(backupBook.hash);
+    if (restore.skip(backupBook, existingBook)) {
+      booksSkipped++;
+      continue;
+    }
     const bookDir = backupBook.hash;
 
     // Get all file entries for this book's directory
     const bookFileEntries = fileEntries.filter((e) => e.filename.startsWith(`${bookDir}/`));
+    if (restore.isPrivate) {
+      // A library row, cover or config cannot establish that the book is on
+      // this device. Read the actual payload before writing any sidecars.
+      const path = getLocalBookFilename(backupBook);
+      const payload = bookFileEntries.find((entry) => entry.filename === path);
+      const bytes = await payload?.getData?.(new Uint8ArrayWriter());
+      restore.check(bookDir);
+      if (
+        !bytes?.byteLength ||
+        (payload?.uncompressedSize != null && bytes.byteLength !== payload.uncompressedSize)
+      ) {
+        booksSkipped++;
+        continue;
+      }
+      const localPath = getLocalBookFilename(existingBook ?? backupBook);
+      const before = (await appService.exists(localPath, 'Books'))
+        ? await appService.readFile(localPath, 'Books', 'binary')
+        : undefined;
+      // Until the original file is available, a matching legacy ID cannot
+      // establish whether saved annotations belong to this edition.
+      const unverifiedConfig =
+        before === undefined && (await appService.exists(getConfigFilename(backupBook), 'Books'));
+      restore.check(bookDir);
+      if (
+        unverifiedConfig ||
+        (existingBook && existingBook.format !== backupBook.format) ||
+        (before !== undefined && (typeof before === 'string' || !sameBytes(before, bytes)))
+      ) {
+        booksSkipped++;
+        continue;
+      }
+      const files: RestoredFile[] = [{ path: localPath, content: entryBuffer(bytes), before }];
+      const allowed = new Set(sidecarPaths(backupBook));
+      for (const entry of bookFileEntries) {
+        const path = entry.filename;
+        if (!allowed.delete(path)) continue;
+        const config = path === getConfigFilename(backupBook);
+        const text = config || path === getBookNavFilename(backupBook);
+        const data = await entry.getData!(new Uint8ArrayWriter());
+        restore.check(bookDir);
+        const prior = (await appService.exists(path, 'Books'))
+          ? await appService.readFile(path, 'Books', text ? 'text' : 'binary')
+          : undefined;
+        restore.check(bookDir);
+        let content = text ? decodeBookJson(data, config) : entryBuffer(data);
+        if (config && typeof content === 'string') {
+          // A portable ZIP cannot acknowledge uploads or establish where
+          // this account stopped pulling, even when it has newer progress.
+          const incoming: Partial<BookConfig> = JSON.parse(content);
+          const local: Partial<BookConfig> | undefined =
+            existingBook && prior !== undefined
+              ? JSON.parse(decodeBookJson(prior, true))
+              : undefined;
+          const restored = local ? mergeBookConfigs(local, incoming) : incoming;
+          restored.privateNoteReceipts = local?.privateNoteReceipts;
+          restored.lastSyncedAtNotes = local?.lastSyncedAtNotes;
+          restored.lastPushedAtNotes = local?.lastPushedAtNotes;
+          content = JSON.stringify(restored);
+        }
+        files.push({ path, content, before: prior });
+      }
+
+      // Commit one complete book at a time. Never mutate the in-memory library
+      // until its matching files, metadata and recovery copy were saved.
+      const next = existingBook ? mergeBookMetadata(existingBook, backupBook) : backupBook;
+      next.downloadedAt = Date.now();
+      next.uploadedAt = existingBook ? existingBook.uploadedAt : null;
+      if (existingBook) {
+        next.createdAt = existingBook.createdAt;
+        next.sourceTitle = existingBook.sourceTitle || existingBook.title;
+      }
+      await restore.publish(next, existingBook, files, currentBooks);
+      if (existingBook) {
+        Object.assign(existingBook, next);
+        booksUpdated++;
+      } else {
+        currentBooks.push(next);
+        currentBooksMap.set(next.hash, next);
+        booksAdded++;
+      }
+      continue;
+    }
+
+    if (!existingBook && !(await appService.exists(bookDir, 'Books'))) {
+      await appService.createDir(bookDir, 'Books');
+    }
+    for (const entry of bookFileEntries) {
+      const { filename } = entry;
+      let data: string | ArrayBuffer = (await entry.getData!(new Uint8ArrayWriter()))
+        .buffer as ArrayBuffer;
+      if (existingBook && filename.endsWith('/config.json')) {
+        let currentConfig: Partial<BookConfig> = {};
+        try {
+          const str = (await appService.readFile(filename, 'Books', 'text')) as string;
+          currentConfig = JSON.parse(str);
+        } catch {
+          /* use empty config if current doesn't exist */
+        }
+        const backupConfig: Partial<BookConfig> = JSON.parse(new TextDecoder().decode(data));
+        data = JSON.stringify(mergeBookConfigs(currentConfig, backupConfig));
+      }
+      await appService.writeFile(filename, 'Books', data);
+    }
 
     if (existingBook) {
-      // Update: override book file and cover, merge config
-      for (const entry of bookFileEntries) {
-        const data = await entry.getData!(new Uint8ArrayWriter());
-
-        if (entry.filename.endsWith('/config.json')) {
-          // Merge config
-          let currentConfig: Partial<BookConfig> = {};
-          try {
-            const str = (await appService.readFile(entry.filename, 'Books', 'text')) as string;
-            currentConfig = JSON.parse(str);
-          } catch {
-            /* use empty config if current doesn't exist */
-          }
-
-          const backupConfig: Partial<BookConfig> = JSON.parse(new TextDecoder().decode(data));
-          const mergedConfig = mergeBookConfigs(currentConfig, backupConfig);
-          await appService.writeFile(entry.filename, 'Books', JSON.stringify(mergedConfig));
-        } else {
-          // Override book file and cover image
-          await appService.writeFile(entry.filename, 'Books', data.buffer as ArrayBuffer);
-        }
-      }
-
       // Merge book metadata (timestamps, deletedAt reconciliation)
-      Object.assign(existingBook, mergeBookMetadata(existingBook, backupBook));
+      const merged = mergeBookMetadata(existingBook, backupBook);
+      Object.assign(existingBook, merged);
       booksUpdated++;
     } else {
-      // Add new book: extract all files
-      if (!(await appService.exists(bookDir, 'Books'))) {
-        await appService.createDir(bookDir, 'Books');
-      }
-      for (const entry of bookFileEntries) {
-        const data = await entry.getData!(new Uint8ArrayWriter());
-        await appService.writeFile(entry.filename, 'Books', data.buffer as ArrayBuffer);
-      }
       currentBooks.push(backupBook);
       currentBooksMap.set(backupBook.hash, backupBook);
       booksAdded++;
@@ -280,7 +434,7 @@ export async function restoreFromBackupZip(
   let orphanIdx = 0;
   for (const hash of orphanHashes) {
     orphanIdx++;
-    if (currentBooksMap.has(hash)) continue;
+    if (!restore.isPrivate && currentBooksMap.has(hash)) continue;
     onProgress?.(backupBooks.length + orphanIdx, total, hash);
     const orphanEntries = fileEntries.filter((e) => e.filename.startsWith(`${hash}/`));
     // Find the book file by extension
@@ -289,6 +443,12 @@ export async function restoreFromBackupZip(
       return BOOK_EXTS.has(ext);
     });
     if (!bookEntry) continue;
+    // Without metadata an orphan import can choose a different ID after
+    // extraction, leaving hidden bytes behind in the original directory.
+    if (restore.isPrivate) {
+      booksSkipped++;
+      continue;
+    }
 
     // Extract all files to the Books directory
     if (!(await appService.exists(hash, 'Books'))) {
@@ -313,11 +473,8 @@ export async function restoreFromBackupZip(
   }
 
   // Save merged library
-  await appService.saveLibraryBooks(currentBooks);
-
-  await reader.close();
-
-  return { booksAdded, booksUpdated };
+  if (!restore.isPrivate) await appService.saveLibraryBooks(currentBooks);
+  return { booksAdded, booksUpdated, ...(restore.isPrivate && { booksSkipped }) };
 }
 
 /**
@@ -343,8 +500,9 @@ export async function saveBackupFile(
     return true;
   } else {
     // Web: build zip in memory then save
-    const zipData = await createBackupZip(appService, onProgress);
-    let filePath: string | undefined;
-    return appService.saveFile(filename, zipData, { filePath, mimeType: 'application/zip' });
+    const check = beginLibraryExport();
+    const zipData = await createBackupZip(appService, onProgress, check);
+    check?.();
+    return appService.saveFile(filename, zipData, { mimeType: 'application/zip' });
   }
 }

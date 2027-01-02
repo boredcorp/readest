@@ -3,6 +3,8 @@ import { createSupabaseAdminClient } from '@/utils/supabase';
 import { corsAllMethods, runMiddleware } from '@/utils/cors';
 import { getDownloadSignedUrl } from '@/utils/object';
 import { validateUserAndToken } from '@/utils/access';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
+import { readerBookAlias } from '@/integrations/learningbored/permanent-storage-key';
 import {
   readerStorageObjectKey,
   readerStorageProjection,
@@ -67,8 +69,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
       return res.status(200).json({ downloadUrls });
     }
-  } catch (error) {
-    console.error(error);
+  } catch {
+    console.error('Reader download failed.');
     return res.status(500).json({ error: 'Something went wrong' });
   }
 }
@@ -87,7 +89,7 @@ async function processFileKeys(
     .is('deleted_at', null);
 
   if (fileError) {
-    console.error('Error querying files:', fileError);
+    console.error('Reader download lookup failed.');
     return Object.fromEntries(fileKeys.map((key) => [key, undefined]));
   }
 
@@ -96,9 +98,14 @@ async function processFileKeys(
   const missingFileKeys = fileKeys.filter((key) => !fileRecordMap.has(key));
 
   if (missingFileKeys.length > 0) {
+    const privateBeta = getLearningBoredPrivateBetaPolicy().active;
     const fallbackCandidates = missingFileKeys
-      .filter((key) => key.includes('Readest/Book'))
       .map((key) => {
+        if (privateBeta) {
+          const alias = readerBookAlias(userId, key);
+          return alias && { originalKey: key, ...alias };
+        }
+        if (!key.includes('Readest/Book')) return null;
         const parts = key.split('/');
         if (parts.length === 5) {
           const bookHash = parts[3]!;
@@ -108,7 +115,7 @@ async function processFileKeys(
         }
         return null;
       })
-      .filter(Boolean) as Array<{ originalKey: string; bookHash: string; fileExtension: string }>;
+      .filter((candidate) => candidate !== null);
 
     if (fallbackCandidates.length > 0) {
       const bookHashes = [...new Set(fallbackCandidates.map((c) => c.bookHash))];
@@ -122,11 +129,15 @@ async function processFileKeys(
 
       if (!fallbackError && fallbackRecords) {
         for (const candidate of fallbackCandidates) {
-          const matchedFile = fallbackRecords.find(
-            (f) =>
-              f.book_hash === candidate.bookHash &&
-              f.file_key.endsWith(`.${candidate.fileExtension}`),
-          );
+          const matchedFile = fallbackRecords.find((f) => {
+            if (f.book_hash !== candidate.bookHash || f.user_id !== userId) return false;
+            if (!privateBeta) return f.file_key.endsWith(`.${candidate.fileExtension}`);
+            const alias = readerBookAlias(userId, f.file_key);
+            return (
+              alias?.bookHash === candidate.bookHash &&
+              alias.fileExtension === candidate.fileExtension
+            );
+          });
           if (matchedFile) {
             fileRecordMap.set(candidate.originalKey, matchedFile);
           }
@@ -153,8 +164,8 @@ async function processFileKeys(
           1800,
         );
         return { fileKey, downloadUrl };
-      } catch (error) {
-        console.error('Error creating signed URL for %s:', fileKey, error);
+      } catch {
+        console.error('Reader download signing failed.');
         return { fileKey, downloadUrl: undefined };
       }
     }),

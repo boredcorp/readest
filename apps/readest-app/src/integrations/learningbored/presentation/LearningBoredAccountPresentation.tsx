@@ -1,9 +1,21 @@
 'use client';
 
-import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
+import {
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react';
 
 import { useLearningBoredClient } from '@/integrations/learningbored/LearningBoredClientContext';
-import { LEARNINGBORED_SUPPORT_EMAIL } from '@/integrations/learningbored/private-beta-policy';
+import { StudyAccountContext } from '@/integrations/learningbored/study-storage';
+import StudyDocumentManager from './StudyDocumentManager';
+import {
+  isLearningBoredPrivateBetaProfile,
+  LEARNINGBORED_SUPPORT_EMAIL,
+} from '@/integrations/learningbored/private-beta-policy';
 import type {
   LearningBoredCreditLedgerEntry,
   LearningBoredCredits,
@@ -173,7 +185,24 @@ function ChalkLedger({ enabled }: { enabled: boolean }) {
       <div className={styles['sectionHeading']}>
         <div>
           <h2 id='chalk-heading'>{_('Chalk')}</h2>
-          <p>{_('One Chalk makes one Board and its grounded recall items.')}</p>
+          {isLearningBoredPrivateBetaProfile() ? (
+            <>
+              <p>{_('Each approved adult receives 10 Chalk once for personal study.')}</p>
+              <p>
+                {_(
+                  'Study access ends after 28 days from first usable access or when you withdraw. Unused Chalk does not carry over.',
+                )}
+              </p>
+              <p>
+                {_(
+                  'One Chalk creates a Board with a full text outline and questions grounded in your passage. Review is free.',
+                )}
+              </p>
+              <p>{_('This beta excludes generated illustrations and figure replacement.')}</p>
+            </>
+          ) : (
+            <p>{_('One Chalk makes one Board and its grounded recall items.')}</p>
+          )}
         </div>
         {state.status === 'error' && (
           <button
@@ -273,6 +302,9 @@ export default function LearningBoredAccountPresentation({
   const _ = useLearningBoredTranslation();
   const theme = useLearningBoredPresentationTheme();
   const displayName = userFullName?.trim() || _('LearningBored learner');
+  const account = useContext(StudyAccountContext);
+  const client = useLearningBoredClient();
+  const canManage = isLearningBoredPrivateBetaProfile() && account && client;
   const shellStyle = useMemo(
     () => ({ '--lb-account-safe-top': `${safeAreaTop}px` }) as CSSProperties,
     [safeAreaTop],
@@ -305,6 +337,7 @@ export default function LearningBoredAccountPresentation({
             <a href='#chalk'>{_('Chalk')}</a>
             <a href='#account-settings'>{_('Account settings')}</a>
             <a href='#cloud-storage'>{_('Cloud storage')}</a>
+            {canManage && <a href='#study-documents'>{_('Study documents')}</a>}
           </nav>
 
           <button className={styles['railAction']} type='button' onClick={onBack}>
@@ -349,7 +382,7 @@ export default function LearningBoredAccountPresentation({
                 <div className={styles['sectionHeading']}>
                   <div>
                     <h2 id='settings-heading'>{_('Account settings')}</h2>
-                    <p>{_('Use the canonical account recovery and session controls.')}</p>
+                    <p>{_('Change how you sign in or end this session.')}</p>
                   </div>
                 </div>
 
@@ -383,7 +416,11 @@ export default function LearningBoredAccountPresentation({
                   <div className={styles['actionRow']}>
                     <div>
                       <h3>{_('Current session')}</h3>
-                      <p>{_('Sign out on this device and return to your library.')}</p>
+                      <p>
+                        {isLearningBoredPrivateBetaProfile()
+                          ? _('Sign out and close your private library.')
+                          : _('Sign out on this device and return to your library.')}
+                      </p>
                     </div>
                     <button className={styles['secondaryButton']} type='button' onClick={onSignOut}>
                       {_('Sign out')}
@@ -422,6 +459,10 @@ export default function LearningBoredAccountPresentation({
                   </div>
                 )}
               </section>
+
+              {canManage && (
+                <StudyDocumentManager key={account.revision} client={client} account={account} />
+              )}
 
               <section className={styles['deletionSection']} aria-labelledby='deletion-heading'>
                 <div>

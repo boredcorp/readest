@@ -2,6 +2,7 @@ import { createGateway } from 'ai';
 import type { LanguageModel, EmbeddingModel } from 'ai';
 import type { AIProvider, AISettings, AIProviderName } from '../types';
 import { aiLogger } from '../logger';
+import { requireUnrestrictedReader } from '@/integrations/learningbored/private-beta-policy';
 import { GATEWAY_MODELS } from '../constants';
 import { AI_TIMEOUTS } from '../utils/retry';
 import { createProxiedEmbeddingModel } from './ProxiedGatewayEmbedding';
@@ -15,6 +16,7 @@ export class AIGatewayProvider implements AIProvider {
   private gateway: ReturnType<typeof createGateway>;
 
   constructor(settings: AISettings) {
+    requireUnrestrictedReader();
     this.settings = settings;
     if (!settings.aiGatewayApiKey) {
       throw new Error('AI Gateway API key required');

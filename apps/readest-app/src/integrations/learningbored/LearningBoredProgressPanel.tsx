@@ -11,6 +11,8 @@ import type {
   LearningBoredReadinessResult,
 } from './client';
 import { LearningBoredConceptList, LearningBoredMasterySummary } from './LearningBoredMastery';
+import { lostStudyAccess } from './study-access';
+import LearningBoredBoardOutline from './work-surface/LearningBoredBoardOutline';
 import type { LearningBoredExamOverlayProps } from './LearningBoredExamOverlay';
 import {
   type LearningBoredPresentationTheme,
@@ -174,7 +176,12 @@ const LearningBoredProgressPanel: React.FC<LearningBoredProgressPanelProps> = ({
         setBoardDrillIn((current) =>
           current?.boardId === boardId ? { boardId, board, loading: false, error: null } : current,
         );
-      } catch {
+      } catch (error) {
+        if (lostStudyAccess(error)) {
+          // A deleted document can invalidate the whole overview behind the outline.
+          setData(null);
+          setLoadRevision((revision) => revision + 1);
+        }
         setBoardDrillIn((current) =>
           current?.boardId === boardId
             ? {
@@ -225,25 +232,12 @@ const LearningBoredProgressPanel: React.FC<LearningBoredProgressPanelProps> = ({
               {boardDrillIn.board.title}
             </h2>
             <p className={styles['sectionCopy']}>
-              {_('Read the grounded outline without depending on its figures.')}
+              {_('This outline follows your passage. Added help is hidden.')}
             </p>
-            <ol className={styles['boardOutline']}>
-              {boardDrillIn.board.outline.map((item) => (
-                <li
-                  className={styles['boardOutlineItem']}
-                  data-provenance={item.provenance}
-                  key={item.id}
-                >
-                  <div className={styles['outlineHeader']}>
-                    <h3 className={styles['conceptName']}>{item.label}</h3>
-                    <span className={styles['provenance']}>
-                      {item.provenance === 'scaffold' ? _('Added explanation') : _('From passage')}
-                    </span>
-                  </div>
-                  <p className={styles['outlineDescription']}>{item.description}</p>
-                </li>
-              ))}
-            </ol>
+            <LearningBoredBoardOutline
+              items={boardDrillIn.board.outline.filter((item) => item.provenance === 'anchored')}
+              translate={_}
+            />
           </article>
         ) : null}
       </LearningBoredProgressShell>

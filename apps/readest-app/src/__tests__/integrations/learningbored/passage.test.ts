@@ -76,6 +76,19 @@ describe('LearningBored passage capture', () => {
     expectExactOffset(passage);
   });
 
+  it('keeps complete Unicode characters at both hard context limits', () => {
+    const before = 'a'.repeat(LEARNINGBORED_CONTEXT_BEFORE_LIMIT - 1);
+    const after = 'b'.repeat(LEARNINGBORED_CONTEXT_AFTER_LIMIT - 1);
+    const text = document.createTextNode(`🧪${before}x${after}🧪`);
+    document.body.replaceChildren(text);
+    const start = before.length + 2;
+    const passage = captureLearningBoredPassageText(selectTextNode(text, start, start + 1));
+
+    expect(passage.surroundingContext).toBe(`${before}x${after}`);
+    expect(passage.selectedText).toBe('x');
+    expectExactOffset(passage);
+  });
+
   it('uses only the available context side at section edges', () => {
     document.body.innerHTML = '<p id="first">First selected line.</p><p>Context after it.</p>';
     const first = captureLearningBoredPassageText(

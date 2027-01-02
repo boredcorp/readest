@@ -8,6 +8,7 @@ import { eventDispatcher } from '@/utils/event';
 import { walkTextNodes } from '@/utils/walk';
 import { debounce } from '@/utils/debounce';
 import { getLocale } from '@/utils/misc';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 
 export function useTextTranslation(
   bookKey: string,
@@ -17,7 +18,10 @@ export function useTextTranslation(
 ) {
   const _ = useTranslation();
   const { getViewSettings, getProgress, setIsLoading } = useReaderStore();
-  const viewSettings = getViewSettings(bookKey);
+  // Ignore saved translation preferences before attaching observers to book or TOC text.
+  const viewSettings = getLearningBoredPrivateBetaPolicy().allowExternalLookups
+    ? getViewSettings(bookKey)
+    : null;
   const progress = getProgress(bookKey);
 
   const enabled = useRef(viewSettings?.translationEnabled);

@@ -29,6 +29,10 @@ import BookmarkToggler from './BookmarkToggler';
 import NotebookToggler from './NotebookToggler';
 import SettingsToggler from './SettingsToggler';
 import TranslationToggler from './TranslationToggler';
+import {
+  getLearningBoredPrivateBetaPolicy,
+  isLearningBoredAnnotationAllowed,
+} from '@/integrations/learningbored/private-beta-policy';
 import ViewMenu from './ViewMenu';
 import MetaHashInfoDialog from './MetaHashInfoDialog';
 
@@ -84,7 +88,11 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
     annotationToolQuickActions.find(
       (button) => button.type === viewSettings?.annotationQuickAction,
     ) || annotationToolQuickActions[0]!;
-  const annotationQuickAction = viewSettings?.annotationQuickAction;
+  const annotationQuickAction =
+    viewSettings?.annotationQuickAction &&
+    isLearningBoredAnnotationAllowed(viewSettings.annotationQuickAction)
+      ? viewSettings.annotationQuickAction
+      : null;
   const AnnotationToolQuickActionIcon = annotationQuickActionButton.Icon;
   const highlightStyle = settings.globalReadSettings.highlightStyle;
   const highlightColor = settings.globalReadSettings.highlightStyles[highlightStyle];
@@ -219,7 +227,9 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
               <VscLibrary size={iconSize18} className='fill-base-content' />
             </button>
             <BookmarkToggler bookKey={bookKey} />
-            <TranslationToggler bookKey={bookKey} />
+            {getLearningBoredPrivateBetaPolicy().allowExternalLookups && (
+              <TranslationToggler bookKey={bookKey} />
+            )}
           </div>
           {enableAnnotationQuickActions && (
             <Dropdown
@@ -232,7 +242,7 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
               menuClassName='!relative'
               buttonClassName={clsx(
                 'btn btn-ghost h-8 min-h-8 w-8 p-0',
-                viewSettings?.annotationQuickAction && 'bg-base-300/50',
+                annotationQuickAction && 'bg-base-300/50',
               )}
               toggleButton={
                 annotationQuickAction === 'highlight' || annotationQuickAction === null ? (
@@ -251,7 +261,7 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
               onToggle={handleToggleDropdown}
             >
               <QuickActionMenu
-                selectedAction={viewSettings.annotationQuickAction}
+                selectedAction={annotationQuickAction}
                 onActionSelect={handleAnnotationQuickActionSelect}
               />
             </Dropdown>

@@ -23,6 +23,20 @@ import {
   getMetadataHash,
 } from '@/utils/book';
 import type { BookNav } from '@/services/nav';
+import { getBookLookupMetaHash } from '@/integrations/learningbored/book';
+import { decodeBookJson } from '@/integrations/learningbored/book-json';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
+import {
+  assertPrivateImportAvailable,
+  preparePrivateImport,
+  privateBookHash,
+  reservePrivateImport,
+} from '@/integrations/learningbored/private-book-files';
+import {
+  type Download,
+  beginPrivateImport,
+  writeDownload,
+} from '@/integrations/learningbored/download-removal';
 import { partialMD5, md5 } from '@/utils/md5';
 import { getBaseFilename, getFilename } from '@/utils/path';
 import { BookDoc, DocumentLoader, EXTS } from '@/libs/document';
@@ -147,7 +161,7 @@ export async function mergeBooks(
   book: Book,
   lookupIndex?: BookLookupIndex,
 ): Promise<string | undefined> {
-  if (!book.metaHash) return undefined;
+  if (!getBookLookupMetaHash(book.metaHash)) return undefined;
 
   const metaKey = `${book.metaHash}:${book.format}`;
   const duplicates = lookupIndex
@@ -238,7 +252,15 @@ export async function importBook(
     transient = false,
     lookupIndex,
   } = options;
+  let releaseImport: (() => void) | undefined;
+  let importWrite: Download;
   try {
+    const privateImport = getLearningBoredPrivateBetaPolicy().active;
+    if (privateImport && typeof file === 'string' && isValidURL(file)) {
+      throw new Error('Import a local file instead of a URL.');
+    }
+    const trackImport = privateImport && saveBook && !transient ? beginPrivateImport() : undefined;
+    const staged = trackImport && preparePrivateImport(fs, overwrite);
     let loadedBook: BookDoc;
     let format: BookFormat;
     let filename: string;
@@ -276,14 +298,24 @@ export async function importBook(
       throw new Error(`Failed to open the book file: ${(error as Error).message || error}`);
     }
 
-    const hash = await partialMD5(fileobj);
+    const lookup = (id: string) =>
+      lookupIndex && !privateImport
+        ? lookupIndex.byHash.get(id)
+        : (lookupIndex?.byHash.get(id) ?? books.find((b) => b.hash === id));
+    const sampled = await partialMD5(fileobj);
+    const hash = privateImport ? await privateBookHash(fs, fileobj, lookup(sampled)) : sampled;
+    if (trackImport) {
+      releaseImport = await reservePrivateImport(hash);
+      assertPrivateImportAvailable(hash, sampled);
+    }
     const metaHash = getMetadataHash(loadedBook.metadata);
-    let existingBook = lookupIndex
-      ? lookupIndex.byHash.get(hash)
-      : books.find((b) => b.hash === hash);
+    const previous = lookup(hash);
+    const snapshot = staged && previous ? { ...previous } : undefined;
+    // Keep an existing tombstone and its timestamps intact if an import fails.
+    let existingBook = privateImport && previous ? { ...previous } : previous;
     let metaHashMatch = false;
     let oldBookDir: string | undefined;
-    if (existingBook) {
+    if (existingBook && !privateImport) {
       if (!transient) {
         existingBook.deletedAt = null;
       }
@@ -293,7 +325,7 @@ export async function importBook(
 
     // Aggregate all books with same metaHash and format, deduplicating into one entry
     let bestConfigData: string | undefined;
-    if (!transient && metaHash) {
+    if (!transient && getBookLookupMetaHash(metaHash)) {
       if (!existingBook) {
         const metaKey = `${metaHash}:${format}`;
         const firstMatch = lookupIndex
@@ -355,33 +387,46 @@ export async function importBook(
       existingBook.format = book.format;
       existingBook.metaHash = metaHash;
       existingBook.title = existingBook.title.trim() ? existingBook.title.trim() : book.title;
-      existingBook.sourceTitle = existingBook.sourceTitle ?? book.sourceTitle;
+      existingBook.sourceTitle = privateImport
+        ? existingBook.sourceTitle || previous?.title || book.sourceTitle
+        : (existingBook.sourceTitle ?? book.sourceTitle);
       existingBook.author = existingBook.author ?? book.author;
       existingBook.primaryLanguage = existingBook.primaryLanguage ?? book.primaryLanguage;
       existingBook.metadata = book.metadata;
       existingBook.downloadedAt = Date.now();
     }
 
+    importWrite = trackImport?.(book, sampled);
     if (!(await fs.exists(getDir(book), 'Books'))) {
-      await fs.createDir(getDir(book), 'Books');
+      if (staged) staged.files.push({ path: getDir(book), content: '' });
+      else await fs.createDir(getDir(book), 'Books');
     }
-    const bookFilename = getLocalBookFilename(book);
+    const bookFilename = getLocalBookFilename(privateImport && existingBook ? existingBook : book);
     if (saveBook && !transient && (!(await fs.exists(bookFilename, 'Books')) || overwrite)) {
-      if (/\.txt$/i.test(filename)) {
-        await fs.writeFile(bookFilename, 'Books', fileobj);
-      } else if (typeof file === 'string' && isContentURI(file)) {
-        await fs.copyFile(file, bookFilename, 'Books');
-      } else if (typeof file === 'string' && !isValidURL(file)) {
-        try {
-          // try to copy the file directly first in case of large files to avoid memory issues
-          // on desktop when reading recursively from selected directory the direct copy will fail
-          // due to permission issues, then fallback to read and write files
-          await fs.copyFile(file, bookFilename, 'Books');
-        } catch {
-          await fs.writeFile(bookFilename, 'Books', await fileobj.arrayBuffer());
-        }
+      if (staged) {
+        await staged.addBinary(bookFilename, await fileobj.arrayBuffer());
       } else {
-        await fs.writeFile(bookFilename, 'Books', fileobj);
+        await writeDownload(
+          importWrite,
+          async () => {
+            if (/\.txt$/i.test(filename)) {
+              await fs.writeFile(bookFilename, 'Books', fileobj);
+            } else if (typeof file === 'string' && isContentURI(file)) {
+              await fs.copyFile(file, bookFilename, 'Books');
+            } else if (typeof file === 'string' && !isValidURL(file)) {
+              try {
+                // Direct copy avoids buffering large desktop files. Some selected directories
+                // permit reads but not copies.
+                await fs.copyFile(file, bookFilename, 'Books');
+              } catch {
+                await fs.writeFile(bookFilename, 'Books', await fileobj.arrayBuffer());
+              }
+            } else {
+              await fs.writeFile(bookFilename, 'Books', fileobj);
+            }
+          },
+          () => fs.removeFile(bookFilename, 'Books'),
+        );
       }
     }
     if (saveCover && (!(await fs.exists(getCoverFilename(book), 'Books')) || overwrite)) {
@@ -393,22 +438,26 @@ export async function importBook(
         } catch {}
       }
       if (cover) {
-        await fs.writeFile(getCoverFilename(book), 'Books', await cover.arrayBuffer());
+        const bytes = await cover.arrayBuffer();
+        if (staged) {
+          await staged.addBinary(getCoverFilename(book), bytes);
+        } else {
+          await writeDownload(
+            importWrite,
+            () => fs.writeFile(getCoverFilename(book), 'Books', bytes),
+            () => fs.removeFile(getCoverFilename(book), 'Books'),
+          );
+        }
       }
     }
     // Never overwrite the config file only when it's not existed
     if (!existingBook) {
-      await saveBookConfigFn(book, INIT_BOOK_CONFIG);
-      books.push(book);
-      if (lookupIndex) {
-        lookupIndex.byHash.set(book.hash, book);
-        if (book.metaHash) {
-          const key = `${book.metaHash}:${book.format}`;
-          const list = lookupIndex.byMetaKey.get(key);
-          if (list) list.push(book);
-          else lookupIndex.byMetaKey.set(key, [book]);
-        }
-      }
+      if (staged)
+        staged.files.push({
+          path: getConfigFilename(book),
+          content: JSON.stringify(INIT_BOOK_CONFIG),
+        });
+      else await saveBookConfigFn(book, INIT_BOOK_CONFIG);
     } else if (metaHashMatch && oldBookDir && oldBookDir !== getDir(book)) {
       // Migrate config from old directory to new directory, updating bookHash and metaHash
       // Use aggregated best config when available from deduplication
@@ -452,16 +501,55 @@ export async function importBook(
         if (existingBook) existingBook.filePath = file;
       }
     }
+    const imported = existingBook ?? book;
+    if (options.group) Object.assign(imported, options.group);
+    if (privateImport && previous && saveBook && !transient) {
+      imported.deletedAt = null;
+      imported.updatedAt = Math.max(
+        Date.now(),
+        (previous.createdAt ?? 0) + 1,
+        (previous.updatedAt ?? 0) + 1,
+        (previous.deletedAt ?? 0) + 1,
+      );
+      // Selecting the same live bytes again must not invalidate an open tab.
+      if (previous.deletedAt) imported.createdAt = imported.updatedAt;
+      imported.syncedAt = null;
+    }
+    if (staged) await staged.publish(imported, snapshot, sampled, importWrite);
     book.coverImageUrl = await generateCoverImageUrlFn(book);
     const f = file as ClosableFile;
     if (f && f.close) {
       await f.close();
     }
 
+    staged?.checkAccount();
+    if (importWrite) {
+      assertPrivateImportAvailable(hash, sampled);
+      await importWrite.confirm();
+      importWrite.check();
+    }
+    if (!existingBook) {
+      books.push(book);
+      if (lookupIndex) {
+        lookupIndex.byHash.set(book.hash, book);
+        if (book.metaHash) {
+          const key = `${book.metaHash}:${book.format}`;
+          const list = lookupIndex.byMetaKey.get(key);
+          if (list) list.push(book);
+          else lookupIndex.byMetaKey.set(key, [book]);
+        }
+      }
+    } else if (privateImport && previous) {
+      return Object.assign(previous, existingBook);
+    }
     return existingBook || book;
   } catch (error) {
-    console.error('Error importing book:', error);
+    if (getLearningBoredPrivateBetaPolicy().active) console.error('Error importing book.');
+    else console.error('Error importing book:', error);
     throw error;
+  } finally {
+    importWrite?.finish();
+    releaseImport?.();
   }
 }
 
@@ -472,10 +560,11 @@ export async function isBookAvailable(fs: FileSystem, book: Book): Promise<boole
   if (await fs.exists(fp, 'Books')) {
     return true;
   }
-  if (book.filePath) {
+  const privateReader = getLearningBoredPrivateBetaPolicy().active;
+  if (book.filePath && !(privateReader && isValidURL(book.filePath))) {
     return await fs.exists(book.filePath, 'None');
   }
-  if (book.url) {
+  if (!privateReader && book.url) {
     return isValidURL(book.url);
   }
   return false;
@@ -498,11 +587,12 @@ export async function getBookFileSize(fs: FileSystem, book: Book): Promise<numbe
 export async function loadBookContent(fs: FileSystem, book: Book): Promise<BookContent> {
   let file: File;
   const fp = getLocalBookFilename(book);
+  const privateReader = getLearningBoredPrivateBetaPolicy().active;
   if (await fs.exists(fp, 'Books')) {
     file = await fs.openFile(fp, 'Books');
-  } else if (book.filePath) {
+  } else if (book.filePath && !(privateReader && isValidURL(book.filePath))) {
     file = await fs.openFile(book.filePath, 'None');
-  } else if (book.url) {
+  } else if (!privateReader && book.url) {
     file = await fs.openFile(book.url, 'None');
   } else {
     // 0.9.64 has a bug that book.title might be modified but the filename is not updated
@@ -531,13 +621,17 @@ export async function loadBookConfig(
     ...settings.globalViewSettings,
     ...(FIXED_LAYOUT_FORMATS.has(book.format) ? DEFAULT_FIXED_LAYOUT_VIEW_SETTINGS : {}),
   };
+  const privateConfig = getLearningBoredPrivateBetaPolicy().active;
   try {
     let str = '{}';
     if (await fs.exists(getConfigFilename(book), 'Books')) {
-      str = (await fs.readFile(getConfigFilename(book), 'Books', 'text')) as string;
+      const data = await fs.readFile(getConfigFilename(book), 'Books', 'text');
+      str = privateConfig ? decodeBookJson(data, true) : (data as string);
     }
     return deserializeConfig(str, globalViewSettings, DEFAULT_BOOK_SEARCH_CONFIG);
   } catch {
+    // Opening with empty settings would let progress autosave overwrite the unreadable file.
+    if (privateConfig) throw new Error('Could not load book settings.');
     return deserializeConfig('{}', globalViewSettings, DEFAULT_BOOK_SEARCH_CONFIG);
   }
 }
@@ -557,6 +651,9 @@ export async function saveBookConfig(
     serializedConfig = serializeConfig(config, globalViewSettings, DEFAULT_BOOK_SEARCH_CONFIG);
   } else {
     serializedConfig = JSON.stringify(config);
+  }
+  if (fs.writePrivateBookConfig && getLearningBoredPrivateBetaPolicy().active) {
+    return fs.writePrivateBookConfig(book, serializedConfig);
   }
   await fs.writeFile(getConfigFilename(book), 'Books', serializedConfig);
 }

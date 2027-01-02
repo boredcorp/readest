@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useSync } from '@/hooks/useSync';
+import { getBookLookupMetaHash, matchesSyncedBook } from '@/integrations/learningbored/book';
 import { BookConfig, FIXED_LAYOUT_FORMATS } from '@/types/book';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useReaderStore } from '@/store/readerStore';
@@ -35,15 +36,14 @@ export const useProgressSync = (bookKey: string) => {
       serializeConfig(newConfig, settings.globalViewSettings, DEFAULT_BOOK_SEARCH_CONFIG),
     );
     delete compressedConfig.booknotes;
+    delete compressedConfig.privateNoteReceipts;
     await syncConfigs([compressedConfig], bookHash, metaHash, 'push');
   };
 
   const pullConfig = async (bookKey: string) => {
     const book = getBookData(bookKey)?.book;
     if (!user || !book) return;
-    const bookHash = bookKey.split('-')[0]!;
-    const metaHash = book.metaHash;
-    await syncConfigs([], bookHash, metaHash, 'pull');
+    await syncConfigs([], book.hash, getBookLookupMetaHash(book.metaHash), 'pull');
   };
 
   const syncConfig = async () => {
@@ -116,13 +116,8 @@ export const useProgressSync = (bookKey: string) => {
     const book = getBookData(bookKey)?.book;
     if (!syncedConfigs || syncedConfigs.length === 0 || !config || !book) return;
 
-    const bookHash = bookKey.split('-')[0]!;
-    const metaHash = book.metaHash;
-    const syncedConfig = syncedConfigs.filter(
-      (c) => c.bookHash === bookHash || c.metaHash === metaHash,
-    )[0];
+    const syncedConfig = syncedConfigs.find((candidate) => matchesSyncedBook(candidate, book));
     if (syncedConfig) {
-      const configCFI = config?.location;
       let remoteCFILocation = syncedConfig.location;
       const xpointer = syncedConfig.xpointer;
       const bookData = getBookData(bookKey);
@@ -141,14 +136,22 @@ export const useProgressSync = (bookKey: string) => {
           remoteCFILocation = candidateCFI;
         }
       }
-      const filteredSyncedConfig = Object.fromEntries(
-        Object.entries(syncedConfig).filter(([_, value]) => value !== null && value !== undefined),
+      // Conversion may have taken long enough for an edit, sync or book replacement.
+      // Patch only progress fields, never write back a snapshot of the note queue.
+      const current = getConfig(bookKey);
+      const active = getBookData(bookKey)?.book;
+      if (!current || active?.hash !== book.hash || active.createdAt !== book.createdAt) return;
+      const configCFI = current.location;
+      const patch = Object.fromEntries(
+        Object.entries(syncedConfig).filter(
+          ([field, value]) =>
+            field !== 'booknotes' &&
+            field !== 'privateNoteReceipts' &&
+            value != null &&
+            (syncedConfig.updatedAt >= current.updatedAt || !(field in current)),
+        ),
       );
-      if (syncedConfig.updatedAt >= config.updatedAt) {
-        setConfig(bookKey, { ...config, ...filteredSyncedConfig });
-      } else {
-        setConfig(bookKey, { ...filteredSyncedConfig, ...config });
-      }
+      setConfig(bookKey, patch);
       if (remoteCFILocation && configCFI) {
         if (CFI.compare(configCFI, remoteCFILocation) < 0) {
           if (view) {

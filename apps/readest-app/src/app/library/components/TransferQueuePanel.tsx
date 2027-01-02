@@ -13,6 +13,9 @@ import {
   MdDeleteSweep,
 } from 'react-icons/md';
 import { useTransferQueue } from '@/hooks/useTransferQueue';
+import { isUnfinishedRemoval } from '@/integrations/learningbored/cloud-deletion';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
+import { canRetryInBulk } from '@/integrations/learningbored/transfer-account';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useResponsiveSize } from '@/hooks/useResponsiveSize';
 import { useKeyDownActions } from '@/hooks/useKeyDownActions';
@@ -89,6 +92,18 @@ const TransferItemRow: React.FC<{
     delete: _('Deleted'),
   };
 
+  const cancelledLabel = () => {
+    if (transfer.startedAt && getLearningBoredPrivateBetaPolicy().active) {
+      if (transfer.type === 'upload')
+        return _(
+          'Upload stopped. Parts already sent may remain in the cloud. Choose Retry to finish uploading or contact support if removal is pending.',
+        );
+      if (transfer.type === 'download')
+        return _('Download stopped. Files already saved may remain on this device.');
+    }
+    return _('Cancelled');
+  };
+
   return (
     <div className='hover:bg-base-200 flex items-center gap-3 rounded-lg p-3'>
       <StatusIcon status={transfer.status} type={transfer.type} size={iconSize} />
@@ -101,15 +116,14 @@ const TransferItemRow: React.FC<{
               {Math.round(transfer.progress)}% - {formatSpeed(transfer.transferSpeed)}
             </>
           )}
-          {transfer.status === 'pending' && transfer.error && (
-            <span className='text-warning'>{transfer.error}</span>
-          )}
+          {(transfer.status === 'pending' || transfer.status === 'cleanup_pending') &&
+            transfer.error && <span className='text-warning'>{transfer.error}</span>}
           {transfer.status === 'pending' && !transfer.error && _('Waiting...')}
           {transfer.status === 'failed' && (
             <span className='text-error'>{transfer.error || _('Failed')}</span>
           )}
           {transfer.status === 'completed' && (completedLabel[transfer.type] || _('Completed'))}
-          {transfer.status === 'cancelled' && _('Cancelled')}
+          {transfer.status === 'cancelled' && cancelledLabel()}
           {' · '}
           {formatDateTime(transfer.completedAt || transfer.startedAt || transfer.createdAt)}
         </div>
@@ -125,7 +139,9 @@ const TransferItemRow: React.FC<{
       </div>
 
       <div className='flex items-center gap-1'>
-        {(transfer.status === 'failed' || transfer.status === 'cancelled') && (
+        {(transfer.status === 'failed' ||
+          transfer.status === 'cancelled' ||
+          transfer.status === 'cleanup_pending') && (
           <button
             onClick={() => onRetry(transfer.id)}
             className='btn btn-ghost btn-sm btn-circle'
@@ -134,7 +150,7 @@ const TransferItemRow: React.FC<{
             <MdRefresh size={iconSize} />
           </button>
         )}
-        {['pending', 'in_progress'].includes(transfer.status) && (
+        {!isUnfinishedRemoval(transfer) && ['pending', 'in_progress'].includes(transfer.status) && (
           <button
             onClick={() => onCancel(transfer.id)}
             className='btn btn-ghost btn-sm btn-circle'
@@ -192,7 +208,7 @@ const TransferQueuePanel: React.FC = () => {
     .filter((t) => {
       switch (filter) {
         case 'active':
-          return ['pending', 'in_progress'].includes(t.status);
+          return ['pending', 'in_progress', 'cleanup_pending'].includes(t.status);
         case 'completed':
           return t.status === 'completed';
         case 'failed':
@@ -205,6 +221,7 @@ const TransferQueuePanel: React.FC = () => {
       // Sort by status priority then by createdAt
       const statusOrder: Record<TransferStatus, number> = {
         in_progress: 0,
+        cleanup_pending: 1,
         pending: 1,
         failed: 2,
         cancelled: 3,
@@ -329,10 +346,12 @@ const TransferQueuePanel: React.FC = () => {
 
         {/* Footer actions */}
         <div className='border-base-300 flex flex-wrap items-center justify-evenly gap-2 border-t p-4'>
-          {stats.failed > 0 && (
+          {transfers.some(canRetryInBulk) && (
             <button onClick={retryAllFailed} className='btn btn-ghost btn-sm gap-1'>
               <MdRefresh size={iconSize - 2} />
-              {_('Retry All')}
+              {getLearningBoredPrivateBetaPolicy().active
+                ? _('Retry failed transfers')
+                : _('Retry All')}
             </button>
           )}
           {stats.completed > 0 && (
@@ -341,7 +360,11 @@ const TransferQueuePanel: React.FC = () => {
               {_('Clear Completed')}
             </button>
           )}
-          {stats.failed > 0 && (
+          {transfers.some(
+            (item) =>
+              (item.status === 'failed' || item.status === 'cancelled') &&
+              !isUnfinishedRemoval(item),
+          ) && (
             <button onClick={clearFailed} className='btn btn-ghost btn-sm gap-1'>
               <MdDeleteSweep size={iconSize - 2} />
               {_('Clear Failed')}

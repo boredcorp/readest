@@ -10,6 +10,7 @@ import { useSettingsStore } from '@/store/settingsStore';
 import { useReaderStore } from '@/store/readerStore';
 import { useNotebookStore } from '@/store/notebookStore';
 import { useBookDataStore } from '@/store/bookDataStore';
+import { noteEditTime } from '@/integrations/learningbored/private-note-sync';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useResponsiveSize } from '@/hooks/useResponsiveSize';
 import { eventDispatcher } from '@/utils/event';
@@ -93,7 +94,7 @@ const BooknoteItem: React.FC<BooknoteItemProps> = ({ bookKey, item, isNearest, o
     const { booknotes: annotations = [] } = config;
     const existingIndex = annotations.findIndex((annotation) => item.id === annotation.id);
     if (existingIndex === -1) return;
-    annotations[existingIndex]!.updatedAt = Date.now();
+    annotations[existingIndex]!.updatedAt = noteEditTime(item);
     annotations[existingIndex]!.text = editorDraft;
     const updatedConfig = updateBooknotes(bookKey, annotations);
     if (updatedConfig) {

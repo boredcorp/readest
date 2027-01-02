@@ -88,6 +88,9 @@ export class ReaderUploadService {
 
   async create(userId: string, input: ReaderUploadInput) {
     const record = await this.store.create(userId, input);
+    // Deletion can settle an open reservation before the first dispatch.
+    // Replay its receipt so the browser can retire the old attempt ID.
+    if (record.state === 'deleted') return record;
     return this.mutate(userId, record.id, 'create', -1, async (current) => ({
       providerUploadId: await this.provider.create(current),
     }));

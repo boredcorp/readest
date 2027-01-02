@@ -86,7 +86,58 @@ describe('LearningBored comprehension prompt', () => {
     expect(submitBoardComprehension).not.toHaveBeenCalled();
   });
 
-  it('keeps the question available after a failed save', async () => {
+  it.each([false, true])(
+    'reloads a conflicting answer without resubmitting (offline on refresh: %s)',
+    async (offline) => {
+      const getBoardComprehension = vi
+        .fn<LearningBoredClient['getBoardComprehension']>()
+        .mockResolvedValueOnce({
+          boardId: 'board-1',
+          passageId: 'passage-1',
+          status: 'unanswered',
+          outcome: null,
+          feedbackId: null,
+          respondedAt: null,
+        });
+      if (offline) getBoardComprehension.mockRejectedValueOnce(new Error('offline'));
+      getBoardComprehension.mockResolvedValue({
+        boardId: 'board-1',
+        passageId: 'passage-1',
+        status: 'answered',
+        outcome: 'still_unclear',
+        feedbackId: 'feedback-1',
+        respondedAt: '2026-08-03T12:00:00.000Z',
+      });
+      const submitBoardComprehension = vi
+        .fn()
+        .mockRejectedValue(
+          Object.assign(new Error(), { status: 409, code: 'comprehension_already_recorded' }),
+        );
+      const client = {
+        getBoardComprehension,
+        submitBoardComprehension,
+      } as unknown as LearningBoredClient;
+      render(<LearningBoredComprehensionPrompt boardId='board-1' client={client} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Yes, I understand it' }));
+      if (offline) {
+        expect(await screen.findByText(/answer status could not be loaded/u)).toBeTruthy();
+        expect(screen.queryByRole('button', { name: 'Yes, I understand it' })).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      }
+      expect(await screen.findByText(/Try a different Board kind/u)).toBeTruthy();
+      expect(getBoardComprehension).toHaveBeenCalledTimes(offline ? 3 : 2);
+      expect(submitBoardComprehension).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    new Error('offline'),
+    Object.assign(new Error('other conflict'), { status: 409, code: 'other' }),
+    Object.assign(new Error('unexpected status'), {
+      status: 500,
+      code: 'comprehension_already_recorded',
+    }),
+  ])('keeps the question available after a failed save (%s)', async (failure) => {
     const client = {
       getBoardComprehension: vi.fn(async () => ({
         boardId: 'board-1',
@@ -97,7 +148,7 @@ describe('LearningBored comprehension prompt', () => {
         respondedAt: null,
       })),
       submitBoardComprehension: vi.fn(async () => {
-        throw new Error('offline');
+        throw failure;
       }),
     } as unknown as LearningBoredClient;
 
@@ -107,6 +158,7 @@ describe('LearningBored comprehension prompt', () => {
       'Your answer could not be saved. Please try again.',
     );
     expect(screen.getByRole('button', { name: 'I still don’t get it' })).toBeTruthy();
+    expect(client.getBoardComprehension).toHaveBeenCalledTimes(1);
   });
 
   it('ignores a stale load after moving to another Board', async () => {

@@ -33,6 +33,7 @@ import MenuItem from '@/components/MenuItem';
 import Quota from '@/components/Quota';
 import Menu from '@/components/Menu';
 import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
+import { getLearningBoredSyncNotice } from '@/integrations/learningbored/presentation/import-privacy';
 
 const privateBetaPolicy = getLearningBoredPrivateBetaPolicy();
 
@@ -54,7 +55,6 @@ const SettingsMenu: React.FC<SettingsMenuProps> = ({ onPullLibrary, setIsDropdow
   const { userProfilePlan, quotas } = useQuotaStats(true);
   const { themeMode, setThemeMode } = useThemeStore();
   const { settings, setSettingsDialogOpen } = useSettingsStore();
-  const [isAutoUpload, setIsAutoUpload] = useState(settings.autoUpload);
   const [isAutoCheckUpdates, setIsAutoCheckUpdates] = useState(settings.autoCheckUpdates);
   const [isAlwaysOnTop, setIsAlwaysOnTop] = useState(settings.alwaysOnTop);
   const [isAlwaysShowStatusBar, setIsAlwaysShowStatusBar] = useState(settings.alwaysShowStatusBar);
@@ -136,8 +136,7 @@ const SettingsMenu: React.FC<SettingsMenuProps> = ({ onPullLibrary, setIsDropdow
 
   const toggleAutoUploadBooks = () => {
     const newValue = !settings.autoUpload;
-    saveSysSettings(envConfig, 'autoUpload', newValue);
-    setIsAutoUpload(newValue);
+    saveSysSettings(envConfig, 'autoUpload', newValue, _);
 
     if (newValue && !user) {
       navigateToLogin(router);
@@ -358,9 +357,14 @@ const SettingsMenu: React.FC<SettingsMenuProps> = ({ onPullLibrary, setIsDropdow
 
       <MenuItem
         label={_('Auto Upload Books to Cloud')}
-        toggled={isAutoUpload}
+        toggled={settings.autoUpload}
         onClick={toggleAutoUploadBooks}
       />
+      {privateBetaPolicy.active && (
+        <p className='text-base-content whitespace-normal px-3 pb-2 text-start text-sm' role='note'>
+          {getLearningBoredSyncNotice(_)}
+        </p>
+      )}
 
       {isTauriAppPlatform() && !appService?.isMobile && (
         <MenuItem

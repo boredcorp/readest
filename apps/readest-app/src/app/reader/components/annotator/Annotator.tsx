@@ -49,8 +49,17 @@ import ProofreadPopup from './ProofreadPopup';
 import ExportMarkdownDialog from './ExportMarkdownDialog';
 import { getLearningBoredBookId } from '@/integrations/learningbored/book';
 import { publishLearningBoredCapture } from '@/integrations/learningbored/bridge';
-import { getLearningBoredCaptureCfi } from '@/integrations/learningbored/capture-preflight';
+import {
+  getLearningBoredCaptureCfi,
+  isSupportedPassageLength,
+} from '@/integrations/learningbored/capture-preflight';
+import { MIN_SELECTED_PASSAGE_LENGTH, MAX_SELECTED_PASSAGE_LENGTH } from '@learningbored/sdk';
 import { isLearningBoredReaderEnabled } from '@/integrations/learningbored/config';
+import {
+  getLearningBoredPrivateBetaPolicy,
+  isLearningBoredAnnotationAllowed,
+} from '@/integrations/learningbored/private-beta-policy';
+import { noteEditTime } from '@/integrations/learningbored/private-note-sync';
 import { captureLearningBoredPassage } from '@/integrations/learningbored/passage';
 import { isLearningBoredPdfCaptureUnsupportedError } from '@/integrations/learningbored/pdf-support';
 
@@ -76,6 +85,7 @@ const Annotator: React.FC<{ bookKey: string }> = ({ bookKey }) => {
   const viewSettings = getViewSettings(bookKey)!;
   const primaryLang = bookData.book?.primaryLanguage || 'en';
   const learningBoredReaderEnabled = isLearningBoredReaderEnabled();
+  const { active: privateNotes, allowExternalLookups } = getLearningBoredPrivateBetaPolicy();
   const learningBoredBookId = getLearningBoredBookId(
     bookKey,
     bookData.book === null ? undefined : bookData.book,
@@ -320,7 +330,7 @@ const Annotator: React.FC<{ bookKey: string }> = ({ bookKey }) => {
     detail.doc?.addEventListener('selectionchange', handleSelectionchange.bind(null, doc, index));
 
     // For PDF selections, enable right-click context menu to directly open translator popup.
-    if (bookData.isFixedLayout) {
+    if (bookData.isFixedLayout && allowExternalLookups) {
       detail.doc?.addEventListener('contextmenu', (e: Event) => {
         try {
           const sel = doc.getSelection?.();
@@ -606,7 +616,12 @@ const Annotator: React.FC<{ bookKey: string }> = ({ bookKey }) => {
       setTrianglePosition(triangPos);
 
       const { enableAnnotationQuickActions, annotationQuickAction } = viewSettings;
-      if (enableAnnotationQuickActions && annotationQuickAction && isTextSelected.current) {
+      if (
+        enableAnnotationQuickActions &&
+        annotationQuickAction &&
+        isLearningBoredAnnotationAllowed(annotationQuickAction) &&
+        isTextSelected.current
+      ) {
         handleQuickAction();
       } else {
         handleShowAnnotPopup();
@@ -703,7 +718,16 @@ const Annotator: React.FC<{ bookKey: string }> = ({ bookKey }) => {
         annotation.cfi === cfi && annotation.type === 'excerpt' && !annotation.deletedAt,
     );
     if (existingIndex !== -1) {
-      annotations[existingIndex] = annotation;
+      const previous = annotations[existingIndex]!;
+      // Reusing the live identity lets one deletion retire every saved copy.
+      annotations[existingIndex] = privateNotes
+        ? {
+            ...previous,
+            text: annotation.text,
+            page: annotation.page,
+            updatedAt: noteEditTime(previous),
+          }
+        : annotation;
     } else {
       annotations.push(annotation);
     }
@@ -750,6 +774,7 @@ const Annotator: React.FC<{ bookKey: string }> = ({ bookKey }) => {
       views.forEach((view) => view?.addAnnotation(annotation, true));
       if (update) {
         annotation.id = annotations[existingIndex]!.id;
+        annotation.updatedAt = noteEditTime(annotations[existingIndex]!);
         annotations[existingIndex] = annotation;
         views.forEach((view) => view?.addAnnotation(annotation));
       } else {
@@ -791,25 +816,25 @@ const Annotator: React.FC<{ bookKey: string }> = ({ bookKey }) => {
   };
 
   const handleDictionary = () => {
-    if (!selection || !selection.text) return;
+    if (!allowExternalLookups || !selection?.text) return;
     setShowAnnotPopup(false);
     setShowWiktionaryPopup(true);
   };
 
   const handleWikipedia = () => {
-    if (!selection || !selection.text) return;
+    if (!allowExternalLookups || !selection?.text) return;
     setShowAnnotPopup(false);
     setShowWikipediaPopup(true);
   };
 
   const handleTranslation = () => {
-    if (!selection || !selection.text) return;
+    if (!allowExternalLookups || !selection?.text) return;
     setShowAnnotPopup(false);
     setShowDeepLPopup(true);
   };
 
   const handleSpeakText = async (oneTime = false) => {
-    if (!selection || !selection.text) return;
+    if (!isLearningBoredAnnotationAllowed('tts') || !selection?.text) return;
     setShowAnnotPopup(false);
     setEditingAnnotation(null);
     eventDispatcher.dispatch('tts-speak', {
@@ -886,6 +911,15 @@ const Annotator: React.FC<{ bookKey: string }> = ({ bookKey }) => {
         ...(chapter ? { chapter } : {}),
       });
 
+      if (!isSupportedPassageLength(passage.selectedText)) {
+        showLearningBoredCaptureWarning(
+          _('Select between {{min}} and {{max}} characters for Board it.', {
+            min: MIN_SELECTED_PASSAGE_LENGTH,
+            max: MAX_SELECTED_PASSAGE_LENGTH,
+          }),
+        );
+        return;
+      }
       publishLearningBoredCapture({ bookKey, passage });
       handleDismissPopupAndSelection();
     } catch (error) {

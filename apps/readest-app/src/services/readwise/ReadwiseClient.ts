@@ -1,6 +1,7 @@
 import { Book, BookNote, HighlightColor } from '@/types/book';
 import { ReadwiseSettings } from '@/types/settings';
 import { READWISE_API_BASE_URL } from '@/services/constants';
+import { requireExternalSync } from '@/integrations/learningbored/private-beta-policy';
 
 const READEST_TO_READWISE_COLOR: Record<HighlightColor, string> = {
   red: 'pink',
@@ -22,6 +23,7 @@ export class ReadwiseClient {
     options: { method?: 'GET' | 'POST'; body?: string } = {},
   ): Promise<Response> {
     const { method = 'GET', body } = options;
+    requireExternalSync();
     return fetch(`${READWISE_API_BASE_URL}${endpoint}`, {
       method,
       headers: {

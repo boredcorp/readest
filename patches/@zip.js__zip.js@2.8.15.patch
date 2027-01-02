@@ -1,0 +1,7 @@
+diff --git a/lib/zip-no-worker-inflate.js b/lib/zip-no-worker-inflate.js
+new file mode 100644
+--- /dev/null
++++ b/lib/zip-no-worker-inflate.js
+@@ -0,0 +1,2 @@
++// Foliate's Rollup entry uses this pre-2.8 path and disables workers in view.js.
++export { configure, ZipReader, BlobReader, TextWriter, BlobWriter } from "./zip-core-wasm.js";

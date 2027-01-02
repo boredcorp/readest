@@ -16,6 +16,7 @@ import {
 import { useRouter } from 'next/navigation';
 import { useEnv } from '@/context/EnvContext';
 import { useTranslation } from '@/hooks/useTranslation';
+import { getLearningBoredImportNotice } from '@/integrations/learningbored/presentation/import-privacy';
 import { useSettingsStore } from '@/store/settingsStore';
 import { isWebAppPlatform } from '@/services/environment';
 import { saveSysSettings } from '@/helpers/settings';
@@ -100,6 +101,7 @@ export function CatalogManager() {
   const [proxyConsentError, setProxyConsentError] = useState('');
   const [isValidating, setIsValidating] = useState(false);
   const popularCatalogs = appService?.isOnlineCatalogsAccessible ? POPULAR_CATALOGS : [];
+  const importNotice = getLearningBoredImportNotice(_);
   const [subscriptionStates, setSubscriptionStates] = useState<
     Record<string, OPDSSubscriptionState>
   >({});
@@ -373,6 +375,7 @@ export function CatalogManager() {
                       </span>
                     </label>
                   </div>
+                  {importNotice && <p className='text-sm'>{importNotice}</p>}
                   {(() => {
                     const subState = subscriptionStates[catalog.id];
                     if (!catalog.autoDownload || !subState) return null;
@@ -659,6 +662,7 @@ export function CatalogManager() {
                       <p className='text-base-content/60 text-xs'>
                         {_('Automatically download new publications when the app syncs')}
                       </p>
+                      {importNotice && <p className='text-sm'>{importNotice}</p>}
                     </div>
                   </label>
                 </div>

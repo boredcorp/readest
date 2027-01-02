@@ -74,7 +74,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     const { data: files, error: filesError, count } = await query;
 
     if (filesError) {
-      console.error('Error querying files:', filesError);
+      console.error('Reader file lookup failed.');
       return res.status(500).json({ error: 'Failed to retrieve files' });
     }
 
@@ -117,8 +117,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     };
 
     return res.status(200).json(response);
-  } catch (error) {
-    console.error(error);
+  } catch {
+    console.error('Reader file listing failed.');
     return res.status(500).json({ error: 'Something went wrong' });
   }
 }

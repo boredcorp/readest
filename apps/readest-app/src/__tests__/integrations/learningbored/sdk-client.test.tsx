@@ -1,4 +1,6 @@
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { createHash, webcrypto } from 'node:crypto';
+import { useContext } from 'react';
+import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LearningBoredFetch, MiuraBoardThemeId } from '@learningbored/sdk';
 
@@ -35,6 +37,8 @@ vi.mock('@/store/readerStore', () => ({
 import { publishLearningBoredCapture } from '@/integrations/learningbored/bridge';
 import LearningBoredPanelHost from '@/integrations/learningbored/LearningBoredPanelHost';
 import LearningBoredSdkClientProvider from '@/integrations/learningbored/LearningBoredSdkClientProvider';
+import { useLearningBoredClient } from '@/integrations/learningbored/LearningBoredClientContext';
+import { StudyAccountContext, type StudyAuth } from '@/integrations/learningbored/study-storage';
 import { useLearningBoredTranslation } from '@/integrations/learningbored/presentation/context';
 import {
   createLearningBoredSdkClient,
@@ -124,7 +128,7 @@ const FIGURE = {
   mimeType: 'image/png',
   widthPx: 640,
   heightPx: 360,
-  contentHash: '0'.repeat(64),
+  contentHash: createHash('sha256').update(FIGURE_BYTES).digest('hex'),
   description: 'A depictive view of the fictional rotor inside its housing.',
   caption: 'The rotor sits inside the housing.',
   contentPath: '/v1/boards/board_123/figures/node_figure/content',
@@ -160,13 +164,6 @@ const BOARD = {
       sourceSpan: SOURCE_SPAN,
     },
   ],
-} as const;
-
-const PROJECTION = {
-  boardId: BOARD.id,
-  options: { kind: 'concept_map', includeScaffold: true },
-  spec: SPEC,
-  figures: [FIGURE],
 } as const;
 
 function jsonResponse(value: unknown, status = 200): Response {
@@ -220,14 +217,129 @@ function TranslationProbe() {
   return <span>{translate('Board it')}</span>;
 }
 
+describe('private study session', () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllEnvs();
+    localStorage.clear();
+  });
+
+  function privateSession() {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_ENABLED', 'true');
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_API_BASE_URL', 'https://api.example.test');
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    type Listener = (
+      event: string,
+      session: { user: { id: string }; access_token: string } | null,
+    ) => void;
+    let notify: Listener = vi.fn();
+    const auth = {
+      onAuthStateChange: (listener: Listener) => {
+        notify = listener;
+        return { data: { subscription: { unsubscribe: vi.fn() } } };
+      },
+    } as unknown as StudyAuth;
+    const transport = vi.fn<LearningBoredFetch>(async () => jsonResponse({ documents: [] }));
+    const getAccessToken = vi.fn(async () => localStorage.getItem('token'));
+    const { result } = renderHook(
+      () => ({ client: useLearningBoredClient(), account: useContext(StudyAccountContext) }),
+      {
+        wrapper: ({ children }) => (
+          <LearningBoredSdkClientProvider
+            auth={auth}
+            getAccessToken={getAccessToken}
+            transport={transport}
+          >
+            {children}
+          </LearningBoredSdkClientProvider>
+        ),
+      },
+    );
+    function session(id: string, token: string, event = 'SIGNED_IN') {
+      localStorage.setItem('user', JSON.stringify({ id }));
+      localStorage.setItem('token', token);
+      act(() => notify(event, { user: { id }, access_token: token }));
+    }
+    return { result, transport, getAccessToken, session };
+  }
+
+  it('refuses missing session credentials and never falls back to cookies', async () => {
+    const { result, session, getAccessToken, transport } = privateSession();
+    expect(result.current.client).toBeNull();
+    session('a', '');
+    expect(result.current.client).toBeNull();
+    session('a', 'session-a');
+    getAccessToken.mockResolvedValueOnce(null);
+    await expect(result.current.client!.listDocuments()).rejects.toThrow();
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it('blocks recovery and dispatch during a token-only cross-tab change before the user mirror updates', async () => {
+    const { result, session, transport } = privateSession();
+    session('a', 'session-a');
+    const { client, account } = result.current;
+    localStorage.setItem('token', 'session-b');
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'token', newValue: 'session-b' }));
+    });
+    await expect(client!.listDocuments()).rejects.toThrow();
+    expect(transport).not.toHaveBeenCalled();
+    expect(account!.isCurrent()).toBe(false);
+    expect(() => account!.storage.setItem('draft', 'example')).toThrow();
+  });
+
+  it('checks the actual outgoing bearer even if both mirrors agree again', async () => {
+    const { result, session, getAccessToken, transport } = privateSession();
+    session('a', 'session-a');
+    getAccessToken.mockResolvedValueOnce('session-b');
+    await expect(result.current.client!.listDocuments()).rejects.toThrow();
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it('rotates credentials for the same owner without losing the account or draft', async () => {
+    const { result, session, transport } = privateSession();
+    session('a', 'session-a');
+    const { client, account } = result.current;
+    account!.storage.setItem('draft', 'example');
+    session('a', 'refreshed-a', 'TOKEN_REFRESHED');
+    expect(result.current.account).toBe(account);
+    expect(account!.storage.getItem('draft')).toBe('example');
+    await expect(client!.listDocuments()).resolves.toEqual({ documents: [] });
+    expect(new Headers(transport.mock.calls[0]?.[1]?.headers).get('authorization')).toBe(
+      'Bearer refreshed-a',
+    );
+    expect(JSON.stringify(account)).not.toContain('refreshed-a');
+  });
+
+  it('drops a response that arrives after the owner has changed', async () => {
+    const { result, session, transport } = privateSession();
+    session('a', 'session-a');
+    let finish!: (response: Response) => void;
+    transport.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const pending = result.current.client!.listDocuments();
+    await waitFor(() => expect(transport).toHaveBeenCalledOnce());
+    session('b', 'session-b');
+    finish(jsonResponse({ documents: [] }));
+    await expect(pending).rejects.toThrow();
+  });
+});
+
 describe('LearningBored SDK Reader adapter', () => {
   beforeEach(() => {
+    // jsdom has no SubtleCrypto. Exercise the real digest implementation used in a secure context.
+    vi.stubGlobal('crypto', webcrypto);
     localStorage.clear();
     readerTranslation.translate = (message: string) => message;
   });
 
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
     localStorage.clear();
   });
 
@@ -263,8 +375,7 @@ describe('LearningBored SDK Reader adapter', () => {
       getStudyGeneration: vi.fn(),
       cancelStudyGeneration: vi.fn(),
       retryStudyGeneration: vi.fn(),
-      getBoard: vi.fn(),
-      rerenderBoard: vi.fn(),
+      getRenderedBoard: vi.fn(),
       requestFigureRegeneration: vi.fn(),
       getFigureRegeneration: vi.fn(),
       submitFeedback: vi.fn(),
@@ -288,11 +399,7 @@ describe('LearningBored SDK Reader adapter', () => {
   });
 
   it('loads a Board through the real SDK, hydrates private bytes, and preserves the full outline', async () => {
-    const transport = recordingTransport([
-      jsonResponse(BOARD),
-      jsonResponse(PROJECTION),
-      figureResponse(),
-    ]);
+    const transport = recordingTransport([jsonResponse(BOARD), figureResponse()]);
     const controller = new AbortController();
     const getAccessToken = vi.fn(async () => 'supabase-reader-token');
     const client = createLearningBoredSdkClient({
@@ -358,7 +465,6 @@ describe('LearningBored SDK Reader adapter', () => {
     );
     expect(transport.requests.map((request) => request.url)).toEqual([
       'https://api.example.test/v1/boards/board_123',
-      'https://api.example.test/v1/boards/board_123/rerender',
       'https://api.example.test/v1/boards/board_123/figures/node_figure/content',
     ]);
     for (const request of transport.requests) {
@@ -371,7 +477,7 @@ describe('LearningBored SDK Reader adapter', () => {
     expect(getAccessToken).toHaveBeenCalledTimes(transport.requests.length);
   });
 
-  it('projects the terminal dropped-claim count through the Reader adapter', async () => {
+  it('projects the owning document and terminal dropped-claim count through the Reader adapter', async () => {
     const getStudyGeneration = vi.fn(async () => ({
       id: 'generation_123',
       status: 'completed' as const,
@@ -400,6 +506,7 @@ describe('LearningBored SDK Reader adapter', () => {
     await expect(client.getGeneration('generation_123')).resolves.toMatchObject({
       id: 'generation_123',
       status: 'completed',
+      documentId: 'document_123',
       boardId: 'board_123',
       droppedClaimCount: 2,
     });
@@ -410,7 +517,7 @@ describe('LearningBored SDK Reader adapter', () => {
     let themeId: MiuraBoardThemeId = 'miura-deployment-light-v1';
     const renderedBoard = {
       boardId: BOARD.id,
-      rendererVersion: '1.3.0',
+      rendererVersion: '1.4.0',
       effectiveKind: 'concept_map' as const,
       svg: '<svg xmlns="http://www.w3.org/2000/svg"/>',
       widthPx: 960,
@@ -425,36 +532,32 @@ describe('LearningBored SDK Reader adapter', () => {
       figureProjections: {},
       missingFigureIds: [],
     };
-    const rerenderBoard = vi.fn(async () => renderedBoard);
-    const sdk = {
-      getBoard: vi.fn(async () => BOARD),
-      rerenderBoard,
-    } as unknown as LearningBoredSdkPort;
+    const getRenderedBoard = vi.fn(async () => ({ board: BOARD, rendered: renderedBoard }));
+    const sdk = { getRenderedBoard } as unknown as LearningBoredSdkPort;
     const client = createLearningBoredSdkClient({
       sdkClient: sdk,
       getLocalRenderThemeId: () => themeId,
     });
 
     await client.getBoard(BOARD.id, { includeScaffold: true });
-    expect(rerenderBoard).toHaveBeenLastCalledWith(
-      BOARD.id,
-      expect.objectContaining({ themeId: 'miura-deployment-light-v1' }),
-    );
+    expect(getRenderedBoard).toHaveBeenLastCalledWith(BOARD.id, {
+      themeId: 'miura-deployment-light-v1',
+      widthPx: 360,
+      includeScaffold: true,
+    });
 
     themeId = 'miura-deployment-dark-v1';
     await client.rerenderBoard(BOARD.id, { kind: 'concept_map', includeScaffold: true });
-    expect(rerenderBoard).toHaveBeenLastCalledWith(
-      BOARD.id,
-      expect.objectContaining({ themeId: 'miura-deployment-dark-v1' }),
-    );
+    expect(getRenderedBoard).toHaveBeenLastCalledWith(BOARD.id, {
+      themeId: 'miura-deployment-dark-v1',
+      kind: 'concept_map',
+      widthPx: 360,
+      includeScaffold: true,
+    });
   });
 
   it('retains one full authorized projection so scaffold toggles stay local and reversible', async () => {
-    const transport = recordingTransport([
-      jsonResponse(BOARD),
-      jsonResponse(PROJECTION),
-      figureResponse(),
-    ]);
+    const transport = recordingTransport([jsonResponse(BOARD), figureResponse()]);
     const client = createLearningBoredSdkClient({
       apiBaseUrl: 'https://api.example.test',
       transport: transport.transport,
@@ -470,16 +573,12 @@ describe('LearningBored SDK Reader adapter', () => {
     expect(board.svg).toContain('data-node-id="node_scaffold"');
     expect(board.svgWithoutScaffold).not.toContain('data-node-id="node_scaffold"');
     expect(board.svgWithoutScaffold).not.toContain('data-scaffold-connector="node_scaffold"');
-    expect(JSON.parse(String(transport.requests[1]?.init.body))).toEqual({
-      kind: 'concept_map',
-      includeScaffold: true,
-    });
+    expect(transport.requests.map(({ init }) => init.method)).toEqual(['GET', 'GET']);
   });
 
   it('keeps figure labels and structural meaning when private hydration fails', async () => {
     const transport = recordingTransport([
       jsonResponse(BOARD),
-      jsonResponse(PROJECTION),
       jsonResponse({ error: 'figure_not_found', message: 'Figure not found.' }, 404),
     ]);
     const client = createLearningBoredSdkClient({
@@ -688,11 +787,18 @@ describe('LearningBored SDK Reader adapter', () => {
     expect(revealed.answer).toEqual(answer);
     const graded = await client.submitReviewGrade({
       clientRequestId: gradeResult.clientRequestId,
+      delivery: 'recovered',
       recallItemId: 'recall_123',
       reviewOccurrence: { state: 'new', dueAt: null, reps: 0, lapses: 0 },
       grade: 'good',
     });
     expect(graded).toEqual(gradeResult);
+    expect(submitReviewGrade).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clientRequestId: gradeResult.clientRequestId,
+        delivery: 'recovered',
+      }),
+    );
     const batch = await client.submitReviewGradeBatch([
       {
         clientRequestId: gradeResult.clientRequestId,

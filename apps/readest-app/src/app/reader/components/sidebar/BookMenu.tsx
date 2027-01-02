@@ -4,6 +4,7 @@ import React from 'react';
 import { MdCheck } from 'react-icons/md';
 import { useRouter } from 'next/navigation';
 import { useEnv } from '@/context/EnvContext';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import { useAuth } from '@/context/AuthContext';
 import { useReaderStore } from '@/store/readerStore';
 import { useLibraryStore } from '@/store/libraryStore';
@@ -204,43 +205,47 @@ const BookMenu: React.FC<BookMenuProps> = ({ menuClassName, setIsDropdownOpen })
           <MenuItem label={_('Enter Parallel Read')} onClick={handleSetParallel} />
         ))}
       <hr aria-hidden='true' className='border-base-200 my-1' />
-      {settings.kosync.enabled ? (
-        <MenuItem label={_('KOReader Sync')} detailsOpen={false} buttonClass='py-2'>
-          <ul className='flex flex-col ps-1'>
-            <MenuItem label={_('Config')} noIcon onClick={showKoSyncSettingsWindow} />
-            <MenuItem label={_('Push Progress')} noIcon onClick={handlePushKOSync} />
-            <MenuItem label={_('Pull Progress')} noIcon onClick={handlePullKOSync} />
-          </ul>
-        </MenuItem>
-      ) : (
-        <MenuItem label={_('KOReader Sync')} onClick={showKoSyncSettingsWindow} />
-      )}
-      {settings.readwise.enabled ? (
-        <MenuItem label={_('Readwise Sync')} detailsOpen={false} buttonClass='py-2'>
-          <ul className='flex flex-col ps-1'>
-            <MenuItem label={_('Config')} noIcon onClick={showReadwiseSettingsWindow} />
-            <MenuItem label={_('Push Highlights')} noIcon onClick={handlePushReadwise} />
-          </ul>
-        </MenuItem>
-      ) : (
-        <MenuItem label={_('Readwise Sync')} onClick={showReadwiseSettingsWindow} />
-      )}
-      {settings.hardcover.enabled ? (
-        <MenuItem label={_('Hardcover Sync')} detailsOpen={false} buttonClass='py-2'>
-          <ul className='flex flex-col ps-1'>
-            <MenuItem label={_('Config')} noIcon onClick={showHardcoverSettingsWindow} />
-            <MenuItem
-              label={_('Enable for This Book')}
-              noIcon
-              Icon={hardcoverSyncEnabledForBook ? MdCheck : undefined}
-              onClick={handleToggleHardcoverBookSync}
-            />
-            <MenuItem label={_('Push Progress')} noIcon onClick={handlePushHardcoverProgress} />
-            <MenuItem label={_('Push Notes')} noIcon onClick={handlePushHardcoverNotes} />
-          </ul>
-        </MenuItem>
-      ) : (
-        <MenuItem label={_('Hardcover Sync')} onClick={showHardcoverSettingsWindow} />
+      {getLearningBoredPrivateBetaPolicy().allowExternalSync && (
+        <>
+          {settings.kosync.enabled ? (
+            <MenuItem label={_('KOReader Sync')} detailsOpen={false} buttonClass='py-2'>
+              <ul className='flex flex-col ps-1'>
+                <MenuItem label={_('Config')} noIcon onClick={showKoSyncSettingsWindow} />
+                <MenuItem label={_('Push Progress')} noIcon onClick={handlePushKOSync} />
+                <MenuItem label={_('Pull Progress')} noIcon onClick={handlePullKOSync} />
+              </ul>
+            </MenuItem>
+          ) : (
+            <MenuItem label={_('KOReader Sync')} onClick={showKoSyncSettingsWindow} />
+          )}
+          {settings.readwise.enabled ? (
+            <MenuItem label={_('Readwise Sync')} detailsOpen={false} buttonClass='py-2'>
+              <ul className='flex flex-col ps-1'>
+                <MenuItem label={_('Config')} noIcon onClick={showReadwiseSettingsWindow} />
+                <MenuItem label={_('Push Highlights')} noIcon onClick={handlePushReadwise} />
+              </ul>
+            </MenuItem>
+          ) : (
+            <MenuItem label={_('Readwise Sync')} onClick={showReadwiseSettingsWindow} />
+          )}
+          {settings.hardcover.enabled ? (
+            <MenuItem label={_('Hardcover Sync')} detailsOpen={false} buttonClass='py-2'>
+              <ul className='flex flex-col ps-1'>
+                <MenuItem label={_('Config')} noIcon onClick={showHardcoverSettingsWindow} />
+                <MenuItem
+                  label={_('Enable for This Book')}
+                  noIcon
+                  Icon={hardcoverSyncEnabledForBook ? MdCheck : undefined}
+                  onClick={handleToggleHardcoverBookSync}
+                />
+                <MenuItem label={_('Push Progress')} noIcon onClick={handlePushHardcoverProgress} />
+                <MenuItem label={_('Push Notes')} noIcon onClick={handlePushHardcoverNotes} />
+              </ul>
+            </MenuItem>
+          ) : (
+            <MenuItem label={_('Hardcover Sync')} onClick={showHardcoverSettingsWindow} />
+          )}
+        </>
       )}
       {appService?.isDesktopApp && (
         <>

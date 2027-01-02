@@ -4,6 +4,7 @@ import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { isPWA, isTauriAppPlatform, isWebAppPlatform } from '@/services/environment';
 import { BOOK_IDS_SEPARATOR } from '@/services/constants';
 import { AppService } from '@/types/system';
+import { libraryRouteParams } from '@/integrations/learningbored/library-privacy';
 
 let readerWindowsCount = 0;
 const createReaderWindow = (appService: AppService, url: string) => {
@@ -104,7 +105,11 @@ export const navigateToReader = (
 
 export const navigateToLogin = (router: ReturnType<typeof useRouter>) => {
   const pathname = window.location.pathname;
-  const search = window.location.search;
+  let search = window.location.search;
+  if (pathname === '/library' || pathname === '/library/') {
+    const params = libraryRouteParams(search.slice(1));
+    search = params ? `?${params}` : '';
+  }
   const currentPath = pathname !== '/auth' ? pathname + search : '/';
   router.push(`/auth?redirect=${encodeURIComponent(currentPath)}`);
 };
@@ -121,9 +126,12 @@ export const navigateToLibrary = (
 ) => {
   const lastLibraryParams =
     typeof window !== 'undefined' ? sessionStorage.getItem('lastLibraryParams') : null;
-  if (navBack && lastLibraryParams) {
-    queryParams = lastLibraryParams;
+  if (lastLibraryParams) {
+    const restored = libraryRouteParams(lastLibraryParams);
+    if (restored !== lastLibraryParams) sessionStorage.setItem('lastLibraryParams', restored);
+    if (navBack) queryParams = restored;
   }
+  if (queryParams) queryParams = libraryRouteParams(queryParams);
 
   router.replace(`/library${queryParams ? `?${queryParams}` : ''}`, navOptions);
 };

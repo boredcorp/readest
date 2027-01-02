@@ -46,7 +46,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         .range(offset, offset + PAGE_SIZE - 1);
 
       if (error) {
-        console.error('Error querying total stats:', error);
+        console.error('Reader storage totals unavailable.');
         return res.status(500).json({ error: 'Failed to retrieve storage statistics' });
       }
 
@@ -76,7 +76,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     let byBookHash: Array<{ bookHash: string | null; fileCount: number; totalSize: number }> = [];
 
     if (bookHashError) {
-      console.warn('RPC function not available, using fallback aggregation:', bookHashError);
+      console.warn('Reader storage statistics require fallback aggregation.');
 
       let allFiles: { book_hash: string | null; file_size: number }[] = [];
       let fallbackOffset = 0;
@@ -135,8 +135,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     };
 
     return res.status(200).json(response);
-  } catch (error) {
-    console.error(error);
+  } catch {
+    console.error('Reader storage statistics failed.');
     return res.status(500).json({ error: 'Something went wrong' });
   }
 }

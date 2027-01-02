@@ -8,6 +8,9 @@ import {
 } from 'react-icons/ri';
 import { useEnv } from '@/context/EnvContext';
 import { useTranslation } from '@/hooks/useTranslation';
+import { confirmLearningBoredImport } from '@/integrations/learningbored/presentation/import-privacy';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
+import { transferOwner } from '@/integrations/learningbored/transfer-account';
 import { useFileSelector } from '@/hooks/useFileSelector';
 import { restoreFromBackupZip, saveBackupFile } from '@/services/backupService';
 import { useLibraryStore } from '@/store/libraryStore';
@@ -35,6 +38,7 @@ interface BackupResult {
   type: 'backup' | 'restore';
   booksAdded?: number;
   booksUpdated?: number;
+  booksSkipped?: number;
 }
 
 interface BackupWindowProps {
@@ -44,6 +48,7 @@ interface BackupWindowProps {
 export const BackupWindow: React.FC<BackupWindowProps> = ({ onPullLibrary }) => {
   const _ = useTranslation();
   const { appService } = useEnv();
+  const isPrivate = getLearningBoredPrivateBetaPolicy().active;
   const { setLibrary } = useLibraryStore();
   const { selectFiles } = useFileSelector(appService, _);
   const [isOpen, setIsOpen] = useState(false);
@@ -99,14 +104,22 @@ export const BackupWindow: React.FC<BackupWindowProps> = ({ onPullLibrary }) => 
         setStatus('idle');
       }
     } catch (error) {
-      console.error('Backup failed:', error);
-      setErrorMessage(_('Backup failed: {{error}}', { error: String(error) }));
+      if (isPrivate) {
+        setErrorMessage(
+          _('Backup failed. Check local files and available storage, then try again.'),
+        );
+      } else {
+        console.error('Backup failed:', error);
+        setErrorMessage(_('Backup failed: {{error}}', { error: String(error) }));
+      }
       setStatus('error');
     }
   };
 
   const handleRestore = async () => {
     if (!appService) return;
+    const owner = transferOwner();
+    let restoring = false;
 
     try {
       const result = await selectFiles({
@@ -116,6 +129,7 @@ export const BackupWindow: React.FC<BackupWindowProps> = ({ onPullLibrary }) => 
         dialogTitle: _('Select Backup'),
       });
       if (!result.files.length) return;
+      if (!(await confirmLearningBoredImport(appService, _))) return;
 
       setStatus('restoring');
       setErrorMessage('');
@@ -125,7 +139,9 @@ export const BackupWindow: React.FC<BackupWindowProps> = ({ onPullLibrary }) => 
         ? result.files[0].file
         : await appService.openFile(result.files[0]!.path!, 'None');
 
-      const { booksAdded, booksUpdated } = await restoreFromBackupZip(
+      if (owner !== transferOwner()) throw new Error('The active transfer account changed.');
+      restoring = true;
+      const { booksAdded, booksUpdated, booksSkipped } = await restoreFromBackupZip(
         appService,
         zipFile,
         (current, total, currentFile) => {
@@ -134,18 +150,31 @@ export const BackupWindow: React.FC<BackupWindowProps> = ({ onPullLibrary }) => 
       );
 
       const newLibrary = await appService.loadLibraryBooks();
+      if (owner !== transferOwner()) throw new Error('The active transfer account changed.');
       const booksCount = newLibrary.reduce((sum, book) => sum + (book.deletedAt ? 0 : 1), 0);
       setLibrary(newLibrary);
       setResult({
         type: 'restore',
         booksAdded: Math.min(booksAdded, booksCount),
         booksUpdated: Math.min(booksUpdated, booksCount),
+        booksSkipped,
       });
       setStatus('completed');
       onPullLibrary(true);
     } catch (error) {
-      console.error('Restore failed:', error);
-      setErrorMessage(_('Restore failed: {{error}}', { error: String(error) }));
+      if (isPrivate) {
+        // A previous book may already have committed before a later one failed.
+        if (restoring && owner === transferOwner()) {
+          const saved = await appService.loadLibraryBooks().catch(() => null);
+          if (saved && owner === transferOwner()) setLibrary(saved);
+        }
+        setErrorMessage(
+          _('Restore stopped. Check your library and backup file before trying again.'),
+        );
+      } else {
+        console.error('Restore failed:', error);
+        setErrorMessage(_('Restore failed: {{error}}', { error: String(error) }));
+      }
       setStatus('error');
     }
   };
@@ -179,9 +208,13 @@ export const BackupWindow: React.FC<BackupWindowProps> = ({ onPullLibrary }) => 
           {status === 'idle' && (
             <div className='space-y-3'>
               <p className='text-base-content/70 text-sm'>
-                {_(
-                  'Create a backup of your library or restore from a previous backup. Restoring will merge with your current library.',
-                )}
+                {isPrivate
+                  ? _(
+                      'Backups include files on this device. Download cloud-only books first to include their files. Restoring merges complete copies with your library.',
+                    )
+                  : _(
+                      'Create a backup of your library or restore from a previous backup. Restoring will merge with your current library.',
+                    )}
               </p>
 
               <button className='btn btn-outline w-full gap-2' onClick={handleBackup}>
@@ -214,7 +247,7 @@ export const BackupWindow: React.FC<BackupWindowProps> = ({ onPullLibrary }) => 
                 />
               </div>
 
-              {progress.currentFile && (
+              {!isPrivate && progress.currentFile && (
                 <p
                   className='text-base-content/60 overflow-hidden font-mono text-xs'
                   style={{
@@ -245,7 +278,9 @@ export const BackupWindow: React.FC<BackupWindowProps> = ({ onPullLibrary }) => 
                 <span className='font-medium'>
                   {result.type === 'backup'
                     ? _('Backup completed successfully!')
-                    : _('Restore completed successfully!')}
+                    : result.booksSkipped
+                      ? _('Restore finished with skipped books.')
+                      : _('Restore completed successfully!')}
                 </span>
               </div>
               <div className='bg-success/10 border-success/20 rounded-lg border p-3'>
@@ -257,6 +292,16 @@ export const BackupWindow: React.FC<BackupWindowProps> = ({ onPullLibrary }) => 
                         updated: result.booksUpdated ?? 0,
                       })}
                 </p>
+                {!!result.booksSkipped && (
+                  <p className='text-base-content text-sm'>
+                    {result.booksSkipped === 1
+                      ? _('1 book skipped.')
+                      : _('{{count}} books skipped.', { count: result.booksSkipped })}{' '}
+                    {_(
+                      'Reader skips removed or unlisted books, pending removals and books with missing or empty files. It also skips books with a different local copy or notes it cannot match. Download the original to compare, or import a different edition separately.',
+                    )}
+                  </p>
+                )}
               </div>
             </div>
           )}

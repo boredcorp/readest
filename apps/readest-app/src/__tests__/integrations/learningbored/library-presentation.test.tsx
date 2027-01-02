@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRef } from 'react';
@@ -6,7 +8,9 @@ import type { LearningBoredClient } from '@/integrations/learningbored/client';
 import type { LearningBoredDocumentSummary } from '@/integrations/learningbored/client';
 import { orderBookshelfItemsForPresentation } from '@/app/library/components/bookshelfPresentation';
 import { LearningBoredClientProvider } from '@/integrations/learningbored/LearningBoredClientContext';
+import { confirmLearningBoredImport } from '@/integrations/learningbored/presentation/import-privacy';
 import LearningBoredLibraryPresentation, {
+  LearningBoredLibraryEmptyState,
   LearningBoredLibrarySurface,
 } from '@/integrations/learningbored/presentation/LearningBoredLibraryPresentation';
 import LearningBoredRuntimePresentationProviders from '@/integrations/learningbored/presentation/LearningBoredRuntimePresentationProviders';
@@ -56,9 +60,123 @@ beforeEach(() => {
   useSettingsStore.setState({ settings: {} as SystemSettings });
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllEnvs();
+});
 
 describe('LearningBored library presentation isolation', () => {
+  it.each([true, false])('discloses full-file uploads before importing (empty=%s)', (empty) => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    render(
+      <LearningBoredLibrarySurface
+        pageRef={createRef<HTMLDivElement>()}
+        title='Your Library'
+        controlBar={<button type='button'>Add book</button>}
+        busy={false}
+        syncing={false}
+        syncProgress={0}
+        documentCount={empty ? 0 : 1}
+        dueCount={0}
+        enrichmentStatus='available'
+      >
+        {empty ? (
+          <LearningBoredLibraryEmptyState onImport={vi.fn()} />
+        ) : (
+          <section aria-label='Bookshelf'>Fictional shelf</section>
+        )}
+      </LearningBoredLibrarySurface>,
+    );
+    const notice = screen.getByRole('note', { name: 'Before you import' });
+    expect(notice.textContent).toContain('signed in');
+    expect(notice.textContent).toContain('full book and cover');
+    expect(notice.textContent).toContain('including PDFs');
+    expect(notice.textContent).toContain('by default');
+    expect(notice.textContent).toContain('private cloud storage');
+    expect(notice.textContent).toMatch(
+      /uploads off.*book details, reading progress, highlights and notes/u,
+    );
+    expect(screen.queryByText('Private to your account')).toBeNull();
+    expect(screen.getByText('Cloud files are private to your account')).toBeTruthy();
+    expect(screen.getByRole('button', { name: empty ? 'Import Books' : 'Add book' })).toBeTruthy();
+  });
+
+  it('allows cancelling a private-beta import and explains where the data goes', async () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    const ask = vi.fn(async (_message: string) => false);
+    expect(await confirmLearningBoredImport({ ask }, (text) => text)).toBe(false);
+    expect(ask).toHaveBeenCalledOnce();
+    const notice = ask.mock.calls[0]![0];
+    expect(notice).toContain('full book and cover');
+    expect(notice).toContain('including PDFs');
+    expect(notice).toMatch(/Board it.*selected passage.*nearby context.*OpenAI/u);
+    expect(notice).toContain('after sign-out');
+    expect(notice).toContain('separate browser profile');
+    expect(notice).toContain('Auto Upload Books to Cloud');
+    expect(notice).toMatch(/uploads off.*book details, reading progress, highlights and notes/u);
+    ask.mockResolvedValueOnce(true);
+    expect(await confirmLearningBoredImport({ ask }, (text) => text)).toBe(true);
+  });
+
+  it('leaves normal Readest imports untouched', async () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', undefined);
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_ENABLED', 'false');
+    const ask = vi.fn(async () => false);
+    expect(await confirmLearningBoredImport({ ask }, (text) => text)).toBe(true);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('checks one confirmation before each manual import path starts work', () => {
+    const source = (path: string) =>
+      readFileSync(resolve(import.meta.dirname, '../../..', path), 'utf8');
+    const library = source('app/library/page.tsx');
+    const settings = source('app/library/components/SettingsMenu.tsx');
+    expect(settings).toMatch(/Auto Upload Books to Cloud[^]*?getLearningBoredSyncNotice\(_\)/u);
+    expect(library).toContain('await importBooks(selectedFiles, groupId)');
+    expect(library).toContain('importBooks(result.files, groupId)');
+    expect(library).toContain('importBooks(toImportFiles, undefined)');
+    for (const [file, start, work] of [
+      ['app/library/page.tsx', 'const importBooks =', 'const processFile ='],
+      ['app/library/page.tsx', 'const processOpenWithFiles =', 'for (const file of openWithFiles)'],
+      ['app/library/components/Bookshelf.tsx', 'const importBook =', 'appService.importBook('],
+      ['app/library/components/BackupWindow.tsx', 'const handleRestore =', 'restoreFromBackupZip('],
+      ['app/opds/page.tsx', 'const handleDownload =', 'await downloadFile('],
+    ] as const) {
+      const code = source(file);
+      const begin = code.indexOf(start);
+      const end = code.indexOf(work, begin);
+      expect(begin, file).toBeGreaterThan(-1);
+      expect(end, file).toBeGreaterThan(begin);
+      expect(code.slice(begin, end), file).toMatch(
+        /!\(await confirmLearningBoredImport\(appService, _\)\)\) return/u,
+      );
+    }
+    expect(source('app/opds/components/CatalogManager.tsx')).toContain(
+      'getLearningBoredImportNotice',
+    );
+    expect(source('hooks/useOPDSSubscriptions.ts')).not.toContain('confirmLearningBoredImport');
+  });
+
+  it('explains private beta capture limits and the cost before the first import', () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    render(<LearningBoredLibraryEmptyState onImport={vi.fn()} />);
+    const steps = screen.getByRole('list', { name: 'Make your first Board' });
+    expect(steps.textContent).toContain('supported reflowable EPUB');
+    expect(steps.textContent).toMatch(/Board it.*1 Chalk/u);
+    expect(steps.textContent).toContain('Check the AI explanation against the text.');
+    expect(steps.textContent).toContain('review is free');
+    expect(screen.getByText('You can read PDFs, but passage capture is unavailable.')).toBeTruthy();
+  });
+
+  it('walks first-time readers from one passage to a Board before practice', () => {
+    const importBook = vi.fn();
+    render(<LearningBoredLibraryEmptyState onImport={importBook} />);
+    const steps = screen.getByRole('list', { name: 'Make your first Board' });
+    expect(steps.textContent).toMatch(/passage.*Board it.*review/u);
+    fireEvent.click(screen.getByRole('button', { name: 'Import Books' }));
+    expect(importBook).toHaveBeenCalledOnce();
+  });
+
   it('leaves the default Readest ordering and collection identity untouched', () => {
     const canonicalShelf = [
       { hash: 'book-one', title: 'First book', format: 'EPUB' } as Book,

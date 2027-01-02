@@ -2,6 +2,7 @@ import { createOllama } from 'ai-sdk-ollama';
 import type { LanguageModel, EmbeddingModel } from 'ai';
 import type { AIProvider, AISettings, AIProviderName } from '../types';
 import { aiLogger } from '../logger';
+import { requireUnrestrictedReader } from '@/integrations/learningbored/private-beta-policy';
 import { AI_TIMEOUTS } from '../utils/retry';
 
 export class OllamaProvider implements AIProvider {
@@ -13,6 +14,7 @@ export class OllamaProvider implements AIProvider {
   private settings: AISettings;
 
   constructor(settings: AISettings) {
+    requireUnrestrictedReader();
     this.settings = settings;
     this.ollama = createOllama({
       baseURL: settings.ollamaBaseUrl || 'http://127.0.0.1:11434',

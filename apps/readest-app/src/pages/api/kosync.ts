@@ -1,4 +1,8 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
+import {
+  getLearningBoredPrivateBetaPolicy,
+  LEARNINGBORED_PRIVATE_BETA_DISABLED_MESSAGE,
+} from '@/integrations/learningbored/private-beta-policy';
 import { corsAllMethods, runMiddleware } from '@/utils/cors';
 import { isLanAddress } from '@/utils/network';
 import { KoSyncProxyPayload } from '@/types/kosync';
@@ -6,6 +10,8 @@ import { KoSyncProxyPayload } from '@/types/kosync';
 const validEndpoints = [/\/users\/create/, /\/users\/auth/, /\/syncs\/progress/];
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+  if (!getLearningBoredPrivateBetaPolicy().allowExternalSync)
+    return res.status(403).json({ error: LEARNINGBORED_PRIVATE_BETA_DISABLED_MESSAGE });
   await runMiddleware(req, res, corsAllMethods);
 
   const {

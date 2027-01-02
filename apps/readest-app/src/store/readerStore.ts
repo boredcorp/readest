@@ -21,6 +21,7 @@ import { useSettingsStore } from './settingsStore';
 import { BookData, useBookDataStore } from './bookDataStore';
 import { useLibraryStore } from './libraryStore';
 import { uniqueId } from '@/utils/misc';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 
 interface ViewState {
   /* Unique key for each book view */
@@ -149,11 +150,15 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
       const { settings } = useSettingsStore.getState();
       const { getBookByHash } = useLibraryStore.getState();
       const book = getBookByHash(id);
-      if (!book) {
+      const privateReader = getLearningBoredPrivateBetaPolicy().active;
+      if (!book || (privateReader && book.deletedAt)) {
         throw new Error('Book not found');
       }
-      let bookDoc = bookData?.bookDoc;
-      let file = bookData?.file;
+      const createdAt = book.createdAt;
+      const cached =
+        privateReader && bookData?.book?.createdAt !== createdAt ? undefined : bookData;
+      let bookDoc = cached?.bookDoc;
+      let file = cached?.file;
       if (!bookDoc || !file || reload) {
         const content = (await appService.loadBookContent(book)) as BookContent;
         file = content.file;
@@ -179,8 +184,12 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
           }
         }
       }
-      // Filter out invalid booknotes
-      config.booknotes = config.booknotes?.filter((booknote) => booknote.cfi) ?? [];
+      // Private deletion records need only the note ID to defeat a stale sync or backup.
+      config.booknotes = (config.booknotes ?? []).flatMap((note) => {
+        if (note.cfi) return [note];
+        // The annotation sorter expects a string even for a hidden, ID-only deletion.
+        return privateReader && note.deletedAt ? [{ ...note, cfi: '' }] : [];
+      });
       // Load cached book navigation (TOC + section fragments) or compute and persist.
       if (book.format === 'EPUB' && bookDoc.rendition?.layout !== 'pre-paginated') {
         const cachedNav = await appService.loadBookNav(book);
@@ -204,7 +213,17 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
       if (!bookDoc.metadata.title) {
         bookDoc.metadata.title = getBaseFilename(file.name);
       }
-      book.sourceTitle = formatTitle(bookDoc.metadata.title);
+      if (privateReader) {
+        // Sync can remove or replace this entry while the book is opening.
+        const current = getBookByHash(id);
+        if (!current || current.deletedAt || current.createdAt !== createdAt) {
+          throw new Error('Book not found');
+        }
+        // Keep the filename chosen at import, including the fallback used by older entries.
+        book.sourceTitle ||= book.title;
+      } else {
+        book.sourceTitle = formatTitle(bookDoc.metadata.title);
+      }
       // Correct language codes mistakenly set with language names
       if (typeof bookDoc.metadata?.language === 'string') {
         if (bookDoc.metadata.language in SUPPORTED_LANGNAMES) {

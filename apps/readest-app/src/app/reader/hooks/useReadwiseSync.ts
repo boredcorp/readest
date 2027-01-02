@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo } from 'react';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useEnv } from '@/context/EnvContext';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import { useTranslation } from '@/hooks/useTranslation';
 import { eventDispatcher } from '@/utils/event';
 import { debounce } from '@/utils/debounce';
@@ -32,6 +33,7 @@ export const useReadwiseSync = (bookKey: string) => {
   const debouncedPush = useMemo(
     () =>
       debounce(async () => {
+        if (!getLearningBoredPrivateBetaPolicy().allowExternalSync) return;
         const { settings } = useSettingsStore.getState();
         if (!settings.readwise?.enabled || !settings.readwise?.accessToken) return;
         const client = new ReadwiseClient(settings.readwise);
@@ -57,6 +59,7 @@ export const useReadwiseSync = (bookKey: string) => {
 
   // Manual "Push All": sends every annotation/excerpt regardless of sync timestamp
   const pushAllHighlights = useCallback(async () => {
+    if (!getLearningBoredPrivateBetaPolicy().allowExternalSync) return;
     const { settings } = useSettingsStore.getState();
     if (!settings.readwise?.enabled || !settings.readwise?.accessToken) return;
     const client = new ReadwiseClient(settings.readwise);
@@ -89,6 +92,7 @@ export const useReadwiseSync = (bookKey: string) => {
 
   // Listen for manual push-all events dispatched from BookMenu / BooknoteView
   useEffect(() => {
+    if (!getLearningBoredPrivateBetaPolicy().allowExternalSync) return;
     const handlePushAll = async (e: CustomEvent) => {
       if (e.detail.bookKey !== bookKey) return;
       await pushAllHighlights();
@@ -102,7 +106,7 @@ export const useReadwiseSync = (bookKey: string) => {
   // Auto-sync whenever booknotes change; debouncedPush reads enabled state internally
   const config = getConfig(bookKey);
   useEffect(() => {
-    debouncedPush();
+    if (getLearningBoredPrivateBetaPolicy().allowExternalSync) debouncedPush();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config?.booknotes]);
 

@@ -2,6 +2,8 @@ import { Book, BookConfig, BookNote, BookDataRecord } from '@/types/book';
 import { getAPIBaseUrl } from '@/services/environment';
 import { getAccessToken } from '@/utils/access';
 import { fetchWithTimeout } from '@/utils/fetch';
+import { librarySyncOwner } from '@/integrations/learningbored/library-account';
+import { transferToken } from '@/integrations/learningbored/transfer-account';
 
 const SYNC_API_ENDPOINT = getAPIBaseUrl() + '/sync';
 
@@ -37,7 +39,8 @@ export class SyncClient {
     book?: string,
     metaHash?: string,
   ): Promise<SyncResult> {
-    const token = await getAccessToken();
+    const owner = librarySyncOwner();
+    const token = owner === undefined ? await getAccessToken() : transferToken(owner);
     if (!token) throw new Error('Not authenticated');
 
     const url = `${SYNC_API_ENDPOINT}?since=${encodeURIComponent(since)}&type=${type ?? ''}&book=${book ?? ''}&meta_hash=${metaHash ?? ''}`;
@@ -52,11 +55,12 @@ export class SyncClient {
     );
 
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(`Failed to pull changes: ${error.error || res.statusText}`);
+      throw new Error(res.status === 403 ? 'Not authenticated' : 'Reader sync failed.');
     }
 
-    return res.json();
+    const result = await res.json();
+    if (owner !== librarySyncOwner()) throw new Error('The active library account changed.');
+    return result;
   }
 
   /**
@@ -64,7 +68,8 @@ export class SyncClient {
    * Uses last-writer-wins logic as implemented on the server side.
    */
   async pushChanges(payload: SyncData): Promise<SyncResult> {
-    const token = await getAccessToken();
+    const owner = librarySyncOwner();
+    const token = owner === undefined ? await getAccessToken() : transferToken(owner);
     if (!token) throw new Error('Not authenticated');
 
     const res = await fetchWithTimeout(
@@ -81,10 +86,11 @@ export class SyncClient {
     );
 
     if (!res.ok) {
-      const error = await res.json();
-      throw new Error(`Failed to push changes: ${error.error || res.statusText}`);
+      throw new Error(res.status === 403 ? 'Not authenticated' : 'Reader sync failed.');
     }
 
-    return res.json();
+    const result = await res.json();
+    if (owner !== librarySyncOwner()) throw new Error('The active library account changed.');
+    return result;
   }
 }

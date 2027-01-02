@@ -15,6 +15,7 @@ import { useLibraryStore } from '@/store/libraryStore';
 import { useTrafficLight } from '@/hooks/useTrafficLight';
 import { useResponsiveSize } from '@/hooks/useResponsiveSize';
 import { debounce } from '@/utils/debounce';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import useShortcuts from '@/hooks/useShortcuts';
 import WindowButtons from '@/components/WindowButtons';
 import Dropdown from '@/components/Dropdown';
@@ -23,6 +24,8 @@ import ImportMenu from './ImportMenu';
 import ViewMenu from './ViewMenu';
 
 interface LibraryHeaderProps {
+  privateQuery?: string;
+  onPrivateSearch?: (value: string) => void;
   isSelectMode: boolean;
   isSelectAll: boolean;
   onPullLibrary: () => void;
@@ -35,6 +38,8 @@ interface LibraryHeaderProps {
 }
 
 const LibraryHeader: React.FC<LibraryHeaderProps> = ({
+  privateQuery,
+  onPrivateSearch,
   isSelectMode,
   isSelectAll,
   onPullLibrary,
@@ -52,7 +57,9 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
   const { systemUIVisible, statusBarHeight } = useThemeStore();
   const { currentBookshelf } = useLibraryStore();
   const { isTrafficLightVisible } = useTrafficLight();
-  const [searchQuery, setSearchQuery] = useState(searchParams?.get('q') ?? '');
+  const privateReader = getLearningBoredPrivateBetaPolicy().active;
+  const [localQuery, setLocalQuery] = useState(privateReader ? '' : (searchParams?.get('q') ?? ''));
+  const searchQuery = privateReader ? (privateQuery ?? localQuery) : localQuery;
 
   const headerRef = useRef<HTMLDivElement>(null);
   const iconSize18 = useResponsiveSize(18);
@@ -76,10 +83,10 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
     [searchParams],
   );
 
-  const handleSearchChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const newQuery = e.target.value;
-    setSearchQuery(newQuery);
-    debouncedUpdateQueryParam(newQuery);
+  const handleSearchChange = (value: string) => {
+    setLocalQuery(value);
+    if (privateReader) onPrivateSearch?.(value);
+    else debouncedUpdateQueryParam(value);
   };
 
   const windowButtonVisible = appService?.hasWindowBar && !isTrafficLightVisible;
@@ -125,7 +132,8 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
                     })
                   : _('Search Books...')
               }
-              onChange={handleSearchChange}
+              onChange={(event) => handleSearchChange(event.target.value)}
+              autoComplete={privateReader ? 'off' : undefined}
               spellCheck='false'
               className={clsx(
                 'search-input input h-9 w-full rounded-full pr-[30%] ps-10 sm:h-7',
@@ -140,10 +148,7 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
             {searchQuery && (
               <button
                 type='button'
-                onClick={() => {
-                  setSearchQuery('');
-                  debouncedUpdateQueryParam('');
-                }}
+                onClick={() => handleSearchChange('')}
                 className='text-base-content/40 hover:text-base-content/60 inline-flex h-11 min-h-11 w-11 items-center justify-center sm:h-8 sm:min-h-8 sm:w-8'
                 aria-label={_('Clear Search')}
               >

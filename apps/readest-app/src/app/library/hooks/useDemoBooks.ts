@@ -4,6 +4,7 @@ import { useEnv } from '@/context/EnvContext';
 import { Book } from '@/types/book';
 import { getUserLang } from '@/utils/misc';
 import { isWebAppPlatform } from '@/services/environment';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 
 import libraryEn from '@/data/demo/library.en.json';
 import libraryZh from '@/data/demo/library.zh.json';
@@ -23,7 +24,7 @@ export const useDemoBooks = () => {
   const isLoading = useRef(false);
 
   useEffect(() => {
-    if (isLoading.current) return;
+    if (getLearningBoredPrivateBetaPolicy().active || isLoading.current) return;
     isLoading.current = true;
 
     const userLang = getUserLang() as keyof typeof libraries;

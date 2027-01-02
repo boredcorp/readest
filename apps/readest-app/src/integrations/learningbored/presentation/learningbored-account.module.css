@@ -2,6 +2,7 @@
   min-height: 100%;
   height: 100dvh;
   overflow: hidden;
+  overflow-wrap: anywhere;
   background: var(--lb-color-canvas);
   color: var(--lb-color-ink);
 }
@@ -68,10 +69,10 @@
   flex-direction: column;
   gap: var(--lb-space-6);
   overflow-y: auto;
-  border-inline-end: var(--lb-seam) solid var(--lb-color-seam-strong);
-  background: var(--lb-color-field);
+  border-inline-end: var(--lb-seam) solid var(--lb-color-seam);
+  background: var(--lb-color-plane);
   padding: var(--lb-space-6) var(--lb-space-5);
-  color: var(--lb-color-field-ink);
+  color: var(--lb-color-ink);
 }
 
 .railIdentity {
@@ -96,7 +97,7 @@
 
 .railIdentity div > span {
   margin-top: var(--lb-space-1);
-  color: var(--lb-color-field-muted);
+  color: var(--lb-color-ink-muted);
   font-size: 0.8125rem;
 }
 
@@ -105,7 +106,8 @@
   width: 2.75rem;
   height: 2.75rem;
   place-items: center;
-  border: var(--lb-seam) solid var(--lb-color-field-muted);
+  background: var(--lb-color-action-soft);
+  color: var(--lb-color-action);
   border-radius: 50%;
   font-size: 0.75rem;
   font-weight: 750;
@@ -126,7 +128,7 @@
   border: var(--lb-seam) solid transparent;
   border-radius: var(--lb-radius-control);
   padding: var(--lb-space-2) var(--lb-space-3);
-  color: var(--lb-color-field-muted);
+  color: var(--lb-color-ink-muted);
   font-size: 0.9375rem;
   text-align: start;
   text-decoration: none;
@@ -134,15 +136,15 @@
 
 .sectionNav a:hover,
 .railAction:hover {
-  border-color: var(--lb-color-seam-strong);
-  color: var(--lb-color-field-ink);
+  background: var(--lb-color-action-soft);
+  color: var(--lb-color-ink);
 }
 
 .sectionNav a:focus-visible,
 .railAction:focus-visible {
-  outline: 2px solid var(--lb-color-field-ink);
+  outline: calc(2 * var(--lb-seam)) solid var(--lb-color-action);
   outline-offset: 2px;
-  color: var(--lb-color-field-ink);
+  color: var(--lb-color-ink);
 }
 
 .railAction {
@@ -174,10 +176,11 @@
 
 .accountHeading h1 {
   margin: 0;
-  font-size: 2rem;
-  font-weight: 700;
+  font-family: var(--lb-font-reading);
+  font-size: var(--lb-section-title);
+  font-weight: 600;
   letter-spacing: -0.025em;
-  line-height: 1.1;
+  line-height: 1.25;
 }
 
 .accountHeading p,
@@ -205,8 +208,9 @@
 .section h2,
 .deletionSection h2 {
   margin: 0;
-  font-size: 1.25rem;
-  font-weight: 700;
+  font-family: var(--lb-font-reading);
+  font-size: var(--lb-study-title);
+  font-weight: 600;
   letter-spacing: -0.015em;
   line-height: 1.2;
 }
@@ -217,12 +221,7 @@
 }
 
 .betaStatus {
-  flex: 0 0 auto;
-  border: var(--lb-seam) solid var(--lb-color-seam-strong);
-  border-radius: 999px;
-  padding: var(--lb-space-2) var(--lb-space-3);
-  background: var(--lb-color-plane);
-  color: var(--lb-color-ink);
+  color: var(--lb-color-action);
   font-size: 0.8125rem;
   font-weight: 650;
 }
@@ -243,8 +242,7 @@
 }
 
 .chalkRegion {
-  border: var(--lb-seam) solid var(--lb-color-seam);
-  border-radius: var(--lb-radius-surface);
+  border-block: var(--lb-seam) solid var(--lb-color-seam);
   background: var(--lb-color-plane);
 }
 
@@ -386,6 +384,30 @@
   gap: var(--lb-space-5);
   border-bottom: var(--lb-seam) solid var(--lb-color-seam);
   padding: var(--lb-space-4) 0;
+}
+
+.documentInfo {
+  overflow-wrap: anywhere;
+}
+
+.practiceDialog {
+  width: min(100%, 38rem);
+  max-width: 100%;
+  margin: auto;
+  padding: 0;
+  border: var(--lb-seam) solid var(--lb-color-seam-strong);
+  border-radius: var(--lb-radius-surface);
+  background: var(--lb-color-plane);
+  color: var(--lb-color-ink);
+}
+
+.practiceDialog::backdrop {
+  background: color-mix(in srgb, var(--lb-color-ink) 45%, transparent);
+}
+
+.documentActions {
+  display: grid;
+  gap: var(--lb-space-2);
 }
 
 .actionRow:last-child {

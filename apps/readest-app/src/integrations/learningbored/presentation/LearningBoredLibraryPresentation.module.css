@@ -1,6 +1,7 @@
 .surface {
   display: grid;
-  grid-template-columns: minmax(13rem, 16rem) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   min-height: 0;
   height: 100vh;
   height: 100dvh;
@@ -12,12 +13,11 @@
 
 .rail {
   display: flex;
-  min-height: 0;
-  flex-direction: column;
-  padding: var(--lb-space-5) var(--lb-space-4);
-  border-right: var(--lb-seam) solid var(--lb-color-seam-strong);
-  background: var(--lb-color-field);
-  color: var(--lb-color-field-ink);
+  align-items: center;
+  gap: var(--lb-space-6);
+  padding: var(--lb-space-3) var(--lb-space-5);
+  border-bottom: var(--lb-seam) solid var(--lb-color-seam);
+  background: var(--lb-color-plane-raised);
 }
 
 .brand {
@@ -25,7 +25,7 @@
   min-height: var(--lb-touch-target);
   align-items: center;
   gap: var(--lb-space-3);
-  padding: 0 var(--lb-space-2);
+  padding: 0;
   color: inherit;
   font-size: 1.1rem;
   font-weight: 700;
@@ -35,9 +35,7 @@
 
 button.brand,
 button.navItem {
-  width: 100%;
   background: transparent;
-  font: inherit;
   text-align: left;
   cursor: pointer;
 }
@@ -48,8 +46,8 @@ button.brand {
 
 .brand:focus-visible,
 .navItem:focus-visible {
-  outline: 2px solid var(--lb-color-field-ink);
-  outline-offset: 3px;
+  outline: calc(2 * var(--lb-seam)) solid var(--lb-color-action);
+  outline-offset: var(--lb-space-1);
 }
 
 .brandMark {
@@ -65,20 +63,19 @@ button.brand {
 }
 
 .navigation {
-  display: grid;
+  display: flex;
   gap: var(--lb-space-1);
-  margin-top: var(--lb-space-7);
 }
 
 .navItem {
   display: flex;
   min-height: var(--lb-touch-target);
   align-items: center;
-  gap: var(--lb-space-3);
-  padding: var(--lb-space-3);
+  gap: var(--lb-space-2);
+  padding: var(--lb-space-2) var(--lb-space-3);
   border: var(--lb-seam) solid transparent;
   border-radius: var(--lb-radius-control);
-  color: var(--lb-color-field-muted);
+  color: var(--lb-color-ink-muted);
   text-decoration: none;
 }
 
@@ -90,25 +87,23 @@ button.brand {
 
 .navItem:hover {
   border-color: var(--lb-color-seam-strong);
-  color: var(--lb-color-field-ink);
+  color: var(--lb-color-ink);
 }
 
 .navItem[aria-current='page'] {
-  border-color: var(--lb-color-action);
-  background: var(--lb-color-action-soft);
-  color: var(--lb-color-ink);
+  color: var(--lb-color-action);
   font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: var(--lb-space-1);
 }
 
 .privacyNote {
   display: flex;
   align-items: center;
   gap: var(--lb-space-2);
-  margin-top: auto;
-  padding: var(--lb-space-4) var(--lb-space-2) 0;
-  border-top: var(--lb-seam) solid var(--lb-color-seam-strong);
-  color: var(--lb-color-field-muted);
-  font-size: 0.8rem;
+  margin-inline-start: auto;
+  color: var(--lb-color-ink-muted);
+  font-size: 0.875rem;
 }
 
 .privacyNote svg {
@@ -131,7 +126,7 @@ button.brand {
     minmax(12rem, 19rem)
     minmax(calc(var(--lb-touch-target) + var(--lb-touch-target)), 1fr);
   align-items: center;
-  min-height: 6.5rem;
+  min-height: 6rem;
   border-bottom: var(--lb-seam) solid var(--lb-color-seam);
 }
 
@@ -141,23 +136,33 @@ button.brand {
   flex-direction: column;
   justify-content: center;
   padding: var(--lb-space-4) var(--lb-space-5);
-  border-right: var(--lb-seam) solid var(--lb-color-seam);
 }
 
 .headingBlock h1 {
   margin: 0;
-  font-size: clamp(1.8rem, 3vw, 2.65rem);
-  font-weight: 650;
-  line-height: 1;
-  letter-spacing: -0.035em;
+  font-family: var(--lb-font-reading);
+  font-size: clamp(var(--lb-study-title), 3vw, 2.25rem);
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.025em;
+  overflow-wrap: anywhere;
 }
 
 .studyStatus {
-  max-width: 28ch;
   margin: var(--lb-space-2) 0 0;
   color: var(--lb-color-ink-muted);
   font-size: 0.85rem;
   line-height: 1.35;
+}
+
+.importNotice {
+  margin: 0;
+  padding: var(--lb-space-2) var(--lb-space-4);
+  border-bottom: var(--lb-seam) solid var(--lb-color-seam);
+  background: var(--lb-color-plane-recessed);
+  font-size: 0.875rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .controlBar {
@@ -266,17 +271,35 @@ button.brand {
 .loadingState {
   width: min(100% - (2 * var(--lb-gutter)), 44rem);
   margin: auto;
-  border-top: var(--lb-seam) solid var(--lb-color-seam-strong);
-  border-bottom: var(--lb-seam) solid var(--lb-color-seam-strong);
-  background: var(--lb-color-plane-raised);
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .emptyState {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  width: min(100%, 38rem);
   gap: var(--lb-space-5);
   align-items: center;
   padding: var(--lb-space-6);
+}
+
+.firstBoardSteps {
+  display: grid;
+  gap: var(--lb-space-3);
+  margin-top: var(--lb-space-5);
+  padding-inline-start: var(--lb-space-5);
+  list-style: decimal;
+  line-height: 1.6;
+}
+
+.firstBoardSteps li {
+  padding-inline-start: var(--lb-space-2);
+}
+
+.firstBoardSteps li::marker {
+  color: var(--lb-color-action);
+  font-weight: 700;
 }
 
 .emptyCopy,
@@ -300,9 +323,20 @@ button.brand {
 .noResults h2,
 .loadingState h2 {
   margin: 0;
-  font-size: 1.25rem;
-  font-weight: 700;
-  line-height: 1.2;
+  font-family: var(--lb-font-reading);
+  font-size: var(--lb-study-title);
+  line-height: 1.35;
+  font-weight: 600;
+}
+
+.emptyCopy h2 {
+  font-size: var(--lb-section-title);
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+
+.emptyCopy > svg {
+  margin-top: var(--lb-space-3);
 }
 
 .emptyCopy p,
@@ -316,6 +350,8 @@ button.brand {
 
 .importButton {
   display: inline-flex;
+  justify-self: start;
+  margin-inline-start: calc(var(--lb-space-5) + var(--lb-space-4));
   min-height: var(--lb-touch-target);
   align-items: center;
   justify-content: center;
@@ -376,19 +412,12 @@ button.brand {
   }
 }
 
-@media (max-width: 639px) {
-  .surface {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-  }
-
+@media (max-width: 50rem) {
   .rail {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
+    gap: var(--lb-space-2);
     padding: var(--lb-space-2) var(--lb-space-4);
-    border-right: 0;
-    border-bottom: var(--lb-seam) solid var(--lb-color-seam-strong);
   }
 
   .brand {
@@ -399,11 +428,6 @@ button.brand {
   .brandMark {
     width: 1.75rem;
     height: 1.75rem;
-  }
-
-  .navigation {
-    display: flex;
-    margin-top: 0;
   }
 
   .navItem {
@@ -446,8 +470,16 @@ button.brand {
   }
 
   .emptyState {
-    grid-template-columns: minmax(0, 1fr);
-    padding: var(--lb-space-5);
+    padding: var(--lb-space-5) var(--lb-space-4);
+  }
+
+  .emptyCopy > svg {
+    display: none;
+  }
+
+  .importButton {
+    justify-self: stretch;
+    margin-inline-start: 0;
   }
 }
 

@@ -1,10 +1,13 @@
 import { getAPIBaseUrl, isWebAppPlatform } from '@/services/environment';
 import { AppService } from '@/types/system';
 import { getUserID } from '@/utils/access';
-import { fetchWithAuth } from '@/utils/fetch';
+import { fetchWithAuth, FetchResponseError } from '@/utils/fetch';
 import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 import { buildReaderPermanentStorageKey } from '@/integrations/learningbored/permanent-storage-key';
+import { listInventoryByName } from '@/integrations/learningbored/storage-inventory';
 import { uploadPrivateReaderFile } from '@/integrations/learningbored/upload-session-client';
+import { requireTransferOwner } from '@/integrations/learningbored/transfer-account';
+import { type Download, writeDownload } from '@/integrations/learningbored/download-removal';
 import {
   tauriUpload,
   tauriDownload,
@@ -53,11 +56,20 @@ export const uploadFile = async (
   onProgress?: ProgressHandler,
   bookHash?: string,
   temp = false,
+  owner?: string,
+  signal?: AbortSignal,
 ) => {
   try {
     if (getLearningBoredPrivateBetaPolicy().active) {
       if (temp) throw new Error('Temporary public storage is unavailable.');
-      await uploadPrivateReaderFile(API_ENDPOINTS.upload, file, onProgress, bookHash);
+      await uploadPrivateReaderFile(
+        API_ENDPOINTS.upload,
+        file,
+        onProgress,
+        bookHash,
+        owner,
+        signal,
+      );
       return undefined;
     }
     const response = await fetchWithAuth(API_ENDPOINTS.upload, {
@@ -82,7 +94,8 @@ export const uploadFile = async (
     }
     return temp ? downloadUrl : undefined;
   } catch (error) {
-    console.error('File upload failed:', error);
+    signal?.throwIfAborted();
+    console.error('File upload failed.');
     if (error instanceof Error) {
       throw error;
     }
@@ -90,21 +103,28 @@ export const uploadFile = async (
   }
 };
 
-export const batchGetDownloadUrls = async (files: { lfp: string; cfp: string }[]) => {
+export const batchGetDownloadUrls = async (
+  files: { lfp: string; cfp: string }[],
+  owner?: string,
+) => {
   try {
-    const userId = await getUserID();
+    const userId = owner ?? (await getUserID());
     if (!userId) {
       throw new Error('Not authenticated');
     }
     const filePaths = files.map((file) => file.cfp);
     const fileKeys = filePaths.map((path) => buildPermanentFileKey(userId, path));
-    const response = await fetchWithAuth(`${API_ENDPOINTS.download}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
+    const response = await fetchWithAuth(
+      `${API_ENDPOINTS.download}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ fileKeys }),
       },
-      body: JSON.stringify({ fileKeys }),
-    });
+      owner,
+    );
 
     const { downloadUrls } = await response.json();
     return files.map((file) => {
@@ -115,13 +135,15 @@ export const batchGetDownloadUrls = async (files: { lfp: string; cfp: string }[]
         downloadUrl: downloadUrls[fileKey],
       };
     });
-  } catch (error) {
-    console.error('Batch get download URLs failed:', error);
+  } catch {
+    console.error('Batch get download URLs failed.');
     throw new Error('Batch get download URLs failed');
   }
 };
 
 type DownloadFileParams = {
+  owner?: string;
+  download?: Download;
   appService: AppService;
   dst: string;
   cfp: string;
@@ -133,6 +155,8 @@ type DownloadFileParams = {
 };
 
 export const downloadFile = async ({
+  owner,
+  download,
   appService,
   dst,
   cfp,
@@ -143,9 +167,10 @@ export const downloadFile = async ({
   onProgress,
 }: DownloadFileParams) => {
   try {
+    download?.check();
     let downloadUrl = url;
     if (!downloadUrl) {
-      const userId = await getUserID();
+      const userId = owner ?? (await getUserID());
       if (!userId) {
         throw new Error('Not authenticated');
       }
@@ -154,7 +179,9 @@ export const downloadFile = async ({
         `${API_ENDPOINTS.download}?fileKey=${encodeURIComponent(fileKey)}`,
         {
           method: 'GET',
+          signal: download?.signal,
         },
+        owner,
       );
 
       const { downloadUrl: url } = await response.json();
@@ -165,44 +192,83 @@ export const downloadFile = async ({
       throw new Error('No download URL available');
     }
 
+    if (owner) requireTransferOwner(owner);
+    download?.check();
     if (isWebAppPlatform()) {
       const { headers: responseHeaders, blob } = await webDownload(
         downloadUrl,
         onProgress,
         headers,
+        download?.signal,
       );
-      await appService.writeFile(dst, 'None', await blob.arrayBuffer());
+      download?.check();
+      const bytes = await blob.arrayBuffer();
+      if (owner) requireTransferOwner(owner);
+      await writeDownload(
+        download,
+        () => appService.writeFile(dst, 'None', bytes, download?.signal),
+        () => appService.deleteFile(dst, 'None'),
+      );
       return responseHeaders;
     } else {
-      return await tauriDownload(
-        downloadUrl,
-        dst,
-        onProgress,
-        headers,
-        undefined,
-        singleThreaded,
-        skipSslVerification,
+      return await writeDownload(download, () =>
+        tauriDownload(
+          downloadUrl,
+          dst,
+          onProgress,
+          headers,
+          undefined,
+          singleThreaded,
+          skipSslVerification,
+        ),
       );
     }
   } catch (error) {
-    console.error(`File '${dst}' download failed:`, error);
+    download?.signal?.throwIfAborted();
+    console.error('File download failed.');
     throw error;
   }
 };
 
-export const deleteFile = async (filePath: string) => {
+export const deleteFile = async (
+  filePath: string,
+  owner?: string,
+  scope: 'fileKey' | 'bookFileKey' = 'fileKey',
+) => {
   try {
-    const userId = await getUserID();
+    const userId = owner ?? (await getUserID());
     if (!userId) {
       throw new Error('Not authenticated');
     }
 
     const fileKey = buildPermanentFileKey(userId, filePath);
-    await fetchWithAuth(`${API_ENDPOINTS.delete}?fileKey=${encodeURIComponent(fileKey)}`, {
-      method: 'DELETE',
-    });
+    const response = await fetchWithAuth(
+      `${API_ENDPOINTS.delete}?${scope}=${encodeURIComponent(fileKey)}`,
+      {
+        method: 'DELETE',
+      },
+      owner,
+    );
+    if (owner) {
+      const { state } = await response.json();
+      if (response.status === 200 && state === 'deleted') return 'deleted' as const;
+      if (response.status === 202 && state === 'cleanup_pending') return 'cleanup_pending' as const;
+      throw new Error('Invalid deletion receipt.');
+    }
+    return undefined;
   } catch (error) {
-    console.error('File deletion failed:', error);
+    // An absent exact key settles an optional cover. Whole-book removal
+    // needs an explicit receipt for all filenames even if the first is absent.
+    if (
+      owner &&
+      scope === 'fileKey' &&
+      error instanceof FetchResponseError &&
+      error.status === 404 &&
+      error.message === 'File not found.'
+    ) {
+      return 'deleted' as const;
+    }
+    console.error('File deletion failed.');
     throw new Error('File deletion failed');
   }
 };
@@ -220,15 +286,19 @@ export interface StorageStats {
   }>;
 }
 
-export const getStorageStats = async (): Promise<StorageStats> => {
+export const getStorageStats = async (owner?: string): Promise<StorageStats> => {
   try {
-    const response = await fetchWithAuth(API_ENDPOINTS.stats, {
-      method: 'GET',
-    });
+    const response = await fetchWithAuth(
+      API_ENDPOINTS.stats,
+      {
+        method: 'GET',
+      },
+      owner,
+    );
 
     return await response.json();
-  } catch (error) {
-    console.error('Get storage stats failed:', error);
+  } catch {
+    console.error('Get storage stats failed.');
     throw new Error('Get storage stats failed');
   }
 };
@@ -250,7 +320,7 @@ export interface ListFilesParams {
   search?: string;
 }
 
-interface ListFilesResponse {
+export interface ListFilesResponse {
   files: FileRecord[];
   total: number;
   page: number;
@@ -258,7 +328,23 @@ interface ListFilesResponse {
   totalPages: number;
 }
 
-export const listFiles = async (params?: ListFilesParams): Promise<ListFilesResponse> => {
+export const listFiles = async (
+  params?: ListFilesParams,
+  owner?: string,
+): Promise<ListFilesResponse> => {
+  if (!owner && getLearningBoredPrivateBetaPolicy().active) {
+    throw new Error('Private inventory requires an active account.');
+  }
+  if (owner && (params?.search || params?.sortBy === 'file_key')) {
+    return listInventoryByName(owner, params, listFilesPage);
+  }
+  return listFilesPage(params, owner);
+};
+
+const listFilesPage = async (
+  params?: ListFilesParams,
+  owner?: string,
+): Promise<ListFilesResponse> => {
   try {
     const queryParams = new URLSearchParams();
 
@@ -273,19 +359,26 @@ export const listFiles = async (params?: ListFilesParams): Promise<ListFilesResp
       ? `${API_ENDPOINTS.list}?${queryParams.toString()}`
       : API_ENDPOINTS.list;
 
-    const response = await fetchWithAuth(url, {
-      method: 'GET',
-    });
+    const response = await fetchWithAuth(
+      url,
+      {
+        method: 'GET',
+      },
+      owner,
+    );
 
     return await response.json();
-  } catch (error) {
-    console.error('List files failed:', error);
+  } catch {
+    console.error('List files failed.');
     throw new Error('List files failed');
   }
 };
 
 interface PurgeFilesResult {
   success: string[];
+  remainingBookHashes?: string[];
+  pending?: string[];
+  pendingCount?: number;
   failed: Array<{ fileKey: string; error: string }>;
   deletedCount: number;
   failedCount: number;
@@ -294,6 +387,7 @@ interface PurgeFilesResult {
 export const purgeFiles = async (
   filePathsOrKeys: string[],
   isFileKeys = false,
+  owner?: string,
 ): Promise<PurgeFilesResult> => {
   try {
     let fileKeys: string[];
@@ -301,24 +395,32 @@ export const purgeFiles = async (
     if (isFileKeys) {
       fileKeys = filePathsOrKeys;
     } else {
-      const userId = await getUserID();
+      const userId = owner ?? (await getUserID());
       if (!userId) {
         throw new Error('Not authenticated');
       }
       fileKeys = filePathsOrKeys.map((path) => buildPermanentFileKey(userId, path));
     }
 
-    const response = await fetchWithAuth(API_ENDPOINTS.purge, {
-      method: 'DELETE',
-      headers: {
-        'Content-Type': 'application/json',
+    const response = await fetchWithAuth(
+      API_ENDPOINTS.purge,
+      {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ fileKeys }),
       },
-      body: JSON.stringify({ fileKeys }),
-    });
+      owner,
+    );
 
-    return await response.json();
-  } catch (error) {
-    console.error('Purge files failed:', error);
+    const result: PurgeFilesResult = await response.json();
+    if (owner && response.status !== (result.pendingCount ? 202 : result.failedCount ? 207 : 200)) {
+      throw new Error('Invalid inventory removal status.');
+    }
+    return result;
+  } catch {
+    console.error('Purge files failed.');
     throw new Error('Purge files failed');
   }
 };

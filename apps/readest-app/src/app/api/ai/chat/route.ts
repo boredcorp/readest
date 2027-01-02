@@ -1,8 +1,15 @@
 import { validateUserAndToken } from '@/utils/access';
+import {
+  getLearningBoredPrivateBetaPolicy,
+  LEARNINGBORED_PRIVATE_BETA_DISABLED_MESSAGE,
+} from '@/integrations/learningbored/private-beta-policy';
 import { streamText, createGateway } from 'ai';
 import type { ModelMessage } from 'ai';
 
 export async function POST(req: Request): Promise<Response> {
+  if (getLearningBoredPrivateBetaPolicy().active)
+    return Response.json({ error: LEARNINGBORED_PRIVATE_BETA_DISABLED_MESSAGE }, { status: 403 });
+
   try {
     const { user, token } = await validateUserAndToken(req.headers.get('authorization'));
     if (!user || !token) {

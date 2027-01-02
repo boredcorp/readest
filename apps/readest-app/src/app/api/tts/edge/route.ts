@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { EdgeSpeechTTS, EdgeTTSPayload } from '@/libs/edgeTTS';
 import { validateUserAndToken } from '@/utils/access';
+import {
+  getLearningBoredPrivateBetaPolicy,
+  LEARNINGBORED_PRIVATE_BETA_DISABLED_MESSAGE,
+} from '@/integrations/learningbored/private-beta-policy';
+
+const disabledResponse = () =>
+  NextResponse.json({ error: LEARNINGBORED_PRIVATE_BETA_DISABLED_MESSAGE }, { status: 403 });
 
 const getLangFromVoice = (voiceId: string): string => {
   const match = voiceId.match(/^([a-z]{2}-[A-Z]{2})/);
@@ -12,6 +19,7 @@ const isValidVoice = (voiceId: string): boolean => {
 };
 
 export async function POST(request: NextRequest) {
+  if (!getLearningBoredPrivateBetaPolicy().allowReadAloud) return disabledResponse();
   const { user, token } = await validateUserAndToken(request.headers.get('authorization'));
   if (!user || !token) {
     return NextResponse.json({ error: 'Not authenticated' }, { status: 403 });
@@ -94,6 +102,7 @@ export async function POST(request: NextRequest) {
 }
 
 export async function GET(request: NextRequest) {
+  if (!getLearningBoredPrivateBetaPolicy().allowReadAloud) return disabledResponse();
   const { user, token } = await validateUserAndToken(request.headers.get('authorization'));
   if (!user || !token) {
     return NextResponse.json({ error: 'Not authenticated' }, { status: 403 });

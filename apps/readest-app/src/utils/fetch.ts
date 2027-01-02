@@ -1,4 +1,13 @@
 import { getAccessToken } from './access';
+import { transferToken } from '@/integrations/learningbored/transfer-account';
+
+export class FetchResponseError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
 
 export const fetchWithTimeout = (url: string, options: RequestInit = {}, timeout = 10000) => {
   const controller = new AbortController();
@@ -10,8 +19,8 @@ export const fetchWithTimeout = (url: string, options: RequestInit = {}, timeout
   }).finally(() => clearTimeout(id));
 };
 
-export const fetchWithAuth = async (url: string, options: RequestInit) => {
-  const token = await getAccessToken();
+export const fetchWithAuth = async (url: string, options: RequestInit, transferOwner?: string) => {
+  const token = transferOwner === undefined ? await getAccessToken() : transferToken(transferOwner);
   if (!token) {
     throw new Error('Not authenticated');
   }
@@ -24,8 +33,8 @@ export const fetchWithAuth = async (url: string, options: RequestInit) => {
 
   if (!response.ok) {
     const errorData = await response.json();
-    console.error('Error:', errorData.error || response.statusText);
-    throw new Error(errorData.error || 'Request failed');
+    console.error('Authenticated request failed.', response.status);
+    throw new FetchResponseError(response.status, errorData.error || 'Request failed');
   }
 
   return response;

@@ -3,6 +3,7 @@ import {
   type LearningBoredDueReviewItem,
   type LearningBoredSubmitReviewGradeInput,
 } from './client';
+import type { StudyStorage } from './study-storage';
 
 const STORAGE_KEY = 'learningbored.review-grade-outbox.v1';
 const OUTBOX_VERSION = 1;
@@ -240,7 +241,7 @@ function getStorage(): Storage | null {
   }
 }
 
-function removeAndVerify(storage: Storage): boolean {
+function removeAndVerify(storage: StudyStorage): boolean {
   try {
     storage.removeItem(STORAGE_KEY);
     return storage.getItem(STORAGE_KEY) === null;
@@ -272,12 +273,11 @@ export function createLearningBoredReviewGradeOutboxEntry(
   };
 }
 
-export function readLearningBoredReviewGradeOutbox(
-  now = Date.now(),
-): LearningBoredReviewGradeOutboxReadResult {
-  const storage = getStorage();
-  if (!storage) return { status: 'unavailable' };
-
+// Deletion needs document attribution even when a grade is too old to retry.
+function inspectGrade(
+  now: number,
+  storage: StudyStorage,
+): LearningBoredReviewGradeOutboxReadResult | { status: 'invalid' } {
   let raw: string | null;
   try {
     raw = storage.getItem(STORAGE_KEY);
@@ -286,30 +286,40 @@ export function readLearningBoredReviewGradeOutbox(
   }
   if (raw === null) return { status: 'empty' };
 
-  let parsed: unknown;
   try {
-    parsed = JSON.parse(raw) as unknown;
+    const entry = parseEntry(JSON.parse(raw) as unknown, now);
+    return entry ? { status: 'available', entry } : { status: 'invalid' };
   } catch {
-    return removeAndVerify(storage) ? { status: 'empty' } : { status: 'unavailable' };
+    return { status: 'invalid' };
   }
+}
 
-  const entry = parseEntry(parsed, now);
-  if (!entry || entry.expiresAt <= now) {
+export function readLearningBoredReviewGradeOutbox(
+  now = Date.now(),
+  storage: StudyStorage | null = getStorage(),
+): LearningBoredReviewGradeOutboxReadResult {
+  if (!storage) return { status: 'unavailable' };
+  const grade = inspectGrade(now, storage);
+  if (
+    grade.status === 'invalid' ||
+    (grade.status === 'available' && grade.entry.expiresAt <= now)
+  ) {
     return removeAndVerify(storage) ? { status: 'empty' } : { status: 'unavailable' };
   }
-  return { status: 'available', entry };
+  return grade;
 }
 
 export function writeLearningBoredReviewGradeOutbox(
   entry: LearningBoredReviewGradeOutboxEntry,
   now = Date.now(),
+  storage: StudyStorage | null = getStorage(),
 ): LearningBoredReviewGradeOutboxWriteResult {
   const validatedEntry = parseEntry(entry, now);
   if (!validatedEntry || validatedEntry.expiresAt <= now) {
     return { status: 'unavailable' };
   }
 
-  const existing = readLearningBoredReviewGradeOutbox(now);
+  const existing = readLearningBoredReviewGradeOutbox(now, storage);
   if (existing.status === 'unavailable') return existing;
   if (existing.status === 'available') {
     if (existing.entry.request.clientRequestId !== validatedEntry.request.clientRequestId) {
@@ -320,7 +330,6 @@ export function writeLearningBoredReviewGradeOutbox(
       : { status: 'conflict', entry: existing.entry };
   }
 
-  const storage = getStorage();
   if (!storage) return { status: 'unavailable' };
   const serialized = JSON.stringify(validatedEntry);
   try {
@@ -336,14 +345,65 @@ export function writeLearningBoredReviewGradeOutbox(
 export function clearLearningBoredReviewGradeOutbox(
   clientRequestId: string,
   now = Date.now(),
+  storage: StudyStorage | null = getStorage(),
 ): LearningBoredReviewGradeOutboxClearResult {
-  const existing = readLearningBoredReviewGradeOutbox(now);
+  const existing = readLearningBoredReviewGradeOutbox(now, storage);
   if (existing.status === 'unavailable') return existing;
   if (existing.status === 'empty') return { status: 'cleared' };
   if (existing.entry.request.clientRequestId !== clientRequestId) {
     return { status: 'conflict', entry: existing.entry };
   }
 
-  const storage = getStorage();
   return storage && removeAndVerify(storage) ? { status: 'cleared' } : { status: 'unavailable' };
+}
+
+// All private tabs share the same origin lock. Keep account identifiers out of the
+// lock name and hold it only for synchronous storage operations, never an API call.
+async function withGradeLock<T>(operation: () => T): Promise<T | { status: 'unavailable' }> {
+  try {
+    if (!navigator.locks) return { status: 'unavailable' };
+    return await navigator.locks.request(STORAGE_KEY, operation);
+  } catch {
+    return { status: 'unavailable' };
+  }
+}
+
+export function createAccountGradeOutbox(
+  storage: StudyStorage,
+  stillPending?: (entry: LearningBoredReviewGradeOutboxEntry) => boolean,
+) {
+  return {
+    // Reading can prune a malformed or expired record, so it needs the same lock.
+    read: () => withGradeLock(() => readLearningBoredReviewGradeOutbox(Date.now(), storage)),
+    write: (entry: LearningBoredReviewGradeOutboxEntry) =>
+      withGradeLock<LearningBoredReviewGradeOutboxWriteResult>(() => {
+        if (stillPending && !stillPending(entry)) return { status: 'unavailable' };
+        return writeLearningBoredReviewGradeOutbox(entry, Date.now(), storage);
+      }),
+    // A previous delivery always has a reservation. Another tab may already have
+    // retired it before this tab receives the document removal or grade receipt.
+    confirm: (entry: LearningBoredReviewGradeOutboxEntry) =>
+      withGradeLock<LearningBoredReviewGradeOutboxWriteResult | { status: 'cleared' }>(() => {
+        const now = Date.now();
+        const existing = readLearningBoredReviewGradeOutbox(now, storage);
+        if (existing.status === 'empty') return { status: 'cleared' };
+        if (existing.status === 'unavailable') return existing;
+        return JSON.stringify(existing.entry) === JSON.stringify(parseEntry(entry, now))
+          ? { status: 'stored' }
+          : { status: 'conflict', entry: existing.entry };
+      }),
+    clear: (id: string) =>
+      withGradeLock(() => clearLearningBoredReviewGradeOutbox(id, Date.now(), storage)),
+    clearDocument: (documentId: string) =>
+      withGradeLock<LearningBoredReviewGradeOutboxClearResult>(() => {
+        const grade = inspectGrade(Date.now(), storage);
+        if (grade.status === 'invalid' || grade.status === 'unavailable') {
+          return { status: 'unavailable' };
+        }
+        if (grade.status === 'available' && grade.entry.occurrence.documentId === documentId) {
+          return removeAndVerify(storage) ? { status: 'cleared' } : { status: 'unavailable' };
+        }
+        return { status: 'cleared' };
+      }),
+  };
 }

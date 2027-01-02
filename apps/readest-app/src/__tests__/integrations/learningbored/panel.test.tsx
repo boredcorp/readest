@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { StrictMode } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/hooks/useTranslation', () => ({
   useTranslation: () => (message: string) => message,
@@ -132,6 +132,9 @@ function createClient(overrides: Partial<LearningBoredClient> = {}): LearningBor
       recent: [],
     })),
     listDocuments: vi.fn(async () => ({ documents: [] })),
+    deleteDocument: vi.fn(async () => {
+      throw new Error('Unexpected study document deletion');
+    }),
     getDocument: vi.fn(async () => {
       throw new Error('No document fixture configured.');
     }),
@@ -230,6 +233,7 @@ function createClient(overrides: Partial<LearningBoredClient> = {}): LearningBor
 
 function renderPanel(input?: {
   session?: LearningBoredReaderSession;
+  document?: LearningBoredCapturePanelProps['document'];
   client?: LearningBoredClient | null;
   onSessionPatch?: LearningBoredCapturePanelProps['onSessionPatch'];
   onStartReview?: NonNullable<LearningBoredCapturePanelProps['onStartReview']>;
@@ -250,8 +254,9 @@ function renderPanel(input?: {
     vi.fn<NonNullable<LearningBoredCapturePanelProps['onSourceSpanLeave']>>();
   const props = {
     isOpen: true,
+    freshCapture: true,
     session,
-    document: documentInput,
+    document: input?.document ?? documentInput,
     client,
     onClose: vi.fn(),
     onClear: vi.fn(),
@@ -309,10 +314,15 @@ function waitForProjectionAbort(signal?: AbortSignal): Promise<LearningBoredBoar
 }
 
 describe('LearningBored reader result panel', () => {
+  beforeEach(() => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', undefined);
+  });
+
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   });
 
   it('moves passage clearing into a secondary menu and returns focus after cancellation', () => {
@@ -398,11 +408,11 @@ describe('LearningBored reader result panel', () => {
       'Passage actions':
         'Aktionen für den vollständig erfassten und ausführlich beschriebenen Textabschnitt',
       'Clear captured passage':
-        'Den vollständig erfassten und ausführlich beschriebenen Textabschnitt dauerhaft leeren',
+        'Den vollständig erfassten und ausführlich beschriebenen Textabschnitt aus dieser Ansicht entfernen',
       'Clear this captured passage?':
         'Diesen vollständig erfassten und ausführlich beschriebenen Textabschnitt wirklich leeren?',
-      'This removes the captured passage before a Board is created.':
-        'Dadurch wird der vollständig erfasste Textabschnitt entfernt, bevor eine Lerntafel erstellt wird.',
+      'This only clears the passage from this panel. It does not cancel submitted work or delete saved study material.':
+        'Dadurch wird nur der Textabschnitt aus dieser Ansicht entfernt. Bereits erteilte Aufträge laufen weiter und gespeichertes Lernmaterial bleibt erhalten.',
       Cancel: 'Vorgang abbrechen und zum sicheren Ausgangspunkt zurückkehren',
       'Clear passage': 'Erfassten Textabschnitt leeren',
     };
@@ -432,6 +442,146 @@ describe('LearningBored reader result panel', () => {
     );
   });
 
+  it.each([512, 513])(
+    'sends exact evidence and only supported chapter and author labels (%i)',
+    (length) => {
+      const label = 'x'.repeat(length);
+      const createGeneration = vi.fn<LearningBoredClient['createGeneration']>(
+        () => new Promise(() => {}),
+      );
+      renderPanel({
+        session: createSession({ generationId: null, passage: { ...passage, chapter: label } }),
+        document: { ...documentInput, author: label },
+        client: createClient({ createGeneration }),
+      });
+      expect(createGeneration).toHaveBeenCalledOnce();
+      const input = createGeneration.mock.calls[0]![0];
+      expect(input.document.author).toBe(length === 512 ? label : undefined);
+      expect(input.chapter).toBe(length === 512 ? label : undefined);
+      expect(input).toMatchObject({
+        document: { bookId: passage.bookId, title: documentInput.title },
+        selectedText: passage.selectedText,
+        surroundingContext: passage.surroundingContext,
+        contextOffset: passage.contextOffset,
+        location: passage.location,
+      });
+    },
+  );
+
+  it.each([
+    { field: 'title', document: { ...documentInput, title: 'x'.repeat(513) }, passage },
+    { field: 'book', document: documentInput, passage: { ...passage, bookId: 'other' } },
+    { field: 'offset', document: documentInput, passage: { ...passage, contextOffset: 0 } },
+    {
+      field: 'locator',
+      document: documentInput,
+      passage: { ...passage, location: { ...passage.location, cfi: 'x'.repeat(8193) } },
+    },
+  ])('does not send a request or imply a charge for invalid $field', ({ document, passage }) => {
+    const client = createClient();
+    renderPanel({ session: createSession({ generationId: null, passage }), document, client });
+    expect(client.createGeneration).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toMatch(/not sent/i);
+    expect(screen.queryByText(/may still finish|costs 1 Chalk/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Board it' })).toBeNull();
+  });
+
+  it('prevents local clearing while a new Board request is awaiting confirmation', async () => {
+    let reject!: () => void;
+    const createGeneration = vi.fn<LearningBoredClient['createGeneration']>(
+      () =>
+        new Promise((_resolve, fail) => {
+          reject = () => fail(new Error('Lost receipt'));
+        }),
+    );
+    renderPanel({
+      session: createSession({ generationId: null }),
+      client: createClient({ createGeneration }),
+    });
+    expect(createGeneration).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('button', { name: 'Passage actions' })).toBeNull();
+    expect(screen.queryByText(/Progress will be here/)).toBeNull();
+    await act(async () => reject());
+    expect(screen.getByText(/may still finish and use 1 Chalk/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Passage actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Clear captured passage' }));
+    expect(screen.getByText(/only clears.*does not cancel.*delete/i)).toBeTruthy();
+  });
+
+  it.each(['failed', 'cancelled'] as const)(
+    'protects a %s passage during a pending retry',
+    async (status) => {
+      vi.useFakeTimers();
+      const retryGeneration = vi.fn<LearningBoredClient['retryGeneration']>(
+        () => new Promise(() => {}),
+      );
+      renderPanel({
+        client: createClient({
+          retryGeneration,
+          getGeneration: vi.fn(async () => ({ id: 'generation-1', status })),
+        }),
+      });
+      await advancePoll();
+      expect(screen.getByRole('button', { name: 'Passage actions' })).toBeTruthy();
+      fireEvent.click(
+        screen.getByRole('button', { name: status === 'failed' ? 'Try again' : 'Start again' }),
+      );
+      expect(retryGeneration).toHaveBeenCalledOnce();
+      expect(screen.queryByRole('button', { name: 'Passage actions' })).toBeNull();
+    },
+  );
+
+  it('requests a structural Board with recall and Added help in the private beta', async () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    const client = createClient();
+    renderPanel({ session: createSession({ generationId: null }), client });
+
+    await waitFor(() => expect(client.createGeneration).toHaveBeenCalledOnce());
+    expect(client.createGeneration).toHaveBeenCalledWith(
+      expect.objectContaining({ allowFigures: false, allowScaffold: true, recallItemTarget: 6 }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+  });
+
+  it.each(['mobile', 'desktop'])(
+    'keeps past Boards readable without offering replacement on private beta %s',
+    async (layout) => {
+      vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+      vi.useFakeTimers();
+      const matchMedia = window.matchMedia.bind(window);
+      vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+        ...matchMedia(query),
+        matches: layout === 'desktop' && query === '(min-width: 640px)',
+      }));
+      const board = createBoard({
+        kind: 'annotated_illustration',
+        svg: '<svg xmlns="http://www.w3.org/2000/svg"><text>Stored Board</text></svg>',
+      });
+      const client = createClient({
+        getGeneration: vi.fn(async () => ({
+          id: 'generation-1',
+          status: 'completed' as const,
+          boardId: board.id,
+          board,
+        })),
+      });
+      renderPanel({ client });
+      await advancePoll();
+
+      expect(screen.getByText('Core signal')).toBeTruthy();
+      expect(screen.getByText('What order do the three fictional stages follow?')).toBeTruthy();
+      expect(
+        screen.getByText(layout === 'desktop' ? 'Stored Board' : /Three unbranded boxes/u),
+      ).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /Replace figure/u })).toBeNull();
+      expect(screen.queryByRole('region', { name: 'Figure actions' })).toBeNull();
+      expect(screen.getByRole('option', { name: 'Annotated layout' }).getAttribute('value')).toBe(
+        'annotated_illustration',
+      );
+      expect(client.requestFigureRegeneration).not.toHaveBeenCalled();
+    },
+  );
+
   it('starts a new generation through the injected client and shows real stages', async () => {
     const createGeneration = vi.fn(async () => ({
       id: 'generation-new',
@@ -459,7 +609,7 @@ describe('LearningBored reader result panel', () => {
       }),
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
-    expect(screen.getAllByText('Reading the passage')).toHaveLength(2);
+    await waitFor(() => expect(screen.getAllByText('Reading the passage')).toHaveLength(2));
     expect(rendered.container.querySelector('.animate-spin')).toBeNull();
     expect(onSessionPatch).toHaveBeenCalledWith({ generationId: 'generation-new' });
   });
@@ -489,6 +639,7 @@ describe('LearningBored reader result panel', () => {
       <StrictMode>
         <LearningBoredCapturePanel
           isOpen
+          freshCapture
           session={createSession({ generationId: null, boardId: null })}
           document={documentInput}
           client={createClient({ createGeneration })}
@@ -604,6 +755,98 @@ describe('LearningBored reader result panel', () => {
     },
   );
 
+  it('clears a first Board response belonging to a different study document', async () => {
+    vi.useFakeTimers();
+    const client = createClient({
+      getGeneration: vi.fn(async () => ({
+        id: 'generation-1',
+        documentId: 'document-2',
+        status: 'completed' as const,
+        boardId: 'board-1',
+      })),
+    });
+    const rendered = renderPanel({ client });
+    await advancePoll();
+    expect(rendered.props.onClear).toHaveBeenCalledOnce();
+    expect(screen.queryByText('How the fictional signal moves')).toBeNull();
+    expect(rendered.onSessionPatch).not.toHaveBeenCalled();
+  });
+
+  it('reads an already completed generation after a lost response without another POST', async () => {
+    const createGeneration = vi
+      .fn<LearningBoredClient['createGeneration']>()
+      .mockRejectedValueOnce(new Error('Lost response'))
+      .mockResolvedValueOnce({ id: 'existing', status: 'completed' });
+    const getGeneration = vi.fn<LearningBoredClient['getGeneration']>().mockResolvedValue({
+      id: 'existing',
+      status: 'completed',
+      boardId: 'board-1',
+    });
+    const client = createClient({ createGeneration, getGeneration });
+    renderPanel({ session: createSession({ generationId: null }), client });
+    await screen.findByRole('alert');
+    fireEvent.click(screen.getByRole('button', { name: 'Board it' }));
+    await flushProjectionEffects();
+    expect(getGeneration).toHaveBeenCalledWith('existing', { signal: expect.any(AbortSignal) });
+    expect(getGeneration).toHaveBeenCalledOnce();
+    expect(client.getBoard).toHaveBeenCalledOnce();
+    expect(screen.getByText('How the fictional signal moves')).toBeTruthy();
+    expect(createGeneration).toHaveBeenCalledTimes(2);
+    expect(client.retryGeneration).not.toHaveBeenCalled();
+  });
+
+  it('retries only reads when an already completed retry cannot immediately load', async () => {
+    vi.useFakeTimers();
+    const getGeneration = vi
+      .fn<LearningBoredClient['getGeneration']>()
+      .mockResolvedValueOnce({ id: 'generation-1', status: 'failed' })
+      .mockRejectedValueOnce(new Error('temporary'))
+      .mockResolvedValueOnce({ id: 'retry', status: 'completed', boardId: 'board-1' });
+    const retryGeneration = vi.fn<LearningBoredClient['retryGeneration']>().mockResolvedValue({
+      id: 'retry',
+      status: 'completed',
+    });
+    const client = createClient({ getGeneration, retryGeneration });
+    const { onSessionPatch } = renderPanel({ client });
+    await advancePoll();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await flushProjectionEffects();
+    expect(onSessionPatch).toHaveBeenCalledWith(expect.objectContaining({ generationId: 'retry' }));
+    expect(getGeneration).toHaveBeenLastCalledWith('retry', { signal: expect.any(AbortSignal) });
+    fireEvent.click(screen.getByRole('button', { name: 'Reload Board' }));
+    await flushProjectionEffects();
+    expect(screen.getByText('How the fictional signal moves')).toBeTruthy();
+    await advancePoll();
+    expect(getGeneration).toHaveBeenCalledTimes(3);
+    expect(client.getBoard).toHaveBeenCalledOnce();
+    expect(client.createGeneration).not.toHaveBeenCalled();
+    expect(retryGeneration).toHaveBeenCalledOnce();
+  });
+
+  it('ignores a completed replay that resolves after the capture is closed', async () => {
+    let resolve!: (snapshot: LearningBoredGenerationSnapshot) => void;
+    const getGeneration = vi.fn<LearningBoredClient['getGeneration']>(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    );
+    const client = createClient({
+      createGeneration: async () => ({ id: 'existing', status: 'completed' }),
+      getGeneration,
+    });
+    const view = renderPanel({ session: createSession({ generationId: null }), client });
+    await flushProjectionEffects();
+    expect(getGeneration).toHaveBeenCalledOnce();
+    view.unmount();
+    expect(getGeneration.mock.calls[0]![1]?.signal?.aborted).toBe(true);
+    await act(async () => {
+      resolve({ id: 'existing', status: 'completed', boardId: 'board-1' });
+    });
+    expect(client.getBoard).not.toHaveBeenCalled();
+    expect(view.onSessionPatch).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps polling after a transient status error and recovers without overlapping requests', async () => {
     vi.useFakeTimers();
     let activeRequests = 0;
@@ -692,6 +935,137 @@ describe('LearningBored reader result panel', () => {
     expect(createGeneration).not.toHaveBeenCalled();
     expect(requestFigureRegeneration).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['theme', 'not_found'],
+    ['shape', 'not_found'],
+    ['theme', 'http_error'],
+    ['shape', 'http_error'],
+  ])('clears only a confirmed missing Board after %s change (%s)', async (change, code) => {
+    vi.useFakeTimers();
+    const board = createBoard();
+    const rerenderBoard = vi.fn().mockRejectedValue({ status: 404, code });
+    const client = createClient({
+      rerenderBoard,
+      getGeneration: vi.fn(async () => ({
+        id: 'generation-1',
+        status: 'completed' as const,
+        boardId: board.id,
+        board,
+      })),
+    });
+    const rendered = renderPanel({ client, theme: 'light' });
+    await advancePoll();
+    if (change === 'theme') {
+      rendered.rerender(
+        <LearningBoredPresentationThemeProvider value='dark'>
+          <LearningBoredCapturePanel {...rendered.props} />
+        </LearningBoredPresentationThemeProvider>,
+      );
+    } else {
+      fireEvent.change(screen.getByLabelText('Board shape'), { target: { value: 'concept_map' } });
+    }
+    await flushProjectionEffects();
+    expect(rerenderBoard).toHaveBeenCalledTimes(1);
+    expect(rendered.props.onClear).toHaveBeenCalledTimes(code === 'not_found' ? 1 : 0);
+    if (code === 'not_found') {
+      await advancePoll();
+      expect(rerenderBoard).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it.each(['shape', 'theme'] as const)(
+    'treats a denied or mismatched private %s projection as lost access',
+    async (change) => {
+      vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+      vi.useFakeTimers();
+      const board = createBoard();
+      for (const failure of [401, 403, 'board', 'document']) {
+        const client = createClient({
+          getGeneration: vi.fn(async () => ({
+            id: 'generation-1',
+            status: 'completed' as const,
+            boardId: board.id,
+            board,
+          })),
+        });
+        if (typeof failure === 'number')
+          vi.mocked(client.rerenderBoard).mockRejectedValue({ status: failure });
+        else
+          vi.mocked(client.rerenderBoard).mockResolvedValue(
+            createBoard(failure === 'board' ? { id: 'different' } : { documentId: 'different' }),
+          );
+        const rendered = renderPanel({ client, theme: 'light' });
+        await advancePoll();
+        if (change === 'theme') {
+          rendered.rerender(
+            <LearningBoredPresentationThemeProvider value='dark'>
+              <LearningBoredCapturePanel {...rendered.props} />
+            </LearningBoredPresentationThemeProvider>,
+          );
+        } else {
+          fireEvent.change(screen.getByLabelText('Board shape'), {
+            target: { value: 'concept_map' },
+          });
+        }
+        await flushProjectionEffects();
+        expect(rendered.props.onClear, String(failure)).toHaveBeenCalledOnce();
+        await advancePoll();
+        expect(client.rerenderBoard).toHaveBeenCalledOnce();
+        rendered.unmount();
+      }
+    },
+  );
+
+  it.each(['failed', 'cancelled'] as const)(
+    'clears a deleted %s generation on retry',
+    async (status) => {
+      vi.useFakeTimers();
+      const client = createClient({
+        getGeneration: vi.fn(async () => ({ id: 'generation-1', status })),
+        retryGeneration: vi.fn().mockRejectedValue({ status: 404, code: 'not_found' }),
+      });
+      const rendered = renderPanel({ client });
+      await advancePoll();
+      fireEvent.click(
+        screen.getByRole('button', { name: status === 'failed' ? 'Try again' : 'Start again' }),
+      );
+      await flushProjectionEffects();
+      expect(rendered.props.onClear).toHaveBeenCalledOnce();
+      expect(screen.queryByText(/may still finish and use 1 Chalk/)).toBeNull();
+    },
+  );
+
+  it.each(['read', 'answer', 'report'] as const)(
+    'clears the in-book view when the %s detects a deleted Board',
+    async (action) => {
+      vi.useFakeTimers();
+      const board = createBoard();
+      const missing = { status: 404, code: 'not_found' };
+      const client = createClient({
+        getGeneration: vi.fn(async () => ({
+          id: 'generation-1',
+          status: 'completed' as const,
+          boardId: board.id,
+          board,
+        })),
+        submitFeedback: vi.fn().mockRejectedValue(missing),
+        submitBoardComprehension: vi.fn().mockRejectedValue(missing),
+        getBoard: vi.fn().mockRejectedValue(missing),
+      });
+      if (action === 'read') vi.mocked(client.getBoardComprehension).mockRejectedValue(missing);
+      const rendered = renderPanel({ client });
+      await advancePoll();
+      if (action === 'answer')
+        fireEvent.click(screen.getByRole('button', { name: 'Yes, I understand it' }));
+      if (action === 'report') {
+        fireEvent.click(screen.getByRole('button', { name: 'Report' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Send report' }));
+      }
+      await flushProjectionEffects();
+      expect(rendered.props.onClear).toHaveBeenCalledOnce();
+    },
+  );
 
   it('does not surface an error when a superseded theme rerender is aborted', async () => {
     vi.useFakeTimers();
@@ -979,6 +1353,40 @@ describe('LearningBored reader result panel', () => {
     expect(rerenderBoard).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('The Board theme could not be refreshed yet.')).toBeNull();
     expect(screen.getByRole('heading', { name: board.title })).toBeTruthy();
+  });
+
+  it('shows the exact source in place on activation, without making scaffold traceable', async () => {
+    vi.useFakeTimers();
+    const board = createBoard();
+    const client = createClient({
+      getGeneration: vi.fn(async () => ({
+        id: 'generation-1',
+        status: 'completed' as const,
+        boardId: board.id,
+        board,
+      })),
+    });
+    const onSessionPatch = vi.fn();
+    renderPanel({ client, onSessionPatch });
+    await advancePoll();
+    onSessionPatch.mockClear();
+
+    const trigger = screen.getByRole('button', { name: /Core signal/u });
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('button', { name: /Helpful bridge/u })).toBeNull();
+    expect(screen.queryByText(/Anchored at context offsets/u)).toBeNull();
+    fireEvent.focus(trigger);
+    expect(screen.queryByText('generic signal')).toBeNull();
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(document.getElementById(trigger.getAttribute('aria-controls')!)?.textContent).toBe(
+      'generic signal',
+    );
+    fireEvent.click(trigger);
+    expect(screen.queryByText('generic signal')).toBeNull();
+    expect(client.rerenderBoard).not.toHaveBeenCalled();
+    expect(client.revealReviewItem).not.toHaveBeenCalled();
+    expect(onSessionPatch).not.toHaveBeenCalled();
   });
 
   it('filters Added help immediately without a request and keeps it hidden across kind changes', async () => {
@@ -1362,14 +1770,15 @@ describe('LearningBored reader result panel', () => {
     const reportButton = screen.getByRole('button', { name: 'Report' });
     expect(document.activeElement).toBe(replacementHeading);
     expect(
-      replacementHeading.compareDocumentPosition(recallHeading) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(
-      recallHeading.compareDocumentPosition(comprehensionHeading) &
+      replacementHeading.compareDocumentPosition(comprehensionHeading) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(
-      comprehensionHeading.compareDocumentPosition(reportButton) & Node.DOCUMENT_POSITION_FOLLOWING,
+      comprehensionHeading.compareDocumentPosition(recallHeading) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      recallHeading.compareDocumentPosition(reportButton) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(reportButton.getAttribute('aria-expanded')).toBe('false');
     expect(reportButton.getAttribute('aria-controls')).toBe('learningbored-report-form');
@@ -1434,6 +1843,284 @@ describe('LearningBored reader result panel', () => {
     });
     expect(screen.getByRole('heading', { name: 'Replacement figure ready' })).toBeTruthy();
     expect(document.activeElement).toBe(replaceButton);
+  });
+
+  async function openReport(board = createBoard(), redraw = board) {
+    vi.useFakeTimers();
+    const client = createClient({
+      getGeneration: vi.fn(async () => ({
+        id: 'generation-1',
+        status: 'completed' as const,
+        boardId: board.id,
+        board,
+      })),
+      rerenderBoard: vi.fn(async () => redraw),
+    });
+    renderPanel({ client });
+    await advancePoll();
+    fireEvent.click(screen.getByRole('button', { name: 'Report' }));
+    return client;
+  }
+
+  const reportTarget = () =>
+    screen.getByRole('combobox', { name: 'Which part of the Board?' }) as HTMLSelectElement;
+
+  function illustratedBoard(id = 'figure-private') {
+    const board = createBoard();
+    const imageUrl = 'data:image/png;base64,AA==';
+    const figure = {
+      ...board.figures[0]!,
+      id,
+      nodeId: 'node-figure-private',
+      imageUrl,
+      projectionSvg: createFigureProjection(id, imageUrl),
+      failed: false,
+    };
+    board.figures = [figure];
+    board.outline.push({
+      ...board.outline[0]!,
+      id: figure.nodeId,
+      kind: 'figure',
+      label: 'Signal diagram',
+      description: figure.description,
+    });
+    return board;
+  }
+
+  const pictureCategory = () => screen.queryByRole('option', { name: 'A picture is misleading' });
+  const choosePicture = () =>
+    fireEvent.change(screen.getByLabelText('What needs attention?'), {
+      target: { value: 'figure_misleading' },
+    });
+  const sendReport = () => screen.getByRole('button', { name: 'Send report' }) as HTMLButtonElement;
+
+  it.each(['structural', 'failure', 'unavailable', 'unmatched'])(
+    'omits misleading-picture feedback when the Board image is %s',
+    async (state) => {
+      vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+      const board = illustratedBoard();
+      if (state === 'structural') {
+        board.figures = [];
+        board.outline.pop();
+      } else if (state === 'failure') board.figures[0]!.failed = true;
+      else if (state === 'unavailable') {
+        board.figures[0]!.imageUrl = null;
+        board.figures[0]!.projectionSvg = null;
+      } else board.figures[0]!.nodeId = 'node-1';
+      const client = await openReport(board);
+      expect(pictureCategory()).toBeNull();
+      expect(sendReport().disabled).toBe(false);
+      fireEvent.click(sendReport());
+      await flushProjectionEffects();
+      expect(client.submitFeedback).toHaveBeenCalledExactlyOnceWith({
+        generationId: 'generation-1',
+        boardId: 'board-1',
+        category: 'factually_wrong',
+      });
+    },
+  );
+
+  it('requires a visible picture and keeps its exact IDs for retry on an older illustrated Board', async () => {
+    vi.stubEnv('NEXT_PUBLIC_LEARNINGBORED_DEPLOYMENT_PROFILE', 'private_beta');
+    const client = await openReport(illustratedBoard());
+    vi.mocked(client.submitFeedback).mockRejectedValueOnce(new Error('synthetic failure'));
+    fireEvent.change(reportTarget(), { target: { value: 'node-1' } });
+    expect(pictureCategory()).toBeTruthy();
+    choosePicture();
+    expect(sendReport().disabled).toBe(true);
+    expect(Array.from(reportTarget().options, (option) => option.value)).toEqual([
+      '',
+      'node-figure-private',
+    ]);
+    expect(screen.queryByRole('option', { name: 'Whole Board' })).toBeNull();
+    fireEvent.submit(document.getElementById('learningbored-report-form')!);
+    expect(client.submitFeedback).not.toHaveBeenCalled();
+    fireEvent.change(reportTarget(), { target: { value: 'node-figure-private' } });
+    fireEvent.click(sendReport());
+    await flushProjectionEffects();
+    expect(screen.getByText('Your feedback could not be sent. Please try again.')).toBeTruthy();
+    fireEvent.click(sendReport());
+    await flushProjectionEffects();
+    const input = {
+      generationId: 'generation-1',
+      boardId: 'board-1',
+      category: 'figure_misleading',
+      nodeId: 'node-figure-private',
+      figureId: 'figure-private',
+    };
+    expect(vi.mocked(client.submitFeedback).mock.calls).toEqual([[input], [input]]);
+  });
+
+  it.each(['figure-private', 'figure-new'])(
+    'does not retarget a picture report when a redraw replaces the image on the same node (%s)',
+    async (figureId) => {
+      const replacement = illustratedBoard(figureId);
+      const imageUrl = 'data:image/png;base64,AQ==';
+      replacement.figures[0]!.imageUrl = imageUrl;
+      replacement.figures[0]!.projectionSvg = createFigureProjection(figureId, imageUrl);
+      replacement.kind = 'concept_map';
+      const client = await openReport(illustratedBoard(), replacement);
+      choosePicture();
+      fireEvent.change(reportTarget(), { target: { value: 'node-figure-private' } });
+      fireEvent.change(screen.getByLabelText('Board shape'), { target: { value: 'concept_map' } });
+      await flushProjectionEffects();
+      expect(reportTarget().value).toBe('');
+      expect(sendReport().disabled).toBe(true);
+      fireEvent.submit(document.getElementById('learningbored-report-form')!);
+      expect(client.submitFeedback).not.toHaveBeenCalled();
+    },
+  );
+
+  it('drops hidden picture targets without turning a pending report into a general correction', async () => {
+    const board = illustratedBoard();
+    board.outline[2]!.provenance = 'scaffold';
+    board.figures[0]!.provenance = 'scaffold';
+    const client = await openReport(board);
+    choosePicture();
+    fireEvent.change(reportTarget(), { target: { value: 'node-figure-private' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Added help' }));
+    expect(pictureCategory()).toBeNull();
+    expect(reportTarget().value).toBe('');
+    expect(sendReport().disabled).toBe(true);
+    fireEvent.submit(document.getElementById('learningbored-report-form')!);
+    expect(client.submitFeedback).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['node-1', 'From your passage', 'Core signal', 'factually_wrong'],
+    ['node-2', 'Added help', 'Helpful bridge', 'scaffold_wrong'],
+  ])(
+    'reports %s by ID without copying claim text or provenance',
+    async (nodeId, marker, label, category) => {
+      const client = await openReport();
+      const target = reportTarget();
+      expect(target.value).toBe('');
+      fireEvent.change(target, { target: { value: nodeId } });
+      expect(target.selectedOptions[0]?.textContent).toContain(marker);
+      expect(target.selectedOptions[0]?.textContent).toContain(label);
+      const description = createBoard().outline.find((item) => item.id === nodeId)!.description;
+      expect(
+        document.getElementById(target.getAttribute('aria-describedby')!)?.textContent,
+      ).toContain(description);
+      fireEvent.change(screen.getByLabelText('What needs attention?'), {
+        target: { value: category },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Send report' }));
+      await flushProjectionEffects();
+      expect(client.submitFeedback).toHaveBeenCalledExactlyOnceWith({
+        generationId: 'generation-1',
+        boardId: 'board-1',
+        nodeId,
+        category,
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Report' }));
+      expect(reportTarget().value).toBe('');
+    },
+  );
+
+  it('keeps a hidden Added help correction on hold until a visible target is chosen', async () => {
+    const client = await openReport();
+    fireEvent.change(reportTarget(), { target: { value: 'node-2' } });
+    fireEvent.change(screen.getByLabelText('What needs attention?'), {
+      target: { value: 'scaffold_wrong' },
+    });
+    fireEvent.change(screen.getByLabelText('Details (optional)'), {
+      target: { value: 'A confusing explanation' },
+    });
+    const toggle = screen.getByRole('checkbox', { name: 'Added help' });
+    fireEvent.click(toggle);
+    expect(sendReport().disabled).toBe(true);
+    fireEvent.change(reportTarget(), { target: { value: '' } });
+    expect(sendReport().disabled).toBe(true);
+    fireEvent.submit(document.getElementById('learningbored-report-form')!);
+    expect(client.submitFeedback).not.toHaveBeenCalled();
+    fireEvent.click(toggle);
+    expect(sendReport().disabled).toBe(true);
+    fireEvent.change(reportTarget(), { target: { value: 'node-2' } });
+    fireEvent.click(sendReport());
+    await flushProjectionEffects();
+    expect(client.submitFeedback).toHaveBeenCalledExactlyOnceWith({
+      generationId: 'generation-1',
+      boardId: 'board-1',
+      nodeId: 'node-2',
+      category: 'scaffold_wrong',
+      comment: 'A confusing explanation',
+    });
+  });
+
+  it('excludes hidden help and synthetic outline entries, retaining general feedback and explicit comments', async () => {
+    const board = createBoard();
+    board.outline.push(
+      { ...board.outline[0]!, id: 'node-3', kind: 'figure', label: 'Signal diagram' },
+      { ...board.outline[0]!, id: 'group:1', kind: 'group' },
+      { ...board.outline[0]!, id: 'relationship:1', kind: 'relationship' },
+    );
+    const client = await openReport(board);
+    fireEvent.change(reportTarget(), { target: { value: 'node-2' } });
+    const toggle = screen.getByRole('checkbox', { name: 'Added help' });
+    fireEvent.click(toggle);
+    expect(Array.from(reportTarget().options, (option) => option.value)).toEqual([
+      '',
+      'whole-board',
+      'node-1',
+      'node-3',
+    ]);
+    expect(reportTarget().value).toBe('');
+    fireEvent.click(toggle);
+    expect(reportTarget().value).toBe('');
+    expect(sendReport().disabled).toBe(true);
+    fireEvent.change(reportTarget(), { target: { value: 'whole-board' } });
+    fireEvent.change(screen.getByLabelText('Details (optional)'), {
+      target: { value: '  My own note  ' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Send report' }));
+    await flushProjectionEffects();
+    expect(client.submitFeedback).toHaveBeenCalledExactlyOnceWith({
+      generationId: 'generation-1',
+      boardId: 'board-1',
+      category: 'factually_wrong',
+      comment: 'My own note',
+    });
+  });
+
+  it('does not carry a selection or private details across Boards with reused node IDs', async () => {
+    const replacement = createBoard({
+      id: 'board-2',
+      kind: 'concept_map',
+      title: 'Replacement Board',
+    });
+    const client = await openReport(createBoard(), replacement);
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    vi.mocked(client.submitFeedback).mockReturnValueOnce(pending);
+    fireEvent.change(reportTarget(), { target: { value: 'node-1' } });
+    fireEvent.change(screen.getByLabelText('Details (optional)'), {
+      target: { value: 'Earlier Board only' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Send report' }));
+    expect(client.submitFeedback).toHaveBeenCalledExactlyOnceWith({
+      generationId: 'generation-1',
+      boardId: 'board-1',
+      nodeId: 'node-1',
+      category: 'factually_wrong',
+      comment: 'Earlier Board only',
+    });
+    fireEvent.change(screen.getByLabelText('Board shape'), { target: { value: 'concept_map' } });
+    await flushProjectionEffects();
+    expect(screen.getByRole('heading', { name: replacement.title })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Report' }).getAttribute('aria-expanded')).toBe(
+      'false',
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Report' }));
+    await act(async () => {
+      finish();
+      await pending;
+    });
+    expect(screen.queryByText('Thanks — your feedback was recorded.')).toBeNull();
+    expect(reportTarget().value).toBe('');
+    expect((screen.getByLabelText('Details (optional)') as HTMLTextAreaElement).value).toBe('');
   });
 
   it('keeps feedback single-flight while a theme projection commits', async () => {
@@ -2204,7 +2891,8 @@ describe('LearningBored reader result panel', () => {
       await Promise.resolve();
     });
     expect(failedClient.cancelGeneration).toHaveBeenCalledWith('generation-1');
-    expect(screen.getByText(/Nothing was saved/)).toBeTruthy();
+    expect(screen.queryByText(/Nothing was saved/)).toBeNull();
+    expect(screen.getByText(/Your Chalk was refunded.*passage.*context.*retry/i)).toBeTruthy();
 
     cleanup();
     const board = createBoard();
@@ -2242,7 +2930,36 @@ describe('LearningBored reader result panel', () => {
       { signal: expect.any(AbortSignal) },
     );
     expect(screen.getByText(/Try a different Board kind/u)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Change Board shape' }));
+    expect(document.activeElement).toBe(screen.getByLabelText('Board shape'));
+    expect(completedClient.rerenderBoard).not.toHaveBeenCalled();
+    expect(completedClient.createGeneration).not.toHaveBeenCalled();
   });
+
+  it.each(['failed', 'cancelled'] as const)(
+    'explains a %s generation blocked by a daily limit even without reset details',
+    async (status) => {
+      vi.useFakeTimers();
+      const retryGeneration = vi
+        .fn<LearningBoredClient['retryGeneration']>()
+        .mockRejectedValue({ status: 429, code: 'daily_chalk_limit_reached' });
+      renderPanel({
+        client: createClient({
+          retryGeneration,
+          getGeneration: vi.fn(async () => ({ id: 'generation-1', status })),
+        }),
+      });
+      await advancePoll();
+      fireEvent.click(
+        screen.getByRole('button', { name: status === 'failed' ? 'Try again' : 'Start again' }),
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.getByText(/daily Chalk limit.*UTC/i)).toBeTruthy();
+      expect(retryGeneration).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each(['failed', 'cancelled'] as const)(
     'announces a %s generation retry request failure with recovery guidance',
@@ -2272,7 +2989,7 @@ describe('LearningBored reader result panel', () => {
 
       expect(retryGeneration).toHaveBeenCalledWith('generation-1');
       expect(
-        screen.getByText('The retry could not be started. Check your connection and try again.'),
+        screen.getByText(/could not confirm the retry.*may still finish and use 1 Chalk/i),
       ).toBeTruthy();
     },
   );

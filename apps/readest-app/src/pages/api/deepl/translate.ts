@@ -9,6 +9,10 @@ import {
 } from '@/utils/access';
 import { ErrorCodes } from '@/services/translators';
 import { UsageStatsManager } from '@/utils/usage';
+import {
+  getLearningBoredPrivateBetaPolicy,
+  LEARNINGBORED_PRIVATE_BETA_DISABLED_MESSAGE,
+} from '@/integrations/learningbored/private-beta-policy';
 
 const DEFAULT_DEEPL_FREE_API = 'https://api-free.deepl.com/v2/translate';
 const DEFAULT_DEEPL_PRO_API = 'https://api.deepl.com/v2/translate';
@@ -77,6 +81,9 @@ const updateDailyUsage = async (
 };
 
 const handler = async (req: NextApiRequest, res: NextApiResponse) => {
+  if (!getLearningBoredPrivateBetaPolicy().allowExternalLookups) {
+    return res.status(403).json({ error: LEARNINGBORED_PRIVATE_BETA_DISABLED_MESSAGE });
+  }
   await runMiddleware(req, res, corsAllMethods);
 
   if (req.method !== 'POST') {

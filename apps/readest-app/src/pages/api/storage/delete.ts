@@ -4,7 +4,10 @@ import { createSupabaseAdminClient } from '@/utils/supabase';
 import { validateUserAndToken } from '@/utils/access';
 import { deleteObject } from '@/utils/object';
 import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
-import { deletePrivateReaderFile } from '@/integrations/learningbored/file-deletion';
+import {
+  deletePrivateReaderBookFiles,
+  deletePrivateReaderFile,
+} from '@/integrations/learningbored/file-deletion';
 import { ReaderUploadError } from '@/integrations/learningbored/upload-session-server';
 import {
   readerStorageObjectKey,
@@ -24,19 +27,23 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       return res.status(403).json({ error: 'Not authenticated' });
     }
 
-    const { fileKey } = req.query;
-
+    const privateReader = getLearningBoredPrivateBetaPolicy().active;
+    const { bookFileKey, fileKey: singleFileKey } = req.query;
+    if (bookFileKey !== undefined && (!privateReader || singleFileKey !== undefined)) {
+      return res.status(400).json({ error: 'Invalid deletion scope' });
+    }
+    const fileKey = bookFileKey ?? singleFileKey;
     if (!fileKey || typeof fileKey !== 'string') {
       return res.status(400).json({ error: 'Missing or invalid fileKey' });
     }
 
-    if (getLearningBoredPrivateBetaPolicy().active) {
-      const complete = await deletePrivateReaderFile(user.id, fileKey);
+    if (privateReader) {
+      const remove =
+        bookFileKey !== undefined ? deletePrivateReaderBookFiles : deletePrivateReaderFile;
+      const complete = await remove(user.id, fileKey, token);
       return res.status(complete ? 200 : 202).json({
         state: complete ? 'deleted' : 'cleanup_pending',
-        message: complete
-          ? 'File deleted successfully'
-          : 'File hidden; storage cleanup is pending.',
+        message: complete ? 'File deleted successfully' : 'Storage cleanup is pending.',
       });
     }
 
@@ -74,7 +81,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   } catch (error) {
     if (error instanceof ReaderUploadError)
       return res.status(error.status).json({ error: error.message });
-    console.error(error);
+    console.error('Reader file deletion failed.');
     return res.status(500).json({ error: 'Something went wrong' });
   }
 }

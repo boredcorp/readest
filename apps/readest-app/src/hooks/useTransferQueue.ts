@@ -1,5 +1,6 @@
 import { useEffect, useCallback, useMemo } from 'react';
 import { useEnv } from '@/context/EnvContext';
+import { useAuth } from '@/context/AuthContext';
 import { useTranslation } from './useTranslation';
 import { useLibraryStore } from '@/store/libraryStore';
 import { useTransferStore, TransferType } from '@/store/transferStore';
@@ -8,6 +9,7 @@ import { Book } from '@/types/book';
 
 export function useTransferQueue(libraryLoaded = true, delayInit = 0) {
   const { envConfig, appService } = useEnv();
+  const { user } = useAuth();
   const _ = useTranslation();
 
   const transfers = useTransferStore((state) => state.transfers);
@@ -18,11 +20,12 @@ export function useTransferQueue(libraryLoaded = true, delayInit = 0) {
     const initManager = async () => {
       if (appService && envConfig) {
         const getLibrary = () => useLibraryStore.getState().library;
-        const updateBookFn = async (book: Book) => {
-          await useLibraryStore.getState().updateBook(envConfig, book);
-        };
-        const translationFn = _;
-        await transferManager.initialize(appService, getLibrary, updateBookFn, translationFn);
+        await transferManager.initialize(
+          appService,
+          getLibrary,
+          (book, resolve) => useLibraryStore.getState().updateBook(envConfig, book, resolve),
+          _,
+        );
       }
     };
 
@@ -34,17 +37,26 @@ export function useTransferQueue(libraryLoaded = true, delayInit = 0) {
     }
   }, [appService, envConfig, libraryLoaded, delayInit, _]);
 
-  const queueUpload = useCallback((book: Book, priority?: number) => {
-    return transferManager.queueUpload(book, priority);
-  }, []);
+  const queueUpload = useCallback(
+    (book: Book, priority?: number) => {
+      return transferManager.queueUpload(book, priority, user?.id);
+    },
+    [user],
+  );
 
-  const queueDownload = useCallback((book: Book, priority?: number) => {
-    return transferManager.queueDownload(book, priority);
-  }, []);
+  const queueDownload = useCallback(
+    (book: Book, priority?: number) => {
+      return transferManager.queueDownload(book, priority, user?.id);
+    },
+    [user],
+  );
 
-  const queueBatchUploads = useCallback((books: Book[], priority?: number) => {
-    return transferManager.queueBatchUploads(books, priority);
-  }, []);
+  const queueBatchUploads = useCallback(
+    (books: Book[], priority?: number) => {
+      return transferManager.queueBatchUploads(books, priority, user?.id);
+    },
+    [user],
+  );
 
   const cancelTransfer = useCallback((transferId: string) => {
     transferManager.cancelTransfer(transferId);
@@ -85,7 +97,8 @@ export function useTransferQueue(libraryLoaded = true, delayInit = 0) {
   const stats = useMemo(() => {
     const transferList = Object.values(transfers);
     return {
-      pending: transferList.filter((t) => t.status === 'pending').length,
+      pending: transferList.filter((t) => t.status === 'pending' || t.status === 'cleanup_pending')
+        .length,
       active: transferList.filter((t) => t.status === 'in_progress').length,
       completed: transferList.filter((t) => t.status === 'completed').length,
       failed: transferList.filter((t) => t.status === 'failed' || t.status === 'cancelled').length,
@@ -94,7 +107,9 @@ export function useTransferQueue(libraryLoaded = true, delayInit = 0) {
   }, [transfers]);
 
   const pendingTransfers = useMemo(() => {
-    return Object.values(transfers).filter((t) => t.status === 'pending');
+    return Object.values(transfers).filter(
+      (t) => t.status === 'pending' || t.status === 'cleanup_pending',
+    );
   }, [transfers]);
 
   const activeTransfers = useMemo(() => {

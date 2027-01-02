@@ -1,6 +1,6 @@
 'use client';
 
-import { BookOpenText } from 'lucide-react';
+import { BookOpenText, ChevronDown } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import type { LearningBoredCapturedPassage } from '../types';
@@ -42,9 +42,7 @@ export default function LearningBoredWorkSurfaceShell({
   translate = formatLearningBoredCopy,
   footer,
 }: LearningBoredWorkSurfaceShellProps) {
-  const contextAfterOffset = passage
-    ? passage.contextOffset + passage.selectedText.length
-    : undefined;
+  const location = [passage?.chapter, passage?.location.pageLabel].filter(Boolean).join(' · ');
 
   return (
     <aside
@@ -72,28 +70,26 @@ export default function LearningBoredWorkSurfaceShell({
         ) : null}
       </header>
 
-      <div
-        aria-label={translate('AI-generated content notice')}
-        className={styles['notice']}
-        role='note'
-      >
-        <strong>{translate('AI-generated study aid.')}</strong>{' '}
-        {translate('Check important details against the source.')}
-      </div>
-
       <div className={styles['body']}>
+        <div
+          aria-label={translate('AI-generated content notice')}
+          className={styles['notice']}
+          role='note'
+        >
+          <strong>{translate('AI-generated study aid.')}</strong>{' '}
+          {translate('Check important details against the source.')}
+        </div>
+
         {passage ? (
           <section className={styles['passageSection']}>
             <details open={passageOpen}>
               <summary className={styles['passageSummary']}>
                 <BookOpenText aria-hidden='true' />
                 {translate('Captured passage')}
+                <ChevronDown aria-hidden='true' />
               </summary>
               <blockquote className={styles['passage']}>{passage.selectedText}</blockquote>
-              <p className={styles['passageMeta']}>
-                {translate('Anchored at context offsets')} {passage.contextOffset}–
-                {contextAfterOffset}
-              </p>
+              {location ? <p className={styles['passageMeta']}>{location}</p> : null}
             </details>
           </section>
         ) : null}

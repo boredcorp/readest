@@ -566,6 +566,77 @@ describe('TransferManager', () => {
       expect(infoToasts).toHaveLength(0);
     });
 
+    test('a deleted upload stops until a new explicit request', async () => {
+      const book = makeBook({ hash: 'h1', title: 'Removed copy' });
+      const appService = makeAppService();
+      const { DeletedReaderUpload } =
+        await import('@/integrations/learningbored/upload-session-client');
+      (appService['uploadBook'] as Mock).mockRejectedValue(new DeletedReaderUpload());
+      await transferManager.initialize(appService as never, () => [book], vi.fn(), translationFn);
+      const id = transferManager.queueUpload(book)!;
+      await vi.advanceTimersByTimeAsync(500);
+      expect(useTransferStore.getState().transfers[id]).toMatchObject({
+        status: 'failed',
+        retryCount: 0,
+      });
+      expect(appService['uploadBook']).toHaveBeenCalledTimes(1);
+    });
+
+    test('enforces every retry deadline across new work, pause and automatic queue passes', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: false });
+      const book = makeBook();
+      const other = makeBook({ hash: 'unrelated' });
+      const appService = makeAppService();
+      (appService['uploadBook'] as Mock).mockRejectedValue(new Error('Network fail'));
+      await transferManager.initialize(
+        appService as never,
+        () => [book, other],
+        vi.fn(),
+        translationFn,
+      );
+      const id = transferManager.queueUpload(book)!;
+      await vi.advanceTimersByTimeAsync(0);
+      transferManager.queueDownload(other);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(appService['downloadBook']).toHaveBeenCalledOnce();
+      for (const [retry, delay] of [2000, 4000, 8000].entries()) {
+        transferManager.pauseQueue();
+        transferManager.resumeQueue();
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(appService['uploadBook']).toHaveBeenCalledTimes(retry + 1);
+        expect(useTransferStore.getState().transfers[id]).toMatchObject({
+          status: 'pending',
+          retryCount: retry + 1,
+        });
+        await vi.advanceTimersByTimeAsync(1);
+        expect(appService['uploadBook']).toHaveBeenCalledTimes(retry + 2);
+      }
+      expect(useTransferStore.getState().transfers[id]?.status).toBe('failed');
+    });
+
+    test('wakes a restored retry on its deadline without other queue activity', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: false });
+      const item = makeTransferItem({ retryCount: 1 });
+      localStorage.setItem(
+        'readest_transfer_queue',
+        JSON.stringify({
+          transfers: { [item.id]: { ...item, retryAt: Date.now() + 1200 } },
+          isQueuePaused: false,
+        }),
+      );
+      const appService = makeAppService();
+      await transferManager.initialize(
+        appService as never,
+        () => [makeBook()],
+        vi.fn(),
+        translationFn,
+      );
+      await vi.advanceTimersByTimeAsync(1199);
+      expect(appService['uploadBook']).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(appService['uploadBook']).toHaveBeenCalledOnce();
+    });
+
     test('failed transfer with retries schedules retry', async () => {
       const book = makeBook({ hash: 'h1', title: 'Retry Book' });
       const appService = makeAppService();
@@ -607,6 +678,7 @@ describe('TransferManager', () => {
     });
 
     test('book not found in library dispatches error', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: false });
       const book = makeBook({ hash: 'not-in-lib', title: 'Missing' });
       const appService = makeAppService();
 
@@ -618,7 +690,9 @@ describe('TransferManager', () => {
       );
 
       transferManager.queueUpload(book);
-      await vi.advanceTimersByTimeAsync(10000);
+      await vi.advanceTimersByTimeAsync(13999);
+      expect(eventDispatcher.dispatch).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
 
       // After all retries exhausted, error toast should be dispatched
       expect(eventDispatcher.dispatch).toHaveBeenCalledWith(

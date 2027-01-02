@@ -62,6 +62,8 @@ export interface ImportBookOptions {
   transient?: boolean;
   /** Pre-built lookup index for O(1) dedup during batch imports. */
   lookupIndex?: BookLookupIndex;
+  /** Apply the destination group before publishing the imported book. */
+  group?: Pick<Book, 'groupId' | 'groupName'>;
 }
 
 export interface Book {
@@ -69,7 +71,7 @@ export interface Book {
   url?: string;
   // if Book is a transient local book we can load the book content via filePath
   filePath?: string;
-  // Partial md5 hash of the book file, used as the unique identifier
+  // 32 hex characters. New private imports use the first 128 bits of the full file's SHA-256.
   hash: string;
   // Metadata md5 hash, used to aggregate different versions of the same book
   metaHash?: string;
@@ -413,6 +415,7 @@ export interface BookConfig {
   lastSyncedAtNotes?: number;
   lastPushedAtConfig?: number;
   lastPushedAtNotes?: number;
+  privateNoteReceipts?: Record<string, string>;
   foliateImportedAt?: number;
 
   // Per-book switch for hardcover exports in reader menu.

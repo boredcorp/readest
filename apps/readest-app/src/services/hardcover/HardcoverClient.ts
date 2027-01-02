@@ -2,6 +2,7 @@ import { Book, BookConfig, BookNote } from '@/types/book';
 import { getContentMd5 } from '@/utils/misc';
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
 import { isTauriAppPlatform } from '@/services/environment';
+import { requireExternalSync } from '@/integrations/learningbored/private-beta-policy';
 import { HardcoverSyncMapStore } from './HardcoverSyncMapStore';
 import {
   QUERY_GET_USER_ID,
@@ -127,6 +128,7 @@ export class HardcoverClient {
     backoffMs = 2000,
   ): Promise<TData> {
     await this.throttleRequest();
+    requireExternalSync();
 
     const fetchFn = isTauriAppPlatform() ? tauriFetch : window.fetch;
     const res = await fetchFn(this.endpoint, {

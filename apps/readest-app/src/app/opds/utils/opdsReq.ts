@@ -7,6 +7,7 @@ import {
 } from '@/services/environment';
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
 import { READEST_OPDS_USER_AGENT } from '@/services/constants';
+import { requireExternalSync } from '@/integrations/learningbored/private-beta-policy';
 import {
   OPDSCustomHeaders,
   normalizeOPDSCustomHeaders,
@@ -68,6 +69,7 @@ export const getProxiedURL = (
   stream = false,
   customHeaders: OPDSCustomHeaders = {},
 ): string => {
+  requireExternalSync();
   if (url.startsWith('http')) {
     const { url: cleanUrl } = extractCredentialsFromURL(url);
     const params = new URLSearchParams();
@@ -207,6 +209,7 @@ export const probeAuth = async (
   useProxy = false,
   customHeaders: OPDSCustomHeaders = {},
 ): Promise<string | null> => {
+  requireExternalSync();
   const {
     url: cleanUrl,
     username: urlUsername,
@@ -321,6 +324,7 @@ export const fetchWithAuth = async (
   options: RequestInit = {},
   customHeaders: OPDSCustomHeaders = {},
 ): Promise<Response> => {
+  requireExternalSync();
   const {
     url: cleanUrl,
     username: urlUsername,

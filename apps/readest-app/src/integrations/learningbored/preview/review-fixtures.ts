@@ -28,8 +28,8 @@ export const LEARNINGBORED_PREVIEW_REVIEW_ITEM: LearningBoredDueReviewItem = {
     conceptIds: ['preview-concept-settling'],
     options: [
       { id: 'option-1', text: 'Denser particles settle downward.' },
-      { id: 'option-2', text: 'The upper outlet moves below the chamber.' },
-      { id: 'option-3', text: 'The source passage becomes a public link.' },
+      { id: 'option-2', text: 'Denser particles rise to the outlet.' },
+      { id: 'option-3', text: 'Clarified water leaves through the bottom.' },
     ],
   },
   reviewState: {
@@ -56,7 +56,8 @@ export const LEARNINGBORED_PREVIEW_REVIEW_ITEM: LearningBoredDueReviewItem = {
 export const LEARNINGBORED_PREVIEW_REVIEW_SECOND_ITEM: LearningBoredDueReviewItem = {
   ...LEARNINGBORED_PREVIEW_REVIEW_ITEM,
   recallItem: {
-    ...LEARNINGBORED_PREVIEW_REVIEW_ITEM.recallItem,
+    documentId: LEARNINGBORED_PREVIEW_REVIEW_ITEM.recallItem.documentId,
+    kind: 'short_answer',
     id: 'preview-recall-outlet-position',
     stem: 'Where does clarified water leave the fictional chamber?',
     conceptIds: ['preview-concept-outlet'],
@@ -76,16 +77,15 @@ export const LEARNINGBORED_PREVIEW_REVIEW_ANSWER: LearningBoredReviewAnswer = {
     },
     {
       id: 'option-2',
-      text: 'The upper outlet moves below the chamber.',
+      text: 'Denser particles rise to the outlet.',
       isCorrect: false,
-      rationale: 'The passage places the outlet above the settling region.',
+      rationale: 'The passage says that denser particles sink as the flow slows.',
     },
     {
       id: 'option-3',
-      text: 'The source passage becomes a public link.',
+      text: 'Clarified water leaves through the bottom.',
       isCorrect: false,
-      rationale:
-        'The fictional source remains private and this choice is unrelated to the passage.',
+      rationale: 'Clarified water leaves through the upper outlet, above the settling particles.',
     },
   ],
   anchor: {
@@ -101,6 +101,28 @@ export const LEARNINGBORED_PREVIEW_REVIEW_ANSWER: LearningBoredReviewAnswer = {
     selectedText: LEARNINGBORED_PREVIEW_PASSAGE_TEXT,
   },
 };
+
+function previewAnswer(recallItemId: string): LearningBoredReviewAnswer {
+  if (recallItemId === LEARNINGBORED_PREVIEW_REVIEW_ITEM.recallItem.id) {
+    return LEARNINGBORED_PREVIEW_REVIEW_ANSWER;
+  }
+  if (recallItemId !== LEARNINGBORED_PREVIEW_REVIEW_SECOND_ITEM.recallItem.id) {
+    throw new Error('Unknown preview recall item.');
+  }
+
+  const sourceStart = LEARNINGBORED_PREVIEW_PASSAGE_TEXT.indexOf('clarified water leaves');
+  return {
+    answer: 'Through an upper outlet.',
+    explanation: 'As the denser particles sink, the clarified water flows out above them.',
+    optionRationales: [],
+    rubric: ['Identify the outlet and its position near the top of the chamber.'],
+    anchor: {
+      ...LEARNINGBORED_PREVIEW_REVIEW_ANSWER.anchor,
+      sourceSpan: { sourceStart, sourceEnd: LEARNINGBORED_PREVIEW_PASSAGE_TEXT.length },
+      sourceText: LEARNINGBORED_PREVIEW_PASSAGE_TEXT.slice(sourceStart),
+    },
+  };
+}
 
 export const LEARNINGBORED_PREVIEW_REVIEW_QUEUE: LearningBoredReviewNextResult = {
   items: [LEARNINGBORED_PREVIEW_REVIEW_ITEM, LEARNINGBORED_PREVIEW_REVIEW_SECOND_ITEM],
@@ -160,7 +182,7 @@ const reviewRevealedScreen = {
 export function createLearningBoredReviewPreviewViewState(
   stateId: Extract<LearningBoredPreviewStateId, `review-${string}`>,
 ): LearningBoredReviewViewState {
-  const base = { subtitle: 'From this Board' } as const;
+  const base = { subtitle: 'From this book' } as const;
 
   switch (stateId) {
     case 'review-selected-choice':
@@ -313,7 +335,7 @@ function gradeResult(
     clientRequestId: input.clientRequestId,
     recallItemId: input.recallItemId,
     grade: input.grade,
-    answer: LEARNINGBORED_PREVIEW_REVIEW_ANSWER,
+    answer: previewAnswer(input.recallItemId),
     reviewState: {
       state: 'review',
       stability: 8.4,
@@ -321,9 +343,7 @@ function gradeResult(
       reps: LEARNINGBORED_PREVIEW_REVIEW_ITEM.reviewState.reps + 1,
       lapses: LEARNINGBORED_PREVIEW_REVIEW_ITEM.reviewState.lapses,
       lastReviewedAt: reviewedAt,
-      dueAt: '2026-08-14T08:30:00.000Z',
-      intervalSeconds: 172_800,
-      intervalDays: 2,
+      ...LEARNINGBORED_PREVIEW_REVIEW_ITEM.intervalPreviews[input.grade],
     },
     schedulerVersion: 'preview-fsrs-1.0.0',
   };
@@ -360,7 +380,7 @@ export function createLearningBoredReviewPreviewClient(
     },
     revealReviewItem: async (recallItemId: string) => {
       if (mode === 'reveal-pending') return pendingFixtureResult();
-      return { recallItemId, answer: LEARNINGBORED_PREVIEW_REVIEW_ANSWER };
+      return { recallItemId, answer: previewAnswer(recallItemId) };
     },
     submitReviewGrade: async (input: LearningBoredSubmitReviewGradeInput) => {
       if (mode === 'grade-pending') return pendingFixtureResult();

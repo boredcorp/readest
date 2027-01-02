@@ -103,7 +103,7 @@ const reachableControlSelector =
 const expandedPassageActionLabels = {
   trigger: 'Aktionen für den vollständig erfassten und ausführlich beschriebenen Textabschnitt',
   menuItem:
-    'Den vollständig erfassten und ausführlich beschriebenen Textabschnitt dauerhaft leeren',
+    'Den vollständig erfassten und ausführlich beschriebenen Textabschnitt aus dieser Ansicht entfernen',
   confirmation:
     'Diesen vollständig erfassten und ausführlich beschriebenen Textabschnitt wirklich leeren?',
   cancel: 'Vorgang abbrechen und zum sicheren Ausgangspunkt zurückkehren',
@@ -555,9 +555,12 @@ test.describe('Reader LearningBored deterministic matrix', () => {
     expect(renderedStateButtons).toEqual(previewStates.map((state) => `Show ${state.label}`));
 
     const skip = page.getByRole('button', { name: 'Skip to state preview' });
+    await expect(skip).not.toBeInViewport();
     await skip.focus();
+    await expect(skip).toBeInViewport();
     await skip.press('Enter');
     await expect(page.locator('#preview-state-plane')).toBeFocused();
+    await expect(skip).not.toBeInViewport();
 
     await selectTheme(page, 'eink');
     await expect(
@@ -723,6 +726,14 @@ test.describe('Reader LearningBored deterministic matrix', () => {
 
       const panRegion = page.getByRole('region', { name: 'Board visual — scroll to explore' });
       await expect(panRegion).toHaveAttribute('tabindex', '0');
+      const shape = page.getByRole('combobox', { name: 'Board shape' });
+      await shape.selectOption('process_flow');
+      await expect(panRegion.locator('svg')).toHaveAttribute('width', '360');
+      expect(await panRegion.evaluate((pan) => pan.scrollWidth <= pan.clientWidth)).toBe(true);
+
+      // Wide graphs must remain pannable without forcing the book or the page to scroll.
+      await shape.selectOption('system_architecture');
+      await expect(panRegion.locator('svg')).toHaveAttribute('width', '920');
       await panRegion.focus();
       await page.keyboard.press('Shift+Tab');
       await page.keyboard.press('Tab');
@@ -795,6 +806,7 @@ test.describe('Reader LearningBored deterministic matrix', () => {
       639,
     );
     await expect(page.getByText('Your Chalk was refunded.', { exact: false })).toBeVisible();
+    await expect(page.getByText(/passage and nearby context are saved for retry/)).toBeVisible();
     await page.getByRole('button', { name: 'Start again' }).click();
 
     await selectResponsiveState(page, 'Failed and refunded', 'generation-failed-refunded');
@@ -807,7 +819,9 @@ test.describe('Reader LearningBored deterministic matrix', () => {
       page.getByText('This Board could not be completed', { exact: false }),
     ).toBeVisible();
     await expect(
-      page.getByText('The retry could not be started. Check your connection and try again.'),
+      page.getByText(
+        'We could not confirm the retry. Your Board may still finish and use 1 Chalk. Check your connection and try again.',
+      ),
     ).toBeVisible();
     await expect(
       page.getByText('Announced the deterministic retry request failure.'),
@@ -1879,7 +1893,15 @@ test.describe('Reader LearningBored deterministic matrix', () => {
       await expectProductPlaneWidth(page, screenshotCase.width);
       await page.evaluate(async () => {
         await document.fonts.ready;
+        // Selecting a fixture scrolls the rail. Start tall captures at the top so
+        // fixed preview controls above the viewport cannot overlap the product.
+        window.scrollTo({ top: 0, behavior: 'instant' });
       });
+      await expect(
+        page.getByRole('button', { name: 'Skip to state preview' }),
+      ).not.toBeInViewport();
+      await expectNoHorizontalOverflow(page, screenshotCase.width, screenshotCase.stateId);
+      await expectRenderedContent(page, screenshotCase.stateId);
 
       const statePlane = page.locator('#preview-state-plane');
       await expect(statePlane).toHaveScreenshot(

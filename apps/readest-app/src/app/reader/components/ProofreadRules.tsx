@@ -8,6 +8,7 @@ import { useReaderStore } from '@/store/readerStore';
 import { useSidebarStore } from '@/store/sidebarStore';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useProofreadStore } from '@/store/proofreadStore';
+import { libraryRules } from '@/integrations/learningbored/reader-preferences';
 import { ProofreadRule, ProofreadScope } from '@/types/book';
 import { eventDispatcher } from '@/utils/event';
 import Dialog from '@/components/Dialog';
@@ -161,7 +162,7 @@ const useReplacementRules = (bookKey: string | null) => {
 
   const singleRules = bookRuleSource.filter((r: ProofreadRule) => r.scope === 'selection');
   const bookScopedRules = bookRuleSource.filter((r: ProofreadRule) => r.scope === 'book');
-  const globalRules = settings?.globalViewSettings?.proofreadRules || [];
+  const globalRules = libraryRules(settings?.globalViewSettings?.proofreadRules);
 
   // Merge book-scoped and global rules
   const globalRuleIds = new Set(globalRules.map((gr: ProofreadRule) => gr.id));

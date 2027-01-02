@@ -9,6 +9,7 @@ import { TbSunMoon } from 'react-icons/tb';
 import { MdRefresh } from 'react-icons/md';
 import { IconType } from 'react-icons';
 import { stubTranslation as _ } from '@/utils/misc';
+import { getLearningBoredPrivateBetaPolicy } from '@/integrations/learningbored/private-beta-policy';
 
 export type CommandCategory = 'settings' | 'actions' | 'navigation';
 
@@ -702,11 +703,13 @@ export const buildCommandRegistry = (options: CommandRegistryOptions): CommandIt
 
   // add language panel items
   for (const def of languagePanelItems) {
+    if (def.section === 'Translation' && !getLearningBoredPrivateBetaPolicy().allowExternalLookups)
+      continue;
     items.push(createSettingsItem(def, 'Language'));
   }
 
   // add ai panel items (only in dev, as of now atleast)
-  if (process.env.NODE_ENV !== 'production') {
+  if (process.env.NODE_ENV !== 'production' && !getLearningBoredPrivateBetaPolicy().active) {
     for (const def of aiPanelItems) {
       items.push(createSettingsItem(def, 'AI'));
     }

@@ -1,6 +1,7 @@
 import * as CFI from 'foliate-js/epubcfi.js';
 import type { Transformer } from './types';
 import { ProofreadRule } from '@/types/book';
+import { bookRules, libraryRules } from '@/integrations/learningbored/reader-preferences';
 import { useSettingsStore } from '@/store/settingsStore';
 
 interface NormalizedPattern {
@@ -212,10 +213,10 @@ export const proofreadTransformer: Transformer = {
         onlyForTTS?: boolean;
       }) || {};
     const globalRules = useSettingsStore.getState().settings?.globalViewSettings?.proofreadRules;
-    const bookRules = ctx.viewSettings.proofreadRules;
-    const merged = [...(globalRules ?? []), ...(bookRules ?? [])].sort(
-      (a, b) => (a.order ?? 0) - (b.order ?? 0),
-    );
+    const merged = [
+      ...libraryRules(globalRules),
+      ...bookRules(ctx.viewSettings.proofreadRules),
+    ].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
     if (!merged.length) return ctx.content;
 
     const processed = merged

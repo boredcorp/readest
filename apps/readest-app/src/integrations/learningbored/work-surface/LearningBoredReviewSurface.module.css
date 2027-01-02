@@ -7,7 +7,7 @@
   --lb-review-text-xs: 0.75rem;
   --lb-review-text-sm: 0.875rem;
   --lb-review-text-md: 1rem;
-  --lb-review-text-lg: 1.25rem;
+  --lb-review-text-lg: var(--lb-study-title);
   --lb-review-text-xl: 1.75rem;
   --lb-review-leading-tight: 1.25;
   --lb-review-leading-body: 1.6;
@@ -25,6 +25,7 @@
   flex: none;
   flex-direction: column;
   overflow: hidden;
+  overflow-wrap: anywhere;
   border-top: var(--lb-seam) solid var(--lb-color-seam-strong);
   background: var(--lb-color-plane);
   color: var(--lb-color-ink);
@@ -121,7 +122,7 @@
 }
 
 .notice {
-  padding: var(--lb-space-3) var(--lb-space-4);
+  padding: var(--lb-space-2) var(--lb-space-4);
   border-bottom: var(--lb-seam) solid var(--lb-color-seam);
   background: var(--lb-color-plane-recessed);
   color: var(--lb-color-ink-muted);
@@ -243,38 +244,29 @@
 }
 
 .metrics {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--lb-space-2) var(--lb-space-5);
   margin-top: var(--lb-space-6);
-  overflow: hidden;
-  border: var(--lb-seam) solid var(--lb-color-seam);
-  border-radius: var(--lb-radius-surface);
-  background: var(--lb-color-plane-recessed);
-  text-align: center;
+  border-top: var(--lb-seam) solid var(--lb-color-seam);
+  padding-top: var(--lb-space-3);
 }
 
 .metric {
-  padding: var(--lb-space-4);
-}
-
-.metric + .metric {
-  border-inline-start: var(--lb-seam) solid var(--lb-color-seam);
-}
-
-.metricValue,
-.metricLabel {
-  display: block;
+  display: flex;
+  gap: var(--lb-space-2);
+  align-items: baseline;
 }
 
 .metricValue {
-  font-size: var(--lb-review-text-lg);
+  font-size: var(--lb-review-text-md);
+  font-variant-numeric: tabular-nums;
   font-weight: var(--lb-review-weight-heading);
 }
 
 .metricLabel {
-  margin-top: var(--lb-space-1);
   color: var(--lb-color-ink-muted);
-  font-size: var(--lb-review-text-xs);
+  font-size: var(--lb-review-text-sm);
 }
 
 .primaryButton,
@@ -369,10 +361,11 @@
 
 .questionMeta {
   display: flex;
+  flex-wrap: wrap;
   min-width: 0;
   align-items: center;
   justify-content: space-between;
-  gap: var(--lb-space-3);
+  gap: var(--lb-space-1) var(--lb-space-3);
   color: var(--lb-color-ink-muted);
   font-size: var(--lb-review-text-xs);
 }
@@ -385,33 +378,24 @@
 
 .sourceLocation {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.questionPlane,
-.answerSection,
-.rationaleItem,
-.sourceAnchor {
-  border: var(--lb-seam) solid var(--lb-color-seam);
-  background: var(--lb-color-plane-raised);
+  flex-basis: 100%;
 }
 
 .questionPlane {
-  margin-top: var(--lb-space-3);
-  padding: var(--lb-space-4);
-  border-radius: var(--lb-radius-surface);
+  margin-block: var(--lb-space-5);
 }
 
 .questionHeading {
   font-size: var(--lb-review-text-lg);
-  font-weight: var(--lb-review-weight-heading);
-  line-height: var(--lb-review-leading-body);
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.02em;
 }
 
 .choices {
   display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--lb-space-2);
   margin: var(--lb-space-5) 0 0;
   padding: 0;
@@ -424,13 +408,15 @@
   align-items: center;
   gap: var(--lb-space-3);
   padding: var(--lb-space-2) var(--lb-space-3);
-  border: var(--lb-seam) solid var(--lb-color-seam);
-  background: var(--lb-color-field);
-  color: var(--lb-color-field-ink);
-  font-size: var(--lb-review-text-sm);
+  border: var(--lb-seam) solid var(--lb-color-seam-strong);
+  background: var(--lb-color-plane-raised);
+  color: var(--lb-color-ink);
+  font-size: var(--lb-review-text-md);
+  line-height: var(--lb-review-leading-body);
 }
 
-.choice:has(input:checked) {
+.choice:has(input:checked),
+.choice:hover:has(input:enabled) {
   border-color: var(--lb-color-action);
   background: var(--lb-color-action-soft);
   color: var(--lb-color-ink);
@@ -439,6 +425,7 @@
 .choice input {
   width: var(--lb-space-4);
   height: var(--lb-space-4);
+  flex: none;
   margin: 0;
   accent-color: var(--lb-color-action);
 }
@@ -456,14 +443,14 @@
 
 .revealedStack {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--lb-space-4);
   margin-top: var(--lb-space-4);
 }
 
-.answerSection,
-.sourceAnchor {
-  padding: var(--lb-space-4);
-  border-radius: var(--lb-radius-surface);
+.answerSection {
+  padding-block-start: var(--lb-space-4);
+  border-top: var(--lb-seam) solid var(--lb-color-action);
 }
 
 .answerLabel {
@@ -508,8 +495,8 @@
 }
 
 .rationaleItem {
-  padding: var(--lb-space-3);
-  border-radius: var(--lb-radius-control);
+  padding-block: var(--lb-space-2);
+  border-top: var(--lb-seam) solid var(--lb-color-seam);
   font-size: var(--lb-review-text-sm);
   line-height: var(--lb-review-leading-body);
 }
@@ -539,7 +526,10 @@
 }
 
 .sourceAnchor {
-  border-color: var(--lb-color-anchor);
+  padding: var(--lb-space-4);
+  border: var(--lb-seam) solid var(--lb-color-anchor);
+  border-radius: var(--lb-radius-control);
+  background: var(--lb-color-plane-raised);
 }
 
 .sourceHeading {
@@ -562,13 +552,10 @@
 
 .sourceQuote {
   margin: var(--lb-space-3) 0 0;
-  padding: var(--lb-space-3);
-  border: var(--lb-seam) solid var(--lb-color-seam);
-  border-radius: var(--lb-radius-control);
-  background: var(--lb-color-plane-recessed);
   font-family: var(--lb-font-reading);
-  font-size: var(--lb-review-text-sm);
+  font-size: var(--lb-review-text-md);
   line-height: var(--lb-review-leading-body);
+  white-space: pre-wrap;
 }
 
 .removeRow {
@@ -663,6 +650,19 @@
 @keyframes lb-review-spin {
   to {
     transform: rotate(1turn);
+  }
+}
+
+@media (max-height: 36rem) {
+  :global(.lb-presentation).root {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .body,
+  .questionScroll {
+    flex: none;
+    overflow: visible;
   }
 }
 
