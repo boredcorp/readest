@@ -10,6 +10,20 @@ function readAppFile(relativePath: string): string {
 }
 
 describe('LearningBored native build source contract', () => {
+  it.each(['annotation', 'text'])(
+    'uses the local PostCSS command for the PDF.js %s layer',
+    (layer) => {
+      const { scripts, devDependencies } = JSON.parse(readAppFile('package.json')) as {
+        scripts: Record<string, string>;
+        devDependencies: Record<string, string>;
+      };
+
+      expect(devDependencies['postcss-cli']).toBeTruthy();
+      // On Windows, npx can resolve pnpm's launcher relative to the app instead of its bin folder.
+      expect(scripts[`copy-flatten-pdfjs-${layer}-layer-css`]).toMatch(/^postcss\s/u);
+    },
+  );
+
   it('references the tracked Android adaptive-icon background drawable', () => {
     const androidResources = 'src-tauri/gen/android/app/src/main/res';
     const adaptiveIcon = readAppFile(`${androidResources}/mipmap-anydpi-v26/ic_launcher.xml`);
